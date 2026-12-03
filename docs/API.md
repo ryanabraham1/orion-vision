@@ -29,7 +29,7 @@ type Status = {
   simdBackend: string;                       // "neon" | "avx2" | "scalar"
   nt: {
     connected: boolean; server: string; teamNumber: number | null;
-    timeSynced: boolean; rttUs: number; offsetUs: number; jitterUs: number;
+    timeSynced: boolean; syncSource: "udp" | "nt" | null; rttUs: number; offsetUs: number; jitterUs: number;
     lastSyncAgeMs: number; syncSteps: number;
   };
   system: {

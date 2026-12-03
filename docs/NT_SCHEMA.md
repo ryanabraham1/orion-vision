@@ -102,3 +102,36 @@ Standard NT4: binary frame `[-1, 0, <type int>, <client local time µs>]` → se
 `[-1, <server time µs>, <type>, <echoed client time>]`. See `docs/ARCHITECTURE.md` for the filter.
 On the roboRIO the NT server time **is** FPGA time, so `capture_time_us / 1e6` is directly
 comparable with `Timer.getFPGATimestamp()`.
+
+## Preferred time sync: Hyperion UDP time server (`hyperionlib`)
+
+NT's own ping shares a TCP/WebSocket queue with all other NT traffic, which inflates and skews
+round-trip times. `hyperionlib` therefore runs a tiny UDP responder on the robot, **port 5809**,
+on its own thread. The daemon uses it whenever it answers and falls back to NT4 time sync
+otherwise (`Status.nt.syncSource` = `"udp"` or `"nt"`). The same min-RTT filter applies to both.
+
+All fields little-endian.
+
+```
+Ping  (client → robot, 16 bytes)
+  u8[4] magic        = "HYTS"
+  u8    version      = 1
+  u8    type         = 1
+  u16   reserved     = 0
+  i64   client_time_us        client monotonic clock at send
+
+Pong  (robot → client, 32 bytes)
+  u8[4] magic        = "HYTS"
+  u8    version      = 1
+  u8    type         = 2
+  u16   reserved     = 0
+  i64   client_time_us        echoed
+  i64   server_time_us        robot time (same clock as NT server time / FPGA time) at receive
+  u32   epoch                 random, chosen when the responder starts
+  u32   reserved     = 0
+```
+
+`offset = server_time_us + rtt/2 − client_send_time`. A changed `epoch`, or a server time that
+moves backwards, means robot code restarted: the client discards its sample window and
+re-acquires immediately (pings every 20 ms until 10 good samples are in), and counts a sync step.
+Normal cadence: every 250 ms for the first 5 s, then every 1 s.

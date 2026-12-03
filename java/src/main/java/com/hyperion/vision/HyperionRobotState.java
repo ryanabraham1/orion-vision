@@ -49,6 +49,7 @@ public class HyperionRobotState {
     alliancePub = robot.getStringTopic("alliance").publish();
     recordPub = control.getBooleanTopic("record").publish();
     allowedIdsPub = control.getIntegerArrayTopic("allowed_tag_ids").publish();
+    HyperionTimeServer.start();
     enabledPub.set(false);
     matchPub.set("");
     alliancePub.set("");
