@@ -1,0 +1,22 @@
+[Unit]
+Description=Hyperion Vision
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/opt/hyperion/bin/hyperiond --data-dir /var/lib/hyperion --http-port 5800
+Restart=always
+RestartSec=1
+# Real-time scheduling for the camera pipelines, pinned by the daemon to the A76 cores (4-7).
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+LimitNOFILE=65536
+Nice=-10
+AmbientCapabilities=CAP_SYS_NICE CAP_SYS_BOOT
+User=root
+# Keep running through brown-outs: never let systemd give up.
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target
