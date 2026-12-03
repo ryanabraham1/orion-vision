@@ -1,0 +1,54 @@
+// Deterministic, seeded synthetic dataset: frame i is a pure function of (seed, i).
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "synth.h"
+
+namespace hyperion::synth {
+
+enum class Scenario : int {
+  Clean = 0,
+  Noise,
+  Defocus,
+  Motion,
+  LowExposure,
+  HighExposure,
+  Lighting,     // gradients + specular hot spots
+  Clutter,      // heavy FRC-like clutter
+  Jpeg,         // MJPEG-like compression
+  Occlusion,    // occluders and tags clipped by the image border
+  Count
+};
+const char* scenario_name(Scenario s);
+
+enum class Lens : int { Pinhole70 = 0, Lens55, Wide100, Count };
+const char* lens_name(Lens l);
+
+struct FrameMeta {
+  Scenario scenario = Scenario::Clean;
+  Lens lens = Lens::Pinhole70;
+  int width = 1600, height = 1200;
+  int jpeg_quality = 0;
+};
+
+struct Frame {
+  FrameMeta meta;
+  Gray8 img;
+  std::vector<TagGT> gt;
+};
+
+/// Accuracy dataset frame `index` (scenario cycles through all values, lens/size random).
+void generate_dataset_frame(uint64_t seed, int index, Frame& out);
+
+/// Benchmark scenes: "typical" (3-5 mid-size tags, light clutter), "clutter" (heavy clutter,
+/// 6-8 tags), "far" (8 small tags), "empty" (FRC-like background, no tags).
+bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, int width, int height, Frame& out);
+
+/// Text GT file I/O (one header line + one line per tag).
+bool write_gt(const char* path, const Frame& f);
+bool read_gt(const char* path, Frame& f);
+
+}  // namespace hyperion::synth

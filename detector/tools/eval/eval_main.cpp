@@ -1,0 +1,212 @@
+// hyperion-eval: run two detector configurations (default: fast vs reference) over the synthetic
+// dataset and print per-bucket recall / false positives / wrong ids / corner error vs ground
+// truth. With --gate, exits non-zero if A fails the accuracy gate against B in any bucket:
+//   recall_A >= recall_B - 0.2 % (absolute), FP_A <= FP_B, wrongID_A <= wrongID_B,
+//   corner RMSE_A <= RMSE_B + 0.01 px  (on tags both found, so the comparison is like for like).
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "config_opts.h"
+#include "eval.h"
+
+using namespace hyperion;
+using namespace hyperion::synth;
+
+namespace {
+struct Opts {
+  std::string dataset;
+  int generate = 0;
+  uint64_t seed = 1;
+  int jobs = static_cast<int>(std::thread::hardware_concurrency());
+  bool gate = false;
+  int limit = -1;
+  std::string json;
+  std::string only;  // bucket prefix filter for printing
+  int show_misses = 15;
+  int worst = 0;
+  DetectorConfig a, b;
+};
+
+void usage(const char* argv0) {
+  std::fprintf(stderr,
+               "usage: %s (--dataset DIR | --generate N) [--seed S] [--jobs J] [--limit N] [--gate]\n"
+               "          [--a key=val]... [--b key=val]... [--json FILE] [--only PREFIX] [--misses N]\n"
+               "  A defaults to backend=fast, B to backend=reference. Keys: backend threads decimate\n"
+               "  sigma refine subpixel sharpening max_hamming min_margin min_side min_wb_diff\n"
+               "  min_cluster max_nmaxima critical_angle max_mse family\n",
+               argv0);
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  Opts o;
+  o.a.backend = DetectorBackend::Fast;
+  o.b.backend = DetectorBackend::Reference;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
+    if (a == "--dataset") o.dataset = next();
+    else if (a == "--generate") o.generate = std::atoi(next().c_str());
+    else if (a == "--seed") o.seed = std::strtoull(next().c_str(), nullptr, 10);
+    else if (a == "--jobs") o.jobs = std::max(1, std::atoi(next().c_str()));
+    else if (a == "--limit") o.limit = std::atoi(next().c_str());
+    else if (a == "--gate") o.gate = true;
+    else if (a == "--json") o.json = next();
+    else if (a == "--only") o.only = next();
+    else if (a == "--misses") o.show_misses = std::atoi(next().c_str());
+    else if (a == "--worst") o.worst = std::atoi(next().c_str());
+    else if (a == "--a") { if (!tools::apply_opt(o.a, next())) { usage(argv[0]); return 2; } }
+    else if (a == "--b") { if (!tools::apply_opt(o.b, next())) { usage(argv[0]); return 2; } }
+    else { usage(argv[0]); return 2; }
+  }
+  int nframes = o.generate;
+  if (!o.dataset.empty()) {
+    FILE* f = std::fopen((o.dataset + "/DATASET").c_str(), "r");
+    unsigned long long s = 0;
+    if (!f || std::fscanf(f, "seed=%llu frames=%d", &s, &nframes) != 2) {
+      std::fprintf(stderr, "cannot read %s/DATASET (generate it with hyperion-dataset)\n", o.dataset.c_str());
+      return 2;
+    }
+    std::fclose(f);
+  }
+  if (o.limit >= 0) nframes = std::min(nframes, o.limit);
+  if (nframes <= 0) { usage(argv[0]); return 2; }
+
+  std::vector<Frame> meta(nframes);  // GT only (images dropped after use)
+  std::vector<FrameResult> ra(nframes), rb(nframes);
+  std::atomic<int> next{0}, failed{0};
+  std::vector<std::thread> th;
+  for (int j = 0; j < o.jobs; ++j)
+    th.emplace_back([&]() {
+      Detector da(o.a), db(o.b);
+      std::vector<Detection> out;
+      Frame fr;
+      for (int i; (i = next++) < nframes;) {
+        if (!o.dataset.empty()) {
+          char p[1024];
+          std::snprintf(p, sizeof p, "%s/%05d.pgm", o.dataset.c_str(), i);
+          bool ok = read_pgm(p, fr.img);
+          std::snprintf(p, sizeof p, "%s/%05d.txt", o.dataset.c_str(), i);
+          ok = ok && read_gt(p, fr);
+          if (!ok) { ++failed; continue; }
+        } else {
+          generate_dataset_frame(o.seed, i, fr);
+        }
+        auto t0 = std::chrono::steady_clock::now();
+        da.detect(fr.img.view(), out);
+        auto t1 = std::chrono::steady_clock::now();
+        ra[i] = match_frame(fr, out);
+        ra[i].detect_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        t0 = std::chrono::steady_clock::now();
+        db.detect(fr.img.view(), out);
+        t1 = std::chrono::steady_clock::now();
+        rb[i] = match_frame(fr, out);
+        rb[i].detect_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        meta[i].meta = fr.meta;
+        meta[i].gt = fr.gt;
+      }
+    });
+  for (auto& t : th) t.join();
+  if (failed) { std::fprintf(stderr, "%d frames failed to load\n", failed.load()); return 2; }
+
+  DatasetStats sa, sb;
+  for (int i = 0; i < nframes; ++i) {
+    accumulate(sa, meta[i], ra[i], &rb[i]);
+    accumulate(sb, meta[i], rb[i], &ra[i]);
+  }
+  Detector probe(o.a), probe_b(o.b);
+  std::printf("A = %s (simd %s)   B = %s   frames=%d\n", probe.backend_name(), Detector::simd_backend(),
+              probe_b.backend_name(), nframes);
+  std::printf("%-24s %5s | %7s %7s | %4s %4s | %3s %3s | %7s %7s | %6s %6s | %6s %6s | %6s %6s | %s\n", "bucket", "GT",
+              "recA%", "recB%", "FPA", "FPB", "WiA", "WiB", "rmseA", "rmseB", "p50A", "p50B", "p95A", "p95B", "maxA",
+              "maxB", "gate");
+  bool all_ok = true;
+  FILE* js = o.json.empty() ? nullptr : std::fopen(o.json.c_str(), "w");
+  if (js) std::fprintf(js, "{\"frames\": %d, \"buckets\": {", nframes);
+  bool first = true;
+  for (auto& [name, A] : sa.buckets) {
+    const BucketStats& B = sb.buckets[name];
+    const double ra_ = A.recall(), rb_ = B.recall();
+    const double ea = rmse(A.err_common), eb = rmse(B.err_common);
+    std::string why;
+    if (ra_ < rb_ - 0.002) why += " recall";
+    if (A.false_pos > B.false_pos) why += " FP";
+    if (A.wrong_id > B.wrong_id) why += " wrongID";
+    if (ea > eb + 0.01) why += " rmse";
+    const bool ok = why.empty();
+    all_ok = all_ok && ok;
+    if (o.only.empty() || name.rfind(o.only, 0) == 0)
+      std::printf("%-24s %5d | %7.2f %7.2f | %4d %4d | %3d %3d | %7.4f %7.4f | %6.3f %6.3f | %6.3f %6.3f | %6.2f %6.2f | %s%s\n",
+                  name.c_str(), A.gt, 100 * ra_, 100 * rb_, A.false_pos, B.false_pos, A.wrong_id, B.wrong_id, ea, eb,
+                  percentile(A.err_common, 0.5), percentile(B.err_common, 0.5), percentile(A.err_common, 0.95),
+                  percentile(B.err_common, 0.95), percentile(A.err_common, 1.0), percentile(B.err_common, 1.0),
+                  ok ? "ok" : "FAIL", why.c_str());
+    if (js) {
+      std::fprintf(js,
+                   "%s\n  \"%s\": {\"gt\": %d, \"recall_a\": %.6f, \"recall_b\": %.6f, \"fp_a\": %d, \"fp_b\": %d, "
+                   "\"wrong_id_a\": %d, \"wrong_id_b\": %d, \"rmse_common_a\": %.6f, \"rmse_common_b\": %.6f, "
+                   "\"rmse_own_a\": %.6f, \"rmse_own_b\": %.6f, \"p95_a\": %.6f, \"p95_b\": %.6f, \"gate\": %s}",
+                   first ? "" : ",", name.c_str(), A.gt, ra_, rb_, A.false_pos, B.false_pos, A.wrong_id, B.wrong_id, ea, eb,
+                   rmse(A.err), rmse(B.err), percentile(A.err_common, 0.95), percentile(B.err_common, 0.95),
+                   ok ? "true" : "false");
+      first = false;
+    }
+  }
+  std::printf("own-set corner RMSE (all tags each backend found): A %.4f px (%zu corners)  B %.4f px (%zu corners)\n",
+              rmse(sa.buckets["all"].err), sa.buckets["all"].err.size(), rmse(sb.buckets["all"].err),
+              sb.buckets["all"].err.size());
+  std::printf("mean detect time per frame (1 job each, %d jobs in parallel): A %.2f ms  B %.2f ms\n", o.jobs,
+              sa.total_us / nframes / 1000, sb.total_us / nframes / 1000);
+  // Differences, for debugging.
+  int shown = 0;
+  for (int i = 0; i < nframes && shown < o.show_misses; ++i)
+    for (size_t g = 0; g < meta[i].gt.size() && shown < o.show_misses; ++g) {
+      const bool fa = ra[i].gt_match[g] >= 0, fb = rb[i].gt_match[g] >= 0;
+      if (fa != fb) {
+        std::printf("  diff frame %05d tag %3d side %6.1f tilt %4.1f %-13s %-9s: %s\n", i, meta[i].gt[g].id,
+                    meta[i].gt[g].side_px, meta[i].gt[g].tilt_deg, scenario_name(meta[i].meta.scenario),
+                    lens_name(meta[i].meta.lens), fa ? "only A" : "only B");
+        ++shown;
+      }
+    }
+  for (int i = 0; i < nframes && shown < 2 * o.show_misses; ++i) {
+    if (ra[i].false_pos > rb[i].false_pos || ra[i].wrong_id > rb[i].wrong_id) {
+      std::printf("  frame %05d: A has FP %d wrongID %d (B: %d %d)\n", i, ra[i].false_pos, ra[i].wrong_id,
+                  rb[i].false_pos, rb[i].wrong_id);
+      ++shown;
+    }
+  }
+  if (o.worst > 0) {
+    struct W { double e; int f; size_t g; };
+    std::vector<W> ws;
+    for (int i = 0; i < nframes; ++i)
+      for (size_t g = 0; g < meta[i].gt.size(); ++g)
+        if (ra[i].gt_match[g] >= 0) {
+          double m = 0;
+          for (double e : ra[i].gt_err[g]) m = std::max(m, e);
+          ws.push_back({m, i, g});
+        }
+    std::sort(ws.begin(), ws.end(), [](const W& x, const W& y) { return x.e > y.e; });
+    for (int k = 0; k < o.worst && k < (int)ws.size(); ++k) {
+      const auto& gt = meta[ws[k].f].gt[ws[k].g];
+      std::printf("  worst A: frame %05d tag %3d err %.2f side %.1f tilt %.1f %s %s vis %d occ %d\n", ws[k].f, gt.id, ws[k].e,
+                  gt.side_px, gt.tilt_deg, scenario_name(meta[ws[k].f].meta.scenario), lens_name(meta[ws[k].f].meta.lens),
+                  gt.fully_visible, gt.occluded);
+    }
+  }
+  if (js) {
+    std::fprintf(js, "\n}, \"gate_pass\": %s, \"mean_us_a\": %.1f, \"mean_us_b\": %.1f}\n", all_ok ? "true" : "false",
+                 sa.total_us / nframes, sb.total_us / nframes);
+    std::fclose(js);
+  }
+  std::printf("ACCURACY GATE: %s\n", all_ok ? "PASS" : "FAIL");
+  return (o.gate && !all_ok) ? 1 : 0;
+}
