@@ -16,7 +16,8 @@ It is optimised for the ThriftyCam (OmniVision OG02B1B, mono global shutter, 160
 | `daemon/` | `hyperiond`: capture, decode, pipeline, pose, NT4 + time sync, recording, config, HTTP API | platform agent |
 | `calib/` | `hyperion_calib` static lib: calibration board detection + solver (OpenCV) | platform agent |
 | `web/` | Dashboard SPA (Vite + React + TypeScript), built to `web/dist`, embedded into `hyperiond` | assigned in phase 2 |
-| `java/` | `hyperionlib` robot-side Java library (vendordep) | assigned in phase 2 |
+| `robotlib/` | `hyperionlib` robot-side C++ library (header-only, WPILib C++) — the primary robot API | orchestrator |
+| `java/` | Java port of `hyperionlib` | orchestrator |
 | `tools/` | Offline tools (log/video sync, replay) | platform agent |
 | `packaging/`, `.github/`, `scripts/`, `cmake/`, `docs/`, top-level `CMakeLists.txt` | Build, CI, deploy | orchestrator |
 

@@ -38,6 +38,11 @@ jobs:
         run: cmake --build build/ci
       - name: Test
         run: ctest --test-dir build/ci --output-on-failure -LE "slow|e2e"
+      - name: Robot library tests
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          robotlib/tests/run.sh
+          cd java && ./gradlew -q test
       - name: Benchmark (informational)
         if: always()
         run: |
