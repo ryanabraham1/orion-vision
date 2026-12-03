@@ -1,6 +1,9 @@
 # hyperionlib (C++) — robot-side library
 
-Header-only, WPILib C++ 2026. Copy `robotlib/include/hyperion/` into your robot project's
+Header-only. Builds unchanged on **WPILib 2026 (roboRIO)** and **WPILib 2027 (SystemCore)** — a small
+shim (`WpilibCompat.h`) absorbs the 2027 header/namespace move; inside the `hyperion` namespace use
+`geo::` (geometry), `un::` (units) and `ntc::` (NetworkTables) if you want code that also builds on
+both. Copy `robotlib/include/hyperion/` into your robot project's
 `src/main/include/` and `#include "hyperion/Hyperion.h"`.
 
 ```cpp
@@ -40,7 +43,7 @@ class Vision {
   enabled state and match name (automatic, log-synced recording), and runs the time server the
   coprocessor synchronises against.
 
-Tests: `robotlib/tests/run.sh` (downloads WPILib desktop libraries and runs against a real
-in-process NetworkTables server and client).
+Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.0.0-alpha-6 desktop libraries
+and runs the suite against a real in-process NetworkTables server and client on each.
 
 A Java port with the same API lives in `java/`.

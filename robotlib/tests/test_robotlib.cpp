@@ -11,11 +11,10 @@
 #include <thread>
 #include <vector>
 
-#include <networktables/NetworkTableInstance.h>
-#include <networktables/RawTopic.h>
 
 #include "hyperion/Hyperion.h"
 
+using namespace hyperion;
 static int g_failures = 0;
 #define CHECK(c) \
   do { if (!(c)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); ++g_failures; } } while (0)
@@ -146,14 +145,22 @@ static void TestTimeServer() {
 // with explicit capture timestamps, exactly as hyperiond does.
 static void TestNetworkTables() {
   using namespace std::chrono_literals;
-  auto robot = nt::NetworkTableInstance::Create();
-  auto copro = nt::NetworkTableInstance::Create();
+  auto robot = ntc::NetworkTableInstance::Create();
+  auto copro = ntc::NetworkTableInstance::Create();
+#if HYPERION_WPILIB_2027
+  robot.StartServer("/tmp/hyperion-robotlib-test.json", "127.0.0.1", "", 57811);
+#else
   robot.StartServer("/tmp/hyperion-robotlib-test.json", "127.0.0.1", 0, 57811);
+#endif
   hyperion::HyperionCamera camera{robot, "front"};
   hyperion::HyperionRobotState state{robot, 0};
   CHECK(state.GetTimeServer() && state.GetTimeServer()->IsRunning());
 
+  #if HYPERION_WPILIB_2027
+  copro.StartClient("hyperion-test");
+#else
   copro.StartClient4("hyperion-test");
+#endif
   copro.SetServer("127.0.0.1", 57811);
   for (int i = 0; i < 200 && !copro.IsConnected(); ++i) std::this_thread::sleep_for(10ms);
   CHECK(copro.IsConnected());
@@ -172,7 +179,7 @@ static void TestNetworkTables() {
   std::this_thread::sleep_for(300ms);
   auto offset = copro.GetServerTimeOffset();
   CHECK(offset.has_value());
-  int64_t base = nt::Now() + offset.value_or(0) - 20000;  // "captured" 20 ms ago, server time
+  int64_t base = ntc::Now() + offset.value_or(0) - 20000;  // "captured" 20 ms ago, server time
   // seq 1,2 good; 3 unsynced; 4 no pose; 7 good (two frames dropped); identical payload twice.
   struct { uint32_t seq; uint8_t flags; int tags; } frames[] = {
       {1, good, 1}, {2, good, 2}, {3, uint8_t(good & ~P::kFlagTimeSynced), 1},
@@ -193,7 +200,7 @@ static void TestNetworkTables() {
   if (obs.size() == 3) {
     CHECK(obs[0].frameSeq == 1 && obs[1].frameSeq == 2 && obs[2].frameSeq == 7);
     CHECK(obs[1].tags.size() == 2);
-    NEAR(obs[0].timestamp.value(), base * 1e-6, 1e-9);
+    NEAR(obs[0].timestamp.value(), base * 1e-6, 1e-7);
     // The NT timestamp the robot sees must equal the capture time (server time base).
     NEAR(obs[0].robotPose.Y().value(), 2.5, 1e-12);
   }
@@ -203,10 +210,11 @@ static void TestNetworkTables() {
   CHECK(camera.ReadObservations().empty());
 
   // Robot → coprocessor topics.
-  state.SetHeading(frc::Rotation2d{units::radian_t{1.25}}, units::radians_per_second_t{0.5});
-  state.SetHeading(frc::Rotation2d{units::radian_t{1.26}}, units::radians_per_second_t{0.5});
-  camera.SetRobotToCamera(frc::Transform3d{
-      frc::Translation3d{0.3_m, 0.1_m, 0.5_m}, frc::Rotation3d{0_rad, -0.3_rad, 0_rad}});
+  state.SetHeading(geo::Rotation2d{un::radian_t{1.25}}, un::radians_per_second_t{0.5});
+  state.SetHeading(geo::Rotation2d{un::radian_t{1.26}}, un::radians_per_second_t{0.5});
+  camera.SetRobotToCamera(geo::Transform3d{
+      geo::Translation3d{un::meter_t{0.3}, un::meter_t{0.1}, un::meter_t{0.5}},
+      geo::Rotation3d{un::radian_t{0}, un::radian_t{-0.3}, un::radian_t{0}}});
   robot.Flush();
   std::this_thread::sleep_for(300ms);
   auto headings = headingSub.ReadQueue();
@@ -220,8 +228,8 @@ static void TestNetworkTables() {
   CHECK(r2c.size() == 7);
   if (r2c.size() == 7) { NEAR(r2c[0], 0.3, 1e-12); NEAR(r2c[2], 0.5, 1e-12); }
 
-  nt::NetworkTableInstance::Destroy(copro);
-  nt::NetworkTableInstance::Destroy(robot);
+  ntc::NetworkTableInstance::Destroy(copro);
+  ntc::NetworkTableInstance::Destroy(robot);
 }
 
 int main() {

@@ -6,7 +6,7 @@
 //
 //   // every loop (ideally right where the gyro is sampled):
 //   hyperion.SetHeading(gyro.GetRotation2d(), yawRate);
-//   hyperion.SetEnabled(frc::DriverStation::IsEnabled());
+//   hyperion.SetEnabled(geo::DriverStation::IsEnabled());
 #pragma once
 
 #include <cstdint>
@@ -14,26 +14,18 @@
 #include <span>
 #include <string_view>
 
-#include <frc/geometry/Rotation2d.h>
-#include <networktables/BooleanTopic.h>
-#include <networktables/DoubleArrayTopic.h>
-#include <networktables/IntegerArrayTopic.h>
-#include <networktables/NetworkTable.h>
-#include <networktables/NetworkTableInstance.h>
-#include <networktables/StringTopic.h>
-#include <ntcore_cpp.h>
-#include <units/angular_velocity.h>
 
 #include "hyperion/HyperionTimeServer.h"
+#include "hyperion/WpilibCompat.h"
 
 namespace hyperion {
 
 class HyperionRobotState {
  public:
-  HyperionRobotState() : HyperionRobotState{nt::NetworkTableInstance::GetDefault()} {}
+  HyperionRobotState() : HyperionRobotState{ntc::NetworkTableInstance::GetDefault()} {}
 
   /// @param timeServerPort UDP port for the time server; -1 disables it (tests).
-  explicit HyperionRobotState(nt::NetworkTableInstance inst,
+  explicit HyperionRobotState(ntc::NetworkTableInstance inst,
                               int timeServerPort = HyperionTimeServer::kPort) {
     auto robot = inst.GetTable("hyperion")->GetSubTable("robot");
     auto control = inst.GetTable("hyperion")->GetSubTable("control");
@@ -49,18 +41,18 @@ class HyperionRobotState {
     m_alliancePub.Set("");
     m_recordPub.Set(false);
     if (timeServerPort >= 0) {
-      m_timeServer = std::make_unique<HyperionTimeServer>([] { return nt::Now(); }, timeServerPort);
+      m_timeServer = std::make_unique<HyperionTimeServer>([] { return ntc::Now(); }, timeServerPort);
     }
   }
 
   /// Publishes the field-relative gyro heading, timestamped now. Call as close as possible to
   /// the moment the gyro was read.
-  void SetHeading(const frc::Rotation2d& yaw, units::radians_per_second_t yawRate) {
-    SetHeading(yaw, yawRate, nt::Now());
+  void SetHeading(const geo::Rotation2d& yaw, un::radians_per_second_t yawRate) {
+    SetHeading(yaw, yawRate, ntc::Now());
   }
 
   /// Publishes a heading sample taken at a known FPGA time (microseconds).
-  void SetHeading(const frc::Rotation2d& yaw, units::radians_per_second_t yawRate,
+  void SetHeading(const geo::Rotation2d& yaw, un::radians_per_second_t yawRate,
                   int64_t timestampMicros) {
     double v[2] = {yaw.Radians().value(), yawRate.value()};
     m_headingPub.Set(v, timestampMicros);
@@ -81,12 +73,12 @@ class HyperionRobotState {
   const HyperionTimeServer* GetTimeServer() const { return m_timeServer.get(); }
 
  private:
-  nt::DoubleArrayPublisher m_headingPub;
-  nt::BooleanPublisher m_enabledPub;
-  nt::StringPublisher m_matchPub;
-  nt::StringPublisher m_alliancePub;
-  nt::BooleanPublisher m_recordPub;
-  nt::IntegerArrayPublisher m_allowedIdsPub;
+  ntc::DoubleArrayPublisher m_headingPub;
+  ntc::BooleanPublisher m_enabledPub;
+  ntc::StringPublisher m_matchPub;
+  ntc::StringPublisher m_alliancePub;
+  ntc::BooleanPublisher m_recordPub;
+  ntc::IntegerArrayPublisher m_allowedIdsPub;
   std::unique_ptr<HyperionTimeServer> m_timeServer;
 };
 
