@@ -1,6 +1,7 @@
 // Clock-offset filter (docs/ARCHITECTURE.md "Time synchronisation"; docs/NT_SCHEMA.md).
 //
-//   offset = server_time + rtt/2 − t_send_local      (server = local + offset)
+//   offset = server_time − rtt/2 − t_send_local      (server = local + offset)
+//   (the server stamps when the ping arrives, i.e. at local time t_send + rtt/2)
 //
 // * sliding window of the last 30 exchanges; samples with rtt > min_rtt(window) + 2 ms are
 //   rejected (RTT gate);
@@ -26,7 +27,7 @@ struct SyncSample {
   int64_t t_recv_local = 0;   // local µs when the pong arrived
   int64_t server_time = 0;    // server µs (stamped at receipt of the ping)
   int64_t rtt() const { return t_recv_local - t_send_local; }
-  int64_t offset() const { return server_time + rtt() / 2 - t_send_local; }
+  int64_t offset() const { return server_time - (t_send_local + t_recv_local) / 2; }
 };
 
 class TimeSyncFilter {

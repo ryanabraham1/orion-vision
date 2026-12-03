@@ -131,7 +131,8 @@ Pong  (robot → client, 32 bytes)
   u32   reserved     = 0
 ```
 
-`offset = server_time_us + rtt/2 − client_send_time`. A changed `epoch`, or a server time that
+`offset = server_time_us − rtt/2 − client_send_time` (the robot stamps when the ping arrives, i.e. at
+client time `client_send_time + rtt/2`). A changed `epoch`, or a server time that
 moves backwards, means robot code restarted: the client discards its sample window and
 re-acquires immediately (pings every 20 ms until 10 good samples are in), and counts a sync step.
 Normal cadence: every 250 ms for the first 5 s, then every 1 s.

@@ -45,7 +45,7 @@ std::vector<std::string> control_apply_order(const std::vector<std::string>& ids
 bool stamp_usable(int64_t stamp_us, int64_t prev_stamp_us, int64_t dequeue_us);
 
 /// Camera id from a /dev/v4l/by-path name: "platform-xhci-hcd.0.auto-usb-0:1:1.0-video-index0"
-/// -> "usb-0-1-1.0". Stable for a given physical port.
+/// -> "usb-0-1-1.0-<4 hex of the controller>". Stable for a given physical port.
 std::string camera_id_from_by_path(const std::string& by_path_name);
 
 struct DeviceNode {

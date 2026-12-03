@@ -1,0 +1,31 @@
+# hyperiond unit tests (doctest) + e2e / fault suites (Python, labelled so CI's `-LE "slow|e2e"` skips them).
+add_executable(test_daemon
+  main.cpp
+  test_time_sync.cpp
+  test_pose.cpp
+  test_obs_packet.cpp
+  test_config.cpp
+  test_decode.cpp
+  test_v4l2_logic.cpp
+  test_record.cpp
+  test_misc.cpp
+)
+target_include_directories(test_daemon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/doctest)
+target_link_libraries(test_daemon PRIVATE hyperiond_core)
+target_compile_options(test_daemon PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+if(CMAKE_CROSSCOMPILING)
+  target_link_options(test_daemon PRIVATE -static)
+endif()
+add_test(NAME daemon.unit COMMAND test_daemon)
+set_tests_properties(daemon.unit PROPERTIES LABELS "unit" TIMEOUT 600)
+
+# End-to-end and fault-injection suites drive the real binary (host only; need the Python venv).
+if(NOT CMAKE_CROSSCOMPILING)
+  set(_py ${CMAKE_SOURCE_DIR}/.deps/py/venv/bin/python)
+  if(EXISTS ${_py})
+    add_test(NAME daemon.e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/e2e.py --binary $<TARGET_FILE:hyperiond>)
+    set_tests_properties(daemon.e2e PROPERTIES LABELS "e2e;slow" TIMEOUT 1200)
+    add_test(NAME daemon.faults COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/faults.py --binary $<TARGET_FILE:hyperiond>)
+    set_tests_properties(daemon.faults PROPERTIES LABELS "faults;e2e;slow" TIMEOUT 3600)
+  endif()
+endif()

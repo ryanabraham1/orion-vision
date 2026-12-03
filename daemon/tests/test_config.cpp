@@ -1,0 +1,190 @@
+#include "doctest.h"
+
+#include <unistd.h>
+
+#include <filesystem>
+
+#include "config/config_store.h"
+#include "core/fault_hooks.h"
+#include "core/fs.h"
+#include "pipeline/calibration_service.h"
+
+using namespace hyperion;
+
+namespace {
+std::string tmpdir(const char* tag) {
+  std::string d = std::filesystem::temp_directory_path().string() + "/hyperion-test-" + tag + "-" + std::to_string(getpid());
+  fs::remove_tree(d);
+  fs::mkdirs(d);
+  return d;
+}
+}  // namespace
+
+TEST_CASE("config: defaults, round trip, persistence") {
+  std::string d = tmpdir("cfg");
+  {
+    ConfigStore s(d + "/config.json");
+    s.load();
+    CHECK(s.settings().field_layout == "2026-rebuilt-welded");
+    CHECK(s.cameras().empty());
+    CameraConfig c;
+    c.nickname = "front";
+    c.source = "synthetic:field";
+    c.controls["exposure_time_absolute"] = 1500;
+    c.robot_to_camera.pitch_deg = -15;
+    CHECK(s.set_camera("cam0", c));
+    Settings st;
+    st.team_number = 9999;
+    CHECK(s.set_settings(st));
+  }
+  ConfigStore s2(d + "/config.json");
+  s2.load();
+  CHECK(s2.load_warning().empty());
+  auto c = s2.camera("cam0");
+  REQUIRE(c);
+  CHECK(c->nickname == "front");
+  CHECK(c->controls["exposure_time_absolute"] == 1500);
+  CHECK(c->robot_to_camera.pitch_deg == -15);
+  CHECK(s2.settings().team_number == 9999);
+  CameraConfig rt = camera_config_from_json(to_json(*c));
+  CHECK(to_json(rt) == to_json(*c));
+  fs::remove_tree(d);
+}
+
+TEST_CASE("config: corrupt file is backed up and defaults are used") {
+  std::string d = tmpdir("corrupt");
+  fs::atomic_write(d + "/config.json", "{\"schemaVersion\": 1, \"settings\": {\"teamNumber\": \"x\"");
+  ConfigStore s(d + "/config.json");
+  s.load();
+  CHECK_FALSE(s.load_warning().empty());
+  CHECK(s.cameras().empty());
+  bool backup = false;
+  for (auto& n : fs::list_dir(d)) backup |= n.rfind("config.json.corrupt", 0) == 0;
+  CHECK(backup);
+  fs::remove_tree(d);
+}
+
+TEST_CASE("config: strict validation names the field") {
+  json j = to_json(CameraConfig{});
+  j["mode"]["width"] = -5;
+  CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("width"), ConfigError);
+  j = to_json(CameraConfig{});
+  j["pose"]["tagSizeM"] = "big";
+  CHECK_THROWS_AS(camera_config_from_json(j), ConfigError);
+  j = to_json(CameraConfig{});
+  j["nickname"] = "../../etc";
+  CHECK_THROWS_AS(camera_config_from_json(j), ConfigError);
+  j = to_json(Settings{});
+  j["teamNumber"] = 99999;
+  CHECK_THROWS_AS(settings_from_json(j), ConfigError);
+  j = to_json(Settings{});
+  j["ntServer"] = "robot.local; rm -rf /";
+  CHECK_THROWS_AS(settings_from_json(j), ConfigError);
+  CHECK(valid_camera_id("usb-0-1-1.0"));
+  CHECK_FALSE(valid_camera_id("../x"));
+  CHECK_FALSE(valid_camera_id(""));
+}
+
+TEST_CASE("config: a failed save (disk full) keeps the previous file valid") {
+  std::string d = tmpdir("enospc");
+  ConfigStore s(d + "/config.json");
+  s.load();
+  CameraConfig c;
+  c.nickname = "a";
+  REQUIRE(s.set_camera("cam0", c));
+  auto before = fs::read_file(d + "/config.json");
+  fault_hooks::enospc = true;
+  c.nickname = "b";
+  std::string err;
+  CHECK_FALSE(s.set_camera("cam0", c, &err));
+  fault_hooks::enospc = false;
+  CHECK(err.find("No space") != std::string::npos);
+  CHECK(fs::read_file(d + "/config.json") == before);
+  // no temp files left behind
+  for (auto& n : fs::list_dir(d)) CHECK(n.find(".tmp.") == std::string::npos);
+  ConfigStore s2(d + "/config.json");
+  s2.load();
+  CHECK(s2.camera("cam0")->nickname == "a");
+  fs::remove_tree(d);
+}
+
+TEST_CASE("fs: safe path components") {
+  CHECK(fs::safe_component("20260101-120000_qm42"));
+  CHECK_FALSE(fs::safe_component(".."));
+  CHECK_FALSE(fs::safe_component("a/b"));
+  CHECK_FALSE(fs::safe_component(""));
+  CHECK_FALSE(fs::safe_component(std::string("a\0b", 3)));
+  CHECK_FALSE(fs::safe_component(std::string(300, 'a')));
+}
+
+TEST_CASE("calibration import: native, PhotonVision and calibdb formats; invalid rejected") {
+  json native = {{"width", 1600}, {"height", 1200}, {"cameraMatrix", {1150, 0, 800, 0, 1150, 600, 0, 0, 1}},
+                 {"distCoeffs", {-0.1, 0.05, 0, 0, 0}}, {"rmsErrorPx", 0.2}};
+  Calibration c = parse_calibration_upload(native, "cam0");
+  CHECK(c.width == 1600);
+  CHECK(c.K[0] == 1150);
+  CHECK(c.source == "hyperion");
+  json j = calibration_to_json(c);
+  CHECK(j["fovDeg"]["horizontal"].get<double>() == doctest::Approx(2 * std::atan(800.0 / 1150) * 180 / M_PI));
+
+  json pv = {{"resolution", {{"width", 1280.0}, {"height", 800.0}}},
+             {"cameraIntrinsics", {{"rows", 3}, {"cols", 3}, {"type", 6}, {"data", {900, 0, 640, 0, 900, 400, 0, 0, 1}}}},
+             {"distCoeffs", {{"rows", 1}, {"cols", 8}, {"type", 6}, {"data", {0.1, -0.2, 0, 0, 0.05, 0, 0, 0}}}},
+             {"observations", json::array({{{"reprojectionErrors", json::array({{{"x", 0.3}, {"y", 0.4}}})}}})},
+             {"calobjectSpacing", 0.0254}};
+  c = parse_calibration_upload(pv, "cam0");
+  CHECK(c.width == 1280);
+  CHECK(c.dist.size() == 8);
+  CHECK(c.rms == doctest::Approx(0.5));
+  CHECK(c.source == "import");
+
+  json old_pv = pv;
+  old_pv.erase("distCoeffs");
+  old_pv["cameraExtrinsics"] = {{"rows", 1}, {"cols", 5}, {"type", 6}, {"data", {0.1, -0.2, 0, 0, 0.05}}};
+  CHECK(parse_calibration_upload(old_pv, "cam0").dist.size() == 5);
+
+  json cdb = {{"camera", "x"}, {"img_size", {640, 480}}, {"camera_matrix", {{"rows", 3}, {"cols", 3}, {"dt", "d"}, {"data", {500, 0, 320, 0, 500, 240, 0, 0, 1}}}},
+              {"distortion_coefficients", {{"rows", 1}, {"cols", 5}, {"dt", "d"}, {"data", {0, 0, 0, 0, 0}}}},
+              {"avg_reprojection_error", 0.3}};
+  c = parse_calibration_upload(cdb, "cam0");
+  CHECK(c.height == 480);
+  CHECK(c.rms == 0.3);
+
+  json bad = native;
+  bad["cameraMatrix"][2] = 5000;   // principal point outside image
+  CHECK_THROWS_AS(parse_calibration_upload(bad, "cam0"), ConfigError);
+  bad = native;
+  bad["distCoeffs"] = {1, 2, 3};
+  CHECK_THROWS_AS(parse_calibration_upload(bad, "cam0"), ConfigError);
+  bad = native;
+  bad["cameraMatrix"][0] = nullptr;
+  CHECK_THROWS_AS(parse_calibration_upload(bad, "cam0"), ConfigError);
+  CHECK_THROWS_AS(parse_calibration_upload(json::array(), "cam0"), ConfigError);
+  CHECK_THROWS_AS(parse_calibration_upload(json{{"foo", 1}}, "cam0"), ConfigError);
+}
+
+TEST_CASE("calibration store: per resolution, corrupt files ignored") {
+  std::string d = tmpdir("cal");
+  CalibrationStore st(d);
+  Calibration c;
+  c.camera = "cam0";
+  c.width = 1600;
+  c.height = 1200;
+  c.K = {1000, 0, 800, 0, 1000, 600, 0, 0, 1};
+  c.dist = {0, 0, 0, 0, 0};
+  std::string err;
+  REQUIRE(st.put(c, err));
+  c.width = 1280;
+  c.height = 720;
+  c.K = {800, 0, 640, 0, 800, 360, 0, 0, 1};
+  REQUIRE(st.put(c, err));
+  CHECK(st.list("cam0").size() == 2);
+  CHECK(st.get("cam0", 1280, 720));
+  CHECK_FALSE(st.get("cam0", 640, 480));
+  fs::atomic_write(d + "/cam0/640x480.json", "{garbage");
+  CHECK(st.list("cam0").size() == 2);
+  CHECK(st.remove("cam0", 1280, 720));
+  CHECK(st.list("cam0").size() == 1);
+  CHECK(st.list("../etc").empty());
+  fs::remove_tree(d);
+}
