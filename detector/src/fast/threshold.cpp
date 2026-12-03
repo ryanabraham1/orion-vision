@@ -200,12 +200,12 @@ void resolve_strip(SegState& seg, int y0, int y1) {
       if (x == last_root) {
         acc += len;
       } else {
-        if (last_root != ~0u) std::atomic_ref<uint32_t>(size[last_root]).fetch_add(acc, std::memory_order_relaxed);
+        if (last_root != ~0u) __atomic_fetch_add(&size[last_root], acc, __ATOMIC_RELAXED);
         last_root = x;
         acc = len;
       }
     }
-    if (last_root != ~0u) std::atomic_ref<uint32_t>(size[last_root]).fetch_add(acc, std::memory_order_relaxed);
+    if (last_root != ~0u) __atomic_fetch_add(&size[last_root], acc, __ATOMIC_RELAXED);
   }
 }
 
