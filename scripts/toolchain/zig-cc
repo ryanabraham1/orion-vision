@@ -1,2 +1,10 @@
 #!/bin/sh
+# zig's linker driver rejects a few flags CMake passes; drop them.
+for a in "$@"; do
+  shift
+  case "$a" in
+    -Wl,-v|-Wl,--dependency-file=*|-Wl,--dependency-file,*) ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
 exec zig cc -target "${HYPERION_ZIG_TARGET:-aarch64-linux-musl}" -mcpu="${HYPERION_ZIG_CPU:-cortex_a76}" "$@"
