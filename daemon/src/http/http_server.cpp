@@ -763,7 +763,7 @@ void HttpServer::routes() {
     std::lock_guard lk(rmw_);
     try {
       FieldLayout l = app.layouts().put(name, req.body);
-      if (app.settings_json().value("fieldLayout", "") == name) app.apply_settings();
+      if (app.settings_json().value("fieldLayout", "") == name) app.apply_settings(true);
       send_json(res, field_layout_to_api_json(l, true));
     } catch (const ConfigError& e) {
       std::string m = e.what();

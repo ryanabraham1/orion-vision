@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 
 #include "app/json_api.h"
@@ -131,7 +132,7 @@ void App::stop() {
 
 std::string App::nt_server_target() const { return nt_target_; }
 
-void App::apply_settings() {
+void App::apply_settings(bool reload_layout) {
   Settings s = config_->settings();
   std::string target;
   if (s.nt_server && !s.nt_server->empty()) target = *s.nt_server;
@@ -140,10 +141,17 @@ void App::apply_settings() {
     log::info("NT server: {}", target.empty() ? "(none configured)" : target);
     nt_target_ = target;
     nt_->set_server(target);
-    udp_->set_host(target.empty() ? "" : host_of(target));
+    // Test-only override of the UDP time-server port (the spec port is 5809).
+    int udp_port = 5809;
+    if (const char* e = std::getenv("HYPERION_TIMESYNC_PORT")) udp_port = std::clamp(std::atoi(e), 1, 65535);
+    udp_->set_host(target.empty() ? "" : host_of(target), udp_port);
   }
   recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality);
   std::string ln = s.field_layout.empty() ? FieldLayoutStore::kDefault : s.field_layout;
+  {
+    std::lock_guard lk(cams_mu_);
+    if (ln == layout_name_ && layout_ && !reload_layout) return;   // unchanged: keep the same object
+  }
   auto lay = layouts_->get(ln);
   if (!lay) {
     log::error("field layout '{}' not found; using {}", ln, FieldLayoutStore::kDefault);
@@ -154,11 +162,9 @@ void App::apply_settings() {
   std::vector<std::shared_ptr<CameraPipeline>> ps;
   {
     std::lock_guard lk(cams_mu_);
-    bool changed = ln != layout_name_;
     layout_ = nl;
     layout_name_ = ln;
-    if (changed)
-      for (auto& [id, p] : pipes_) ps.push_back(p);
+    for (auto& [id, p] : pipes_) ps.push_back(p);
   }
   for (auto& p : ps) p->set_layout(nl);
 }
@@ -500,7 +506,7 @@ json App::recordings_json() {
 json App::recording_json(const std::string& id) { return recording_entry(id); }
 
 void App::reload_all() {
-  apply_settings();
+  apply_settings(true);
   std::vector<std::string> configured;
   for (const auto& [id, c] : config_->cameras()) configured.push_back(id);
   std::vector<std::string> running;

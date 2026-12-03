@@ -79,7 +79,9 @@ class App {
   json status_json();
   json settings_json();
   /// Apply settings after they were stored (NT server, layout, recording limits).
-  void apply_settings();
+  /// `reload_layout` re-reads the active layout even if its name did not change (custom layout
+  /// re-uploaded).
+  void apply_settings(bool reload_layout = false);
   /// Create / reconfigure / remove the pipeline for a camera after its config changed.
   void apply_camera(const std::string& id);
   void forget_camera(const std::string& id);

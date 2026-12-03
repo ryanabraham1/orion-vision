@@ -248,6 +248,7 @@ class FileSource final : public FrameSource {
       err = "read failed: " + entries_[idx].path;
       return GrabStatus::Error;
     }
+    b.data.reserve(b.data.size() + 64);   // SIMD over-read padding (before any pointer is taken)
     f = SourceFrame{};
     if (entries_[idx].pgm) {
       int w, h;
@@ -272,7 +273,6 @@ class FileSource final : public FrameSource {
       f.height = mode_.height;
       f.format = PixelFormat::MJPG;
     }
-    b.data.reserve(b.data.size() + 64);
     f.readable = f.bytes + 64 <= b.data.capacity() - size_t(f.data - b.data.data()) ? f.bytes + 64 : f.bytes;
     f.t_dequeue_us = mono_us();
     f.t_stamp_us = f.t_dequeue_us;

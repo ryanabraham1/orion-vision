@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""hyperiond end-to-end test.
+
+Two synthetic 1600x1200@60 cameras against a pyntcore NT4 server (the "robot") plus the Python
+UDP time responder. Checks every endpoint of docs/API.md, SSE, NT observation decoding against the
+spec, pose error and timestamp error against the synthetic ground truth, a full recording, a full
+calibration session (ChArUco views rendered through a known camera model, replayed with file:),
+config persistence across a restart, and fps / latency.
+
+    .deps/py/venv/bin/python daemon/tests/e2e.py --binary build/daemon-host/daemon/hyperiond
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hlib import (Daemon, NtServer, Results, Sse, UdpTimeServer, check, decode_obs, finite_obs, mono_us,  # noqa: E402
+                  quantile, wait_for)
+
+R = Results()
+METRICS = {}
+
+
+# ---------------------------------------------------------------------------------------------
+def render_charuco_views(out_dir, w=1280, h=960, views=14, repeats=8, seed=3):
+    """ChArUco views through a known distorted pinhole (ground truth for the calibration test)."""
+    import cv2
+    import numpy as np
+    K = np.array([[920.0, 0, 643.5], [0, 921.0, 478.0], [0, 0, 1]])
+    D = np.array([-0.11, 0.08, 0.0006, -0.0004, -0.02])
+    board = cv2.aruco.CharucoBoard((8, 6), 0.040, 0.030, cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_5X5_100))
+    ppm = 4000
+    tex = board.generateImage((int(8 * 0.04 * ppm), int(6 * 0.04 * ppm)), marginSize=0, borderBits=1)
+    tex = cv2.GaussianBlur(tex, (0, 0), 1.2)
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    pts = np.stack([xs.ravel(), ys.ravel()], axis=1).reshape(-1, 1, 2)
+    und = cv2.undistortPoints(pts, K, D, criteria=(cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-10))
+    und = und.reshape(h, w, 2)
+    rng = np.random.default_rng(seed)
+    n = 0
+    for v in range(views):
+        z = 0.55 + 0.35 * rng.random()
+        r = np.array([0.6 * rng.uniform(-1, 1), 0.6 * rng.uniform(-1, 1), 0.3 * rng.uniform(-1, 1)])
+        R, _ = cv2.Rodrigues(r)
+        centre = np.array([0.45 * z * rng.uniform(-1, 1), 0.33 * z * rng.uniform(-1, 1), z])
+        t = centre - R @ np.array([0.16, 0.12, 0])
+        H = np.column_stack([R[:, 0], R[:, 1], t])
+        Hi = np.linalg.inv(H)
+        ray = np.concatenate([und, np.ones((h, w, 1))], axis=2) @ Hi.T
+        mx = (ray[..., 0] / ray[..., 2] * ppm - 0.5).astype(np.float32)
+        my = (ray[..., 1] / ray[..., 2] * ppm - 0.5).astype(np.float32)
+        mx[ray[..., 2] <= 0] = -1
+        img = cv2.remap(tex, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=128)
+        noise = rng.normal(0, 2.0, img.shape)
+        img = np.clip(img.astype(np.float64) + noise, 0, 255).astype(np.uint8)
+        for k in range(repeats):
+            with open(os.path.join(out_dir, f"v{v:03d}_{k:02d}.pgm"), "wb") as f:
+                f.write(f"P5\n{w} {h}\n255\n".encode() + img.tobytes())
+            n += 1
+    return K, D
+
+
+def ffmpeg():
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+# ---------------------------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--binary", default=os.path.join(os.path.dirname(__file__), "../../build/daemon-host/daemon/hyperiond"))
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--seconds", type=float, default=8.0, help="observation collection window")
+    args = ap.parse_args()
+    binary = os.path.abspath(args.binary)
+    work = tempfile.mkdtemp(prefix="hyperion-e2e-")
+    data = os.path.join(work, "data")
+    os.makedirs(data)
+
+    nt = NtServer()
+    udp = UdpTimeServer(nt.server_now)
+    d = Daemon(binary, data, env={"HYPERION_TIMESYNC_PORT": str(udp.port)})
+    sse = None
+    try:
+        d.start()
+        sse = Sse(d.base + "/events")
+        # ---- setup: robot connection, two cameras -------------------------------------------
+        r = d.put("/settings", {"ntServer": f"127.0.0.1:{nt.port}", "teamNumber": 9999})
+        check(r.status_code == 200, r.text)
+        d.add_synthetic("cam0", "front", fmt="MJPG", r2c={"x": 0.3, "y": 0.0, "z": 0.5, "rollDeg": 0, "pitchDeg": -10, "yawDeg": 0})
+        d.add_synthetic("cam1", "back", fmt="YUYV", query="?seed=2",
+                        r2c={"x": -0.3, "y": 0.1, "z": 0.45, "rollDeg": 0, "pitchDeg": -12, "yawDeg": 180})
+        truth = {c: d.calibrate_from_truth(c) for c in ("cam0", "cam1")}
+        for c in ("cam0", "cam1"):
+            d.wait_streaming(c, 60)
+        obs_subs = {c: nt.raw_sub(f"/hyperion/{n}/observation") for c, n in (("cam0", "front"), ("cam1", "back"))}
+        fidx_sub = nt.generic_sub("/hyperion/front/recording/frame_index", "int")
+
+        def nt_ok():
+            s = d.status()["nt"]
+            return s["connected"] and s["timeSynced"] and s["syncSource"] == "udp" and s
+        nts = wait_for(nt_ok, 20, what="NT connected + UDP time sync")
+        R.add("NT4 connect + UDP time sync (syncSource=udp)", "pass",
+              f"rtt {nts['rttUs']} µs, jitter {nts['jitterUs']} µs, protocol {nts['protocol']}")
+        time.sleep(2.0)   # let rates and the latency stats settle
+
+        # ---- observations: decode, timestamps, pose ------------------------------------------
+        R.run("NT observations: decode, flags, timestamps, pose vs ground truth", check_observations, d, nt, obs_subs, truth,
+              args.seconds)
+        R.run("fps and latency budget (2 x 1600x1200@60)", check_rates, d)
+
+        # ---- API surface ---------------------------------------------------------------------
+        R.run("API: status / settings / logs", api_status_settings, d)
+        R.run("API: cameras (list/get/config/controls/delete)", api_cameras, d)
+        R.run("API: MJPEG stream + snapshot", api_stream, d)
+        R.run("API: field layouts", api_fields, d)
+        R.run("API: calibrations (native / PhotonVision import, delete, board.svg)", api_calibrations, d)
+        R.run("Calibration session end-to-end (ChArUco via file:, auto-capture, solve, accept)", calibration_session, d, work)
+        R.run("Recording: start/stop, MKV + sidecars, NT frame_index, Range, zip, delete", recording, d, nt, fidx_sub)
+        R.run("API: export / import round trip", api_export_import, d)
+        R.run("API: errors, 404s, reboot 403", api_errors, d)
+        R.run("SSE: status / frame / log / recording / calibration events", check_sse, sse)
+        sse.close()
+        R.run("Config persistence across restart (SIGTERM exit 0, same data dir)", persistence, d)
+        R.run("POST /system/restart re-executes and comes back", api_restart, d)
+    finally:
+        if sse:
+            sse.close()
+        rc = d.stop() if d.alive() else None
+        udp.close()
+        nt.close()
+        if rc not in (None, 0):
+            R.add("clean shutdown exit code", "fail", f"exit {rc}")
+        print("\nmetrics:", json.dumps(METRICS, indent=1))
+        if args.keep:
+            print("work dir kept:", work)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    return 0 if R.summary() else 1
+
+
+# ---------------------------------------------------------------------------------------------
+def check_observations(d, nt, subs, truth, seconds):
+    for s in subs.values():
+        s.readQueue()
+    t_end = time.time() + seconds
+    got = {c: [] for c in subs}
+    while time.time() < t_end:
+        for c, s in subs.items():
+            got[c].extend(s.readQueue())
+        time.sleep(0.05)
+    off_true = nt.offset_from_mono()   # server - CLOCK_MONOTONIC
+    detail = []
+    for c, vals in got.items():
+        t = truth[c]
+        check(len(vals) > seconds * 50, f"{c}: only {len(vals)} observations in {seconds}s")
+        ts_err, pos_err, yaw_err, lat, seqs = [], [], [], [], []
+        valid = multi = 0
+        for v in vals:
+            o = decode_obs(bytes(v.value))
+            check(o.version == 1 and o.width == 1600 and o.height == 1200, "header")
+            check(o.synced and o.calibrated, f"flags {o.flags:#x}")
+            check(finite_obs(o), "non-finite values in an observation")
+            check(v.serverTime == o.capture_time_us,
+                  f"NT value timestamp {v.serverTime} != capture_time_us {o.capture_time_us}")
+            k = o.frame_seq
+            mid_local = t["t0MonoUs"] + k * t["periodUs"]
+            ts_err.append(o.capture_time_us - (mid_local + off_true))
+            lat.append(o.latency_us / 1000)
+            seqs.append(k)
+            ids = [g["id"] for g in o.tags]
+            check(ids == sorted(ids), "tags must be sorted by id")
+            if o.pose_valid:
+                valid += 1
+                multi += o.multi_tag
+                p = t["robotPoses"][k % t["frames"]]
+                pos_err.append(math.hypot(o.pose[0] - p[0], o.pose[1] - p[1]))
+                w, x, y, z = p[3:7]
+                yaw_t = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+                yaw_err.append(abs((o.yaw() - yaw_t + math.pi) % (2 * math.pi) - math.pi))
+        gaps = sum(1 for a, b in zip(seqs, seqs[1:]) if b != a + 1)
+        check(all(b > a for a, b in zip(seqs, seqs[1:])), "frame_seq must increase")
+        med_ts, p99_ts = quantile([abs(x) for x in ts_err], 0.5), quantile([abs(x) for x in ts_err], 0.99)
+        check(med_ts < 300, f"{c}: median |timestamp error| {med_ts:.0f} µs")
+        check(p99_ts < 1500, f"{c}: p99 |timestamp error| {p99_ts:.0f} µs")
+        check(valid > 0.5 * len(vals), f"{c}: only {valid}/{len(vals)} valid poses")
+        med_pos, p95_pos = quantile(pos_err, 0.5), quantile(pos_err, 0.95)
+        check(med_pos < 0.03, f"{c}: median position error {med_pos:.3f} m")
+        check(p95_pos < 0.15, f"{c}: p95 position error {p95_pos:.3f} m")
+        check(quantile(yaw_err, 0.5) < math.radians(1.0), f"{c}: yaw error")
+        METRICS[c] = {"observations": len(vals), "seq_gaps": gaps, "valid_poses": valid, "multi_tag": multi,
+                      "ts_err_us_median": round(med_ts, 1), "ts_err_us_p99": round(p99_ts, 1),
+                      "ts_err_us_mean_signed": round(sum(ts_err) / len(ts_err), 1),
+                      "pos_err_m_median": round(med_pos, 4), "pos_err_m_p95": round(p95_pos, 4),
+                      "yaw_err_deg_median": round(math.degrees(quantile(yaw_err, 0.5)), 3),
+                      "latency_ms_median": round(quantile(lat, 0.5), 2), "latency_ms_p99": round(quantile(lat, 0.99), 2)}
+        detail.append(f"{c}: ts err med {med_ts:.0f} µs p99 {p99_ts:.0f} µs, pos err med {med_pos * 100:.1f} cm "
+                      f"p95 {p95_pos * 100:.1f} cm, {valid}/{len(vals)} valid")
+    # Convenience topics
+    tid = nt.generic_sub("/hyperion/front/tag_ids", "int[]")
+    wait_for(lambda: len(tid.readQueue()) > 0, 5, what="tag_ids values")
+    return "; ".join(detail)
+
+
+def check_rates(d):
+    s = d.status()
+    out = []
+    for c in s["cameras"]:
+        if c["id"] not in ("cam0", "cam1"):
+            continue
+        lm = c["latencyMs"]
+        METRICS.setdefault(c["id"], {}).update({"fps": c["fps"], "captureFps": c["captureFps"], "latencyMs": lm,
+                                               "latencyP99Ms": c["latencyP99Ms"], "droppedFrames": c["droppedFrames"],
+                                               "timestampDetail": c["timestampDetail"]})
+        check(c["captureFps"] > 57, f"{c['id']} capture fps {c['captureFps']}")
+        check(c["fps"] > 55, f"{c['id']} processing fps {c['fps']}")
+        check(c["timestampSource"] == "kernel", "timestamp source")
+        # transfer component = sensor latency + transfer time of the synthetic camera (16.2 ms)
+        check(15.0 < lm["transfer"] < 25.0, f"transfer {lm['transfer']}")
+        check(lm["total"] < 60, f"total latency {lm['total']}")
+        out.append(f"{c['id']}: {c['fps']:.1f} fps, total {lm['total']:.1f} ms (p99 {c['latencyP99Ms']:.1f}) = exp/2 "
+                   f"{lm['exposure']:.1f} + transfer {lm['transfer']:.1f} + decode {lm['decode']:.1f} + detect "
+                   f"{lm['detect']:.1f} + pose {lm['pose']:.2f} + publish {lm['publish']:.2f}")
+    METRICS["system"] = {"rssKb": s["system"]["rssKb"], "openFds": s["system"]["openFds"]}
+    return "; ".join(out)
+
+
+def api_status_settings(d):
+    s = d.status()
+    for k in ("version", "gitSha", "hostname", "uptimeS", "simdBackend", "nt", "system", "cameras", "recording"):
+        check(k in s, f"status.{k}")
+    for k in ("connected", "server", "teamNumber", "timeSynced", "syncSource", "rttUs", "offsetUs", "jitterUs",
+              "lastSyncAgeMs", "syncSteps"):
+        check(k in s["nt"], f"status.nt.{k}")
+    for k in ("cpuTempC", "cpuLoad", "cpuFreqMHz", "memUsedMb", "memTotalMb", "diskFreeMb", "diskTotalMb", "throttled"):
+        check(k in s["system"], f"status.system.{k}")
+    cs = s["cameras"][0]
+    for k in ("id", "nickname", "connected", "streaming", "error", "mode", "fps", "captureFps", "droppedFrames",
+              "tagsSeen", "poseValid", "calibrated", "timestampSource", "latencyMs", "latencyP99Ms"):
+        check(k in cs, f"CameraStatus.{k}")
+    st = d.get("/settings").json()
+    check(st["teamNumber"] == 9999 and st["fieldLayout"] == "2026-rebuilt-welded", st)
+    r = d.put("/settings", {"recording": {"maxDiskUseMb": 5000}})
+    check(r.status_code == 200 and r.json()["recording"]["maxDiskUseMb"] == 5000 and r.json()["teamNumber"] == 9999,
+          "partial merge")
+    r = d.put("/settings", {"fieldLayout": "nope"})
+    check(r.status_code == 400 and r.json()["error"]["code"], "unknown layout must be 400")
+    lg = d.get("/logs?limit=5").json()
+    check(len(lg["lines"]) == 5 and {"tsMs", "level", "msg"} <= set(lg["lines"][0]), "logs")
+    return f"version {s['version']} ({s['gitSha']}), simd {s['simdBackend']}"
+
+
+def api_cameras(d):
+    cams = d.get("/cameras").json()
+    ids = [c["id"] for c in cams]
+    check({"cam0", "cam1"} <= set(ids), ids)
+    c = d.get("/cameras/cam0").json()
+    for k in ("id", "status", "config", "modes", "controls", "device"):
+        check(k in c, f"Camera.{k}")
+    check(c["device"]["driver"] == "synthetic", c["device"])
+    ctl = {x["id"]: x for x in c["controls"]}
+    check("exposure_time_absolute" in ctl, ctl.keys())
+    r = d.put("/cameras/cam0/controls", {"exposure_time_absolute": 1500})
+    check(r.status_code == 200, r.text)
+    check({x["id"]: x for x in r.json()}["exposure_time_absolute"]["value"] == 1500, "control read back")
+    check(d.get("/cameras/cam0").json()["config"]["controls"]["exposure_time_absolute"] == 1500, "control persisted")
+    r = d.put("/cameras/cam0/controls", {"exposure_time_absolute": 10 ** 9})
+    check(r.status_code == 400, "out of range control must be 400")
+    r = d.put("/cameras/cam0/controls", {"no_such_control": 1})
+    check(r.status_code == 400, "unknown control must be 400")
+    # live config change that does not restart the stream
+    seq0 = d.cam_status("cam0")["counters"]["reconnects"]
+    r = d.put("/cameras/cam0/config", {"pose": {"maxAmbiguity": 0.15}})
+    check(r.status_code == 200 and r.json()["config"]["pose"]["maxAmbiguity"] == 0.15, r.text)
+    check(d.cam_status("cam0")["streaming"] and d.cam_status("cam0")["counters"]["reconnects"] == seq0, "no restart")
+    # a third camera: create, conflict, delete
+    r = d.put("/cameras/cam9/config", {"nickname": "front", "source": "synthetic:empty"})
+    check(r.status_code == 409, "duplicate nickname must be 409")
+    r = d.put("/cameras/cam9/config", {"nickname": "spare", "source": "synthetic:empty",
+                                       "mode": {"width": 640, "height": 480, "fps": 30, "format": "GREY"}})
+    check(r.status_code == 200, r.text)
+    wait_for(lambda: d.cam_status("cam9") and d.cam_status("cam9")["streaming"], 30, what="cam9 streaming")
+    check(d.delete("/cameras/cam9").status_code == 204, "delete")
+    check(d.get("/cameras/cam9").status_code == 404, "deleted camera 404")
+    check(d.delete("/cameras/cam9").status_code == 404, "double delete 404")
+    return f"{len(cams)} cameras, controls read back"
+
+
+def api_stream(d):
+    import numpy as np
+    import cv2
+    import requests
+    with requests.get(d.base + "/cameras/cam0/stream.mjpg?overlay=1&scale=4&fps=20", stream=True, timeout=10) as r:
+        check(r.status_code == 200 and r.headers["Content-Type"].startswith("multipart/x-mixed-replace"), r.headers)
+        buf = b""
+        t0 = time.time()
+        parts = 0
+        for chunk in r.iter_content(8192):
+            buf += chunk
+            while True:
+                m = re.search(rb"--hyperionframe\r\nContent-Type: image/jpeg\r\nContent-Length: (\d+)\r\n\r\n", buf)
+                if not m or len(buf) < m.end() + int(m.group(1)):
+                    break
+                jpg = buf[m.end():m.end() + int(m.group(1))]
+                img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_GRAYSCALE)
+                check(img is not None and img.shape == (300, 400), f"preview shape {None if img is None else img.shape}")
+                buf = buf[m.end() + int(m.group(1)):]
+                parts += 1
+            if parts >= 20:
+                break
+        rate = parts / (time.time() - t0)
+    check(parts >= 20 and rate < 24, f"{parts} parts at {rate:.1f}/s (limit 20)")
+    r = d.get("/cameras/cam1/snapshot.jpg?full=1")
+    check(r.status_code == 200 and r.headers["Content-Type"] == "image/jpeg", r.status_code)
+    img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_GRAYSCALE)
+    check(img.shape == (1200, 1600), img.shape)
+    check(d.get("/cameras/nope/snapshot.jpg").status_code == 404, "snapshot 404")
+    return f"stream {rate:.1f} fps @ scale 4, full snapshot 1600x1200"
+
+
+def api_fields(d):
+    fl = d.get("/fields").json()
+    names = [f["name"] for f in fl]
+    check({"2025-reefscape-welded", "2026-rebuilt-welded"} <= set(names), names)
+    check("tags" not in fl[0] or fl[0]["tags"] is None or len(fl[0]["tags"]) == 0, "no tags unless full")
+    full = d.get("/fields?full=1").json()
+    check(all(len(f["tags"]) > 0 for f in full), "full=1 includes tags")
+    f26 = d.get("/fields/2026-rebuilt-welded").json()
+    check(len(f26["tags"]) == 32 and f26["builtin"], "2026 layout")
+    t = f26["tags"][0]["pose"]
+    check({"x", "y", "z", "rollDeg", "pitchDeg", "yawDeg"} <= set(t), t)
+    custom = {"tags": [{"ID": 1, "pose": {"translation": {"x": 1, "y": 2, "z": 0.5},
+                                          "rotation": {"quaternion": {"W": 1, "X": 0, "Y": 0, "Z": 0}}}}],
+              "field": {"length": 10, "width": 5}}
+    r = d.put("/fields/practice", custom)
+    check(r.status_code == 200 and r.json()["name"] == "practice" and not r.json()["builtin"], r.text)
+    check(d.put("/fields/2026-rebuilt-welded", custom).status_code == 403, "overwrite builtin -> 403")
+    check(d.put("/fields/bad", {"tags": "x"}).status_code == 400, "bad layout -> 400")
+    check(d.delete("/fields/2025-reefscape-welded").status_code == 403, "delete builtin 403")
+    check(d.delete("/fields/practice").status_code == 204, "delete custom")
+    check(d.get("/fields/practice").status_code == 404, "deleted 404")
+    return f"{len(names)} layouts"
+
+
+def api_calibrations(d):
+    cals = d.get("/cameras/cam0/calibrations").json()
+    check(len(cals) == 1 and cals[0]["width"] == 1600, cals)
+    c = cals[0]
+    for k in ("camera", "width", "height", "createdAt", "cameraMatrix", "distCoeffs", "rmsErrorPx", "perViewErrorsPx",
+              "numViews", "fovDeg", "board", "source"):
+        check(k in c, f"Calibration.{k}")
+    pv = {"resolution": {"width": 1280.0, "height": 720.0},
+          "cameraIntrinsics": {"rows": 3, "cols": 3, "type": 6, "data": [900, 0, 640, 0, 900, 360, 0, 0, 1]},
+          "distCoeffs": {"rows": 1, "cols": 8, "type": 6, "data": [0.1, -0.2, 0, 0, 0.05, 0, 0, 0]},
+          "observations": [], "calobjectSpacing": 0.0254}
+    r = d.put("/cameras/cam0/calibrations", pv)
+    check(r.status_code == 200 and r.json()["source"] == "import" and r.json()["width"] == 1280, r.text)
+    check(len(d.get("/cameras/cam0/calibrations").json()) == 2, "two resolutions")
+    check(d.delete("/cameras/cam0/calibrations/1280x720").status_code == 204, "delete calibration")
+    check(d.delete("/cameras/cam0/calibrations/1280x720").status_code == 404, "delete again 404")
+    check(d.put("/cameras/cam0/calibrations", {"cameraMatrix": [1, 2]}).status_code == 400, "bad calibration 400")
+    r = d.get("/calibration/board.svg?type=charuco&squaresX=7&squaresY=5&squareLengthMm=35&markerLengthMm=26"
+              "&dictionary=DICT_4X4_50&legacyPattern=1")
+    check(r.status_code == 200 and r.headers["Content-Type"].startswith("image/svg+xml") and b"<svg" in r.content, r.status_code)
+    check(b'width="265.000mm"' in r.content, "true size")
+    check(d.get("/calibration/board.svg?squaresX=abc").status_code == 400, "bad board param")
+    check(d.get("/calibration/board.svg?type=chessboard&innerCornersX=9&innerCornersY=6").status_code == 200, "chessboard")
+    return "native + PhotonVision import, board svg"
+
+
+def calibration_session(d, work):
+    imgdir = os.path.join(work, "charuco")
+    os.makedirs(imgdir)
+    K, D = render_charuco_views(imgdir)
+    r = d.put("/cameras/calib/config", {"nickname": "calib", "source": "file:" + imgdir,
+                                        "mode": {"width": 1280, "height": 960, "fps": 8, "format": "GREY"}})
+    check(r.status_code == 200, r.text)
+    wait_for(lambda: d.cam_status("calib")["streaming"], 30, what="calib camera streaming")
+    check(d.get("/cameras/calib/calibration/session").status_code == 404, "no session yet -> 404")
+    r = d.post("/cameras/calib/calibration/session", {"board": {"type": "charuco", "squaresX": 8, "squaresY": 6,
+                                                                "squareLengthMm": 40, "markerLengthMm": 30,
+                                                                "dictionary": "DICT_5X5_100", "legacyPattern": False},
+                                                      "autoCapture": True})
+    check(r.status_code == 200 and r.json()["state"] == "collecting", r.text)
+    check(d.post("/cameras/calib/calibration/session/solve").status_code == 409, "solve with no captures -> 409")
+    wait_for(lambda: len(d.get("/cameras/calib/calibration/session").json()["captures"]) >= 10, 90, 0.5,
+             what="10 auto-captures")
+    s = d.get("/cameras/calib/calibration/session").json()
+    check(s["live"] is not None and s["coverage"]["cols"] == 8 and len(s["coverage"]["cells"]) == 48, "session shape")
+    first = s["captures"][0]["id"]
+    r = d.delete(f"/cameras/calib/calibration/session/captures/{first}")
+    check(r.status_code == 200 and all(c["id"] != first for c in r.json()["captures"]), "delete capture")
+    check(d.delete("/cameras/calib/calibration/session/captures/99999").status_code == 404, "unknown capture 404")
+    r = d.post("/cameras/calib/calibration/session/solve")
+    check(r.status_code == 202, r.text)
+    s = wait_for(lambda: (lambda j: j["state"] in ("solved", "failed") and j)(d.get("/cameras/calib/calibration/session").json()),
+                 120, 0.5, what="solve")
+    check(s["state"] == "solved", s.get("error"))
+    res = s["result"]
+    fx, fy, cx, cy = res["cameraMatrix"][0], res["cameraMatrix"][4], res["cameraMatrix"][2], res["cameraMatrix"][5]
+    check(abs(fx - 920) / 920 < 0.01 and abs(fy - 921) / 921 < 0.01, f"fx {fx} fy {fy}")
+    check(abs(cx - 643.5) < 6 and abs(cy - 478) < 6, f"cx {cx} cy {cy}")
+    check(res["rmsErrorPx"] < 0.6, f"rms {res['rmsErrorPx']}")
+    check(all(c["reprojErrorPx"] is not None for c in s["captures"]), "per-capture errors")
+    r = d.post("/cameras/calib/calibration/session/accept")
+    check(r.status_code == 200 and r.json()["width"] == 1280, r.text)
+    check(d.get("/cameras/calib/calibration/session").status_code == 404, "session ended")
+    wait_for(lambda: d.cam_status("calib")["calibrated"], 10, what="calib camera calibrated")
+    # second session, cancelled
+    d.post("/cameras/calib/calibration/session", {"board": {"type": "chessboard", "innerCornersX": 9, "innerCornersY": 6,
+                                                            "squareLengthMm": 25}})
+    check(d.post("/cameras/calib/calibration/session/capture").status_code == 409, "board not visible -> 409")
+    check(d.delete("/cameras/calib/calibration/session").status_code == 204, "cancel")
+    check(d.post("/cameras/calib/calibration/session", {"board": {"type": "circles"}}).status_code == 400, "bad board 400")
+    d.delete("/cameras/calib")
+    METRICS["calibration"] = {"fx": fx, "fy": fy, "cx": cx, "cy": cy, "rms": res["rmsErrorPx"], "views": res["numViews"]}
+    return f"fx {fx:.1f} (true 920) fy {fy:.1f} (921) cx {cx:.1f} (643.5) cy {cy:.1f} (478), rms {res['rmsErrorPx']:.3f} px, {res['numViews']} views"
+
+
+def recording(d, nt, fidx_sub):
+    fidx_sub.readQueue()
+    check(d.post("/recording/stop").status_code == 200, "stop when idle is fine")
+    r = d.post("/recording/start", {"label": "e2e test", "cameras": ["cam0", "cam1"]})
+    check(r.status_code == 200 and r.json()["active"], r.text)
+    check(d.post("/recording/start", {}).status_code == 409, "second start -> 409")
+    check(d.post("/recording/start", {"cameras": "cam0"}).status_code == 400, "bad body -> 400")
+    time.sleep(4)
+    st = d.get("/recording").json()
+    check(st["active"] and st["trigger"] == "manual" and len(st["files"]) == 2, st)
+    r = d.post("/recording/stop")
+    check(r.status_code == 200 and not r.json()["active"], r.text)
+    rid = r.json()["id"]
+    vals = fidx_sub.readQueue()
+    check(len(vals) > 150, f"frame_index NT values: {len(vals)}")
+    recs = d.get("/recordings").json()
+    check(any(x["id"] == rid for x in recs), "listed")
+    rec = d.get(f"/recordings/{rid}").json()
+    check(rec["label"] == "e2e test" and rec["timeSynced"] and len(rec["files"]) == 2, rec)
+    f0 = [f for f in rec["files"] if f["camera"] == "cam0"][0]
+    # sidecars
+    csv = d.get(f"/recordings/{rid}/files/{f0['index']}").text.strip().split("\n")
+    check(csv[0].startswith("frame_index,capture_mono_us,capture_server_us,synced,exposure_us,num_tags,file_offset"), csv[0])
+    rows = [list(map(int, x.split(","))) for x in csv[1:]]
+    check(len(rows) == f0["frames"] and len(rows) > 200, f"{len(rows)} rows vs {f0['frames']} frames")
+    check(all(r_[3] == 1 for r_ in rows), "all synced")
+    # NT frame_index values carry the capture server time of the same frame
+    csv_by_idx = {r_[0]: r_[2] for r_ in rows}
+    matched = sum(1 for v in vals if v.value in csv_by_idx and v.serverTime == csv_by_idx[v.value])
+    check(matched > 0.9 * len(vals), f"frame_index NT timestamps match the CSV ({matched}/{len(vals)})")
+    meta = d.get(f"/recordings/{rid}/files/{f0['meta']}").json()
+    check(meta["complete"] and meta["passthrough"] and meta["camera_meta"]["calibration"], "sidecar json")
+    # MKV: Range request + ffmpeg decode with per-frame timestamps
+    r = d.get(f"/recordings/{rid}/files/{f0['video']}", headers={"Range": "bytes=0-99"})
+    check(r.status_code == 206 and len(r.content) == 100 and r.content[:4] == b"\x1a\x45\xdf\xa3", "range")
+    full = d.get(f"/recordings/{rid}/files/{f0['video']}")
+    path = os.path.join(tempfile.mkdtemp(), "v.mkv")
+    with open(path, "wb") as f:
+        f.write(full.content)
+    p = subprocess.run([ffmpeg(), "-v", "info", "-i", path, "-vf", "showinfo", "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=120)
+    pts = [float(m) for m in re.findall(r"pts_time:([0-9.]+)", p.stderr)]
+    p = subprocess.run([ffmpeg(), "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True, timeout=120)
+    check(len(pts) == len(rows), f"ffmpeg decoded {len(pts)} frames, csv has {len(rows)}")
+    t0 = rows[0][1]
+    worst = max(abs(pts[i] * 1e6 - (rows[i][1] - t0)) for i in range(len(rows)))
+    check(worst < 1000, f"MKV pts vs capture_mono_us: worst {worst:.0f} µs")
+    errors = [l for l in p.stderr.split("\n") if l.strip()]
+    check(not errors, f"ffmpeg errors: {errors[:3]}")
+    # zip download
+    z = d.get(f"/recordings/{rid}/download", timeout=60)
+    check(z.status_code == 200, z.status_code)
+    zf = zipfile.ZipFile(io.BytesIO(z.content))
+    check(zf.testzip() is None and len(zf.namelist()) == 6, zf.namelist())
+    check(d.get("/recordings/nope").status_code == 404, "unknown recording 404")
+    check(d.get(f"/recordings/{rid}/files/..%2Fconfig.json").status_code in (400, 404), "traversal")
+    check(d.delete(f"/recordings/{rid}").status_code == 204, "delete")
+    check(d.get(f"/recordings/{rid}").status_code == 404, "deleted")
+    METRICS["recording"] = {"frames_cam0": len(rows), "mkv_pts_worst_us": round(worst, 1), "ffmpeg_frames": len(pts)}
+    return f"{len(rows)} frames cam0, ffmpeg decodes all, MKV pts within {worst:.0f} µs of the CSV"
+
+
+def api_export_import(d):
+    r = d.get("/system/export")
+    check(r.status_code == 200 and r.headers["Content-Type"] == "application/zip", r.status_code)
+    zf = zipfile.ZipFile(io.BytesIO(r.content))
+    names = zf.namelist()
+    check("config.json" in names and any(n.startswith("calibrations/cam0/") for n in names), names)
+    exported = r.content
+    # change something, then import the export back
+    d.put("/settings", {"hostname": "changed"})
+    r = d.post("/system/import", data=exported, headers={"Content-Type": "application/zip"})
+    check(r.status_code == 200, r.text)
+    check(d.get("/settings").json()["hostname"] != "changed", "import restored settings")
+    check(d.post("/system/import", data=b"not a zip").status_code == 400, "bad zip 400")
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("config.json", json.dumps({"schemaVersion": 1, "settings": {"teamNumber": "abc"}}))
+    check(d.post("/system/import", data=bad.getvalue()).status_code == 400, "invalid config in zip 400")
+    d.wait_streaming("cam0", 30)
+    return f"{len(names)} files"
+
+
+def api_errors(d):
+    for path in ("/nope", "/cameras/nope", "/recordings/nope", "/fields/nope", "/cameras/nope/calibrations"):
+        r = d.get(path)
+        check(r.status_code == 404 and r.json()["error"]["code"], f"{path}: {r.status_code}")
+    r = d.req("PUT", "/settings", data="{not json")
+    check(r.status_code == 400 and r.json()["error"]["code"] == "bad_json", r.text)
+    r = d.put("/settings", [1, 2])
+    check(r.status_code == 400, "array body")
+    r = d.put("/settings", {"teamNumber": "x"})
+    check(r.status_code == 400 and "teamNumber" in r.json()["error"]["message"], r.text)
+    r = d.post("/system/reboot")
+    check(r.status_code == 403, f"reboot as non-root must be 403 ({r.status_code})")
+    check(d.post("/debug/fault", {}).status_code == 404, "fault endpoint absent without the flag")
+    r = requests_get(d, "/")
+    check(r.status_code == 200 and b"Hyperion" in r.content, "dashboard")
+    r = requests_get(d, "/some/client/route")
+    check(r.status_code == 200 and b"<html" in r.content.lower(), "SPA fallback")
+    return "clean 4xx everywhere"
+
+
+def requests_get(d, path):
+    import requests
+    return requests.get(f"http://127.0.0.1:{d.port}{path}", timeout=5)
+
+
+def check_sse(sse):
+    names = {}
+    for _, n, _ in sse.events:
+        names[n] = names.get(n, 0) + 1
+    for n in ("status", "frame", "log", "recording", "calibration"):
+        check(names.get(n, 0) > 0, f"no '{n}' events ({names})")
+    st = sse.of("status")[-1]
+    check("cameras" in st and "nt" in st, "status event payload")
+    fr = sse.of("frame")[-1]
+    for k in ("camera", "frameSeq", "captureTimeUs", "width", "height", "tags", "robotPose", "timingsUs"):
+        check(k in fr, f"FrameResult.{k}")
+    # frame events are decimated to <= 30 Hz per camera
+    ts = [t for t, n, e in sse.events if n == "frame" and e["camera"] == "cam0"]
+    if len(ts) > 60:
+        rate = (len(ts) - 1) / (ts[-1] - ts[0])
+        check(rate < 33, f"frame events at {rate:.1f} Hz")
+    return ", ".join(f"{k} {v}" for k, v in sorted(names.items()))
+
+
+def persistence(d):
+    before = d.get("/cameras/cam0").json()["config"]
+    cals = d.get("/cameras/cam0/calibrations").json()
+    rc = d.stop()
+    check(rc == 0, f"SIGTERM exit code {rc}")
+    d.start()
+    after = d.get("/cameras/cam0").json()["config"]
+    check(before == after, "camera config survives restart")
+    check(d.get("/cameras/cam0/calibrations").json() == cals, "calibrations survive restart")
+    check(d.get("/settings").json()["teamNumber"] == 9999, "settings survive restart")
+    d.wait_streaming("cam0", 60)
+    return "exit 0, config + calibrations intact"
+
+
+def api_restart(d):
+    pid = d.proc.pid
+    up = d.status()["uptimeS"]
+    r = d.post("/system/restart")
+    check(r.status_code == 202, r.status_code)
+    wait_for(lambda: d.status()["uptimeS"] < up, 20, 0.3, what="restarted daemon")
+    check(d.proc.pid == pid and d.alive(), "same process re-executed")
+    return "re-exec'd in place"
+
+
+if __name__ == "__main__":
+    sys.exit(main())
