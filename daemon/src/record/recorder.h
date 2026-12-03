@@ -114,6 +114,7 @@ class Recorder {
   std::thread monitor_;
   std::atomic<bool> monitor_stop_{false};
   std::string pending_error_;
+  std::string match_;
   static constexpr size_t kQueue = 12;
 };
 

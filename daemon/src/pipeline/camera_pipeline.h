@@ -1,0 +1,187 @@
+// One camera: capture (+decode) thread -> latest-gray slot -> process thread (detect, pose,
+// publish, record). Never queues frames: every hand-off is a latest-value slot.
+#pragma once
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "camera/source.h"
+#include "config/types.h"
+#include "core/frame_pool.h"
+#include "core/latest.h"
+#include "core/stats.h"
+#include "hyperion/detector.h"
+#include "pipeline/calibration_service.h"
+#include "pose/pose_solver.h"
+
+namespace hyperion {
+
+class HyperionNt;
+class ClockSync;
+class Recorder;
+
+/// Latest processed frame, for SSE `frame` events, the snapshot overlay and tests.
+struct FrameResultData {
+  bool valid = false;
+  std::string camera;
+  uint32_t seq = 0;
+  int64_t capture_us = 0;          // local monotonic
+  int64_t capture_server_us = 0;
+  bool time_synced = false;
+  int width = 0, height = 0;
+  std::vector<TagIn> tags;
+  std::vector<TagOut> outs;
+  RobotPoseOut robot;
+  bool calibrated = false;
+  uint32_t decode_us = 0, detect_us = 0, pose_us = 0, total_us = 0;
+};
+
+struct CameraStatusData {
+  std::string id, nickname;
+  bool connected = false, streaming = false;
+  std::string error;
+  std::optional<VideoMode> mode;
+  double fps = 0, capture_fps = 0;
+  uint64_t dropped = 0;
+  int tags_seen = 0;
+  bool pose_valid = false, calibrated = false;
+  std::string ts_source = "kernel";        // kernel | dequeue
+  std::string ts_detail = "kernel-soe";    // kernel-soe | kernel-eof | dequeue
+  double lat_exposure = 0, lat_transfer = 0, lat_decode = 0, lat_detect = 0, lat_pose = 0, lat_publish = 0,
+         lat_total = 0, lat_p99 = 0;
+  std::vector<std::string> warnings;
+  // counters (additive API fields, also used by the fault suite)
+  uint64_t frames_captured = 0, frames_processed = 0, corrupt_frames = 0, bad_timestamps = 0, reconnects = 0,
+           stalls = 0, published = 0;
+  std::string decoder;
+};
+
+class CameraPipeline {
+ public:
+  struct Deps {
+    HyperionNt* nt = nullptr;
+    ClockSync* clock = nullptr;
+    Recorder* recorder = nullptr;
+    CalibrationStore* calibrations = nullptr;
+    std::string data_dir;
+    /// Called (capture thread) when the device identity was seen, so the app can persist it.
+    std::function<void(const std::string& id, const std::string& name, const std::string& usb_path)> on_identity;
+    std::function<void()> on_frame;   // after each processed frame (SSE wake-up)
+  };
+
+  CameraPipeline(std::string id, int index, Deps deps);
+  ~CameraPipeline();
+  CameraPipeline(const CameraPipeline&) = delete;
+  CameraPipeline& operator=(const CameraPipeline&) = delete;
+
+  const std::string& id() const { return id_; }
+  /// Apply a configuration (live). Restarts capture only if source/mode/enabled changed.
+  void configure(const CameraConfig& cfg, std::shared_ptr<const FieldLayout> layout);
+  void set_layout(std::shared_ptr<const FieldLayout> layout);
+  void stop();
+
+  CameraStatusData status() const;
+  CameraConfig config() const;
+  std::vector<VideoMode> modes() const;
+  std::vector<ControlInfo> controls() const;
+  DeviceInfo device() const;
+  /// Apply controls now (on the open device). Returns per-control errors.
+  std::vector<std::string> set_controls(const std::map<std::string, double>& values);
+
+  /// Latest processed frame (copy).
+  uint64_t latest_result(FrameResultData& out) const { return results_.read(out); }
+  uint64_t wait_result(FrameResultData& out, uint64_t last, std::chrono::milliseconds t) const {
+    return results_.wait_read(out, last, t);
+  }
+  /// Gray frames for preview / snapshots: only retained while someone watches.
+  void add_watcher() { watchers_.fetch_add(1); }
+  void remove_watcher() { watchers_.fetch_sub(1); }
+  uint64_t wait_gray(FrameRef& out, uint64_t last, std::chrono::milliseconds t) const {
+    return gray_.wait_read(out, last, t);
+  }
+  CalibrationService& calibration() { return *calib_; }
+
+ private:
+  struct PipeFrame {
+    FrameRef gray;
+    FrameRef jpeg;       // MJPEG bytes, kept only while recording
+    int64_t t_cap = 0;
+    int32_t exposure_us = 0;
+    uint32_t seq = 0;
+    int64_t t_grab = 0;  // when the capture thread had the frame (for latency budget)
+  };
+  struct Params;   // immutable snapshot of what the process thread needs
+
+  void capture_loop();
+  void process_loop();
+  bool open_source(std::string& err);
+  void close_source();
+  void apply_controls_locked(std::vector<std::string>& errs);
+  void rebuild_params();
+  void set_error(const std::string& e);
+  void add_warning(const std::string& key, const std::string& msg);
+  void clear_warning(const std::string& key);
+  void start_threads();
+  void stop_threads();
+
+  std::string id_;
+  int index_;
+  Deps deps_;
+
+  mutable std::mutex cfg_mu_;
+  CameraConfig cfg_;
+  std::shared_ptr<const FieldLayout> layout_;
+  Pose3 r2c_;                   // for synthetic sources (outlives the source)
+
+  mutable std::mutex src_mu_;   // source_ open/close/controls (capture thread does grab without it)
+  std::unique_ptr<FrameSource> source_;
+  VideoMode mode_{};
+  bool open_ = false;
+  DeviceInfo device_;
+  std::vector<VideoMode> modes_cache_;
+  std::vector<ControlInfo> controls_cache_;
+
+  mutable std::mutex params_mu_;   // libc++ has no std::atomic<std::shared_ptr>
+  std::shared_ptr<const Params> params_;
+  std::atomic<uint64_t> params_gen_{0};
+
+  // Pools are never freed while the pipeline lives (HTTP threads may still hold frames from an
+  // older, smaller mode); a larger mode allocates a new pool and retires the old one.
+  std::vector<std::unique_ptr<FramePool>> pools_;
+  // Owned and swapped by the capture thread only (the process thread uses frame->pool).
+  FramePool* gray_pool_ = nullptr;
+  FramePool* jpeg_pool_ = nullptr;
+  std::shared_ptr<const FieldLayout> src_layout_;
+  LatestSlot<PipeFrame> slot_;
+  Snapshot<FrameResultData> results_;
+  Snapshot<FrameRef> gray_;
+  std::atomic<int> watchers_{0};
+  std::unique_ptr<CalibrationService> calib_;
+
+  std::thread cap_th_, proc_th_;
+  std::atomic<bool> stop_{true};
+  std::atomic<bool> restart_{false};
+
+  // stats
+  RateMeter cap_rate_, proc_rate_;
+  RollingStat st_exposure_, st_transfer_, st_decode_, st_detect_, st_pose_, st_publish_, st_total_;
+  std::atomic<uint64_t> frames_captured_{0}, frames_processed_{0}, corrupt_{0}, bad_ts_{0}, reconnects_{0},
+      stalls_{0}, published_{0}, decode_drops_{0};
+  std::atomic<int> tags_seen_{0};
+  std::atomic<bool> pose_valid_{false}, calibrated_{false}, connected_{false}, streaming_{false};
+  std::atomic<int> ts_detail_{0};   // TsSource actually used for the last frame
+  std::atomic<uint64_t> drop_base_{0};
+
+  mutable std::mutex st_mu_;
+  std::string error_;
+  std::vector<std::pair<std::string, std::string>> warnings_;
+  std::string decoder_name_;
+};
+
+}  // namespace hyperion

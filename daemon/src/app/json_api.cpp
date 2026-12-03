@@ -1,0 +1,144 @@
+#include "app/json_api.h"
+
+#include <cmath>
+
+namespace hyperion::api {
+
+json error_body(const std::string& code, const std::string& message) {
+  return {{"error", {{"code", code}, {"message", message}}}};
+}
+
+json video_mode(const VideoMode& m) { return to_json(m); }
+
+json control(const ControlInfo& c) {
+  json j = {{"id", c.id},     {"name", c.name},          {"type", c.type},   {"min", c.min},
+            {"max", c.max},   {"step", c.step},          {"default", c.def}, {"value", c.value},
+            {"inactive", c.inactive}, {"unit", c.unit}};
+  if (!c.menu.empty()) {
+    json m = json::array();
+    for (const auto& it : c.menu) m.push_back({{"value", it.value}, {"label", it.label}});
+    j["menu"] = m;
+  }
+  return j;
+}
+
+static double r3(double v) { return std::round(v * 1000.0) / 1000.0; }
+
+json camera_status(const CameraStatusData& s) {
+  json j = {{"id", s.id},
+            {"nickname", s.nickname},
+            {"connected", s.connected},
+            {"streaming", s.streaming},
+            {"error", s.error.empty() ? json(nullptr) : json(s.error)},
+            {"mode", s.mode ? video_mode(*s.mode) : json(nullptr)},
+            {"fps", r3(s.fps)},
+            {"captureFps", r3(s.capture_fps)},
+            {"droppedFrames", s.dropped},
+            {"tagsSeen", s.tags_seen},
+            {"poseValid", s.pose_valid},
+            {"calibrated", s.calibrated},
+            {"timestampSource", s.ts_source},
+            {"timestampDetail", s.ts_detail},
+            {"latencyMs",
+             {{"exposure", r3(s.lat_exposure)},
+              {"transfer", r3(s.lat_transfer)},
+              {"decode", r3(s.lat_decode)},
+              {"detect", r3(s.lat_detect)},
+              {"pose", r3(s.lat_pose)},
+              {"publish", r3(s.lat_publish)},
+              {"total", r3(s.lat_total)}}},
+            {"latencyP99Ms", r3(s.lat_p99)},
+            {"warnings", s.warnings},
+            {"counters",
+             {{"framesCaptured", s.frames_captured},
+              {"framesProcessed", s.frames_processed},
+              {"corruptFrames", s.corrupt_frames},
+              {"badTimestamps", s.bad_timestamps},
+              {"reconnects", s.reconnects},
+              {"stalls", s.stalls},
+              {"published", s.published}}},
+            {"decoder", s.decoder}};
+  return j;
+}
+
+json transform(const Pose3& p) {
+  double r, pi, y;
+  rpy_from_rot(p.R, r, pi, y);
+  return {{"x", p.t.x}, {"y", p.t.y}, {"z", p.t.z}, {"rollDeg", rad2deg(r)}, {"pitchDeg", rad2deg(pi)}, {"yawDeg", rad2deg(y)}};
+}
+
+json frame_result(const FrameResultData& r) {
+  json tags = json::array();
+  for (size_t i = 0; i < r.tags.size(); ++i) {
+    const TagIn& t = r.tags[i];
+    const TagOut* o = i < r.outs.size() ? &r.outs[i] : nullptr;
+    json corners = json::array();
+    double cx = 0, cy = 0;
+    for (const auto& c : t.corners) {
+      corners.push_back({c[0], c[1]});
+      cx += c[0] / 4;
+      cy += c[1] / 4;
+    }
+    const bool solved = o && o->solved;
+    tags.push_back({{"id", t.id},
+                    {"hamming", t.hamming},
+                    {"decisionMargin", t.decision_margin},
+                    {"corners", corners},
+                    {"center", {cx, cy}},
+                    {"distanceM", solved ? json(o->distance_m) : json(nullptr)},
+                    {"ambiguity", solved ? json(o->ambiguity) : json(nullptr)},
+                    {"cameraToTag", solved ? transform(o->best) : json(nullptr)},
+                    {"usedInPose", o ? o->used : false},
+                    {"inLayout", o ? o->in_layout : false}});
+  }
+  json pose = nullptr;
+  if (r.robot.valid) {
+    pose = transform(r.robot.field_robot);
+    pose["reprojErrorPx"] = r.robot.reproj_px;
+    pose["tagsUsed"] = r.robot.tags_used;
+    pose["multiTag"] = r.robot.multi_tag;
+    pose["headingConstrained"] = r.robot.heading_constrained;
+    pose["ambiguity"] = r.robot.ambiguity;
+    pose["stdDevs"] = {r.robot.std_x, r.robot.std_y, r.robot.std_theta};
+  }
+  json j = {{"camera", r.camera},
+            {"frameSeq", r.seq},
+            {"captureTimeUs", r.capture_us},
+            {"captureServerTimeUs", r.capture_server_us},
+            {"timeSynced", r.time_synced},
+            {"width", r.width},
+            {"height", r.height},
+            {"tags", tags},
+            {"robotPose", pose},
+            {"timingsUs", {{"decode", r.decode_us}, {"detect", r.detect_us}, {"pose", r.pose_us}, {"total", r.total_us}}}};
+  sanitize_numbers(j);
+  return j;
+}
+
+json recording_state(const RecordingState& s) {
+  json files = json::array();
+  for (const auto& f : s.files)
+    files.push_back({{"camera", f.camera}, {"file", f.file}, {"frames", f.frames}, {"droppedFrames", f.dropped}, {"bytes", f.bytes}});
+  return {{"active", s.active},
+          {"label", s.label.empty() ? json(nullptr) : json(s.label)},
+          {"startedAtUs", s.started_at_us ? json(*s.started_at_us) : json(nullptr)},
+          {"durationS", s.duration_s},
+          {"trigger", s.trigger.empty() ? json(nullptr) : json(s.trigger)},
+          {"files", files},
+          {"error", s.error.empty() ? json(nullptr) : json(s.error)},
+          {"id", s.id.empty() ? json(nullptr) : json(s.id)}};
+}
+
+json log_line(const LogLine& l) {
+  return {{"tsMs", l.ts_ms}, {"level", log_level_name(l.level)}, {"msg", l.msg}, {"seq", l.seq}};
+}
+
+void sanitize_numbers(json& j) {
+  if (j.is_number_float()) {
+    if (!std::isfinite(j.get<double>())) j = nullptr;
+  } else if (j.is_array() || j.is_object()) {
+    for (auto& e : j) sanitize_numbers(e);
+  }
+}
+
+}  // namespace hyperion::api

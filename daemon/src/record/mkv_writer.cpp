@@ -1,4 +1,5 @@
 #include "record/mkv_writer.h"
+#include "core/fault_hooks.h"
 
 #include <fcntl.h>
 #include <sys/uio.h>
@@ -70,7 +71,7 @@ bool MkvWriter::write_all(const void* p, size_t n, std::string& err) {
   const uint8_t* c = static_cast<const uint8_t*>(p);
   size_t off = 0;
   while (off < n) {
-    ssize_t w = ::write(fd_, c + off, n - off);
+    ssize_t w = fault_hooks::enospc.load(std::memory_order_relaxed) ? (errno = ENOSPC, -1) : ::write(fd_, c + off, n - off);
     if (w < 0) {
       if (errno == EINTR) continue;
       err = std::string("write: ") + std::strerror(errno);
@@ -181,7 +182,15 @@ bool MkvWriter::write_frame(const uint8_t* jpeg, size_t n, int64_t pts_us, uint6
   iovec iov[2] = {{hdr_.data(), hdr_.size()}, {const_cast<uint8_t*>(jpeg), n}};
   size_t total = hdr_.size() + n, done = 0;
   while (done < total) {
-    ssize_t w = ::writev(fd_, iov, 2);
+    ssize_t w;
+    if (fault_hooks::enospc.load(std::memory_order_relaxed)) {
+      // Simulated full disk: a partial write followed by ENOSPC.
+      (void)!::write(fd_, hdr_.data(), hdr_.size());
+      errno = ENOSPC;
+      w = -1;
+    } else {
+      w = ::writev(fd_, iov, 2);
+    }
     if (w < 0) {
       if (errno == EINTR) continue;
       err = std::string("write: ") + std::strerror(errno);

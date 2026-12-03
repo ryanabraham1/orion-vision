@@ -108,6 +108,7 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
   st_.label = label;
   st_.trigger = trigger;
   st_.id = id;
+  match_ = match;
   started_mono_ = mono_us();
   st_.started_at_us = started_mono_;
   pending_error_.clear();
@@ -242,6 +243,7 @@ void Recorder::write_meta(Track* t, bool complete) {
       {"passthrough", t->info.format == "MJPG"},
       {"camera_meta", t->info.meta},
       {"label", st_.label},
+      {"match", match_},
       {"trigger", st_.trigger},
       {"complete", complete},
       {"frames", t->frames.load()},

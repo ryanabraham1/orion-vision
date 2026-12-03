@@ -51,6 +51,9 @@ class HyperionNt {
   std::vector<int> allowed_tag_ids() const;
   std::optional<Pose3> robot_to_camera_override(const std::string& nickname) const;
 
+  /// Send a batch of values on the underlying client (false if not connected).
+  bool send(const NtBatch& b) { return nt_.send(b); }
+  bool connected() const { return nt_.connected(); }
   /// Called at 1 Hz from the status thread.
   void publish_status(double cpu_temp_c);
   uint64_t heading_samples() const { return heading_samples_.load(); }

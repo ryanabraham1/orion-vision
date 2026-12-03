@@ -1,0 +1,1038 @@
+#include "http/http_server.h"
+
+#include <fcntl.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <regex>
+#include <set>
+
+#include "app/app.h"
+#include "app/json_api.h"
+#include "camera/fault.h"
+#include "core/fault_hooks.h"
+#include "core/fs.h"
+#include "core/log.h"
+#include "core/threads.h"
+#include "core/time.h"
+#include "core/zip.h"
+#include "decode/jpeg.h"
+#include "http/assets.h"
+#include "httplib.h"
+#include "miniz.h"
+#include "pipeline/preview.h"
+
+namespace hyperion {
+
+using httplib::DataSink;
+using httplib::Request;
+using httplib::Response;
+
+namespace {
+
+constexpr int kMaxStreams = 32;            // concurrent SSE + MJPEG clients
+constexpr size_t kMaxJsonBody = 1u << 20;  // 1 MB for JSON requests
+constexpr size_t kMaxUpload = 64u << 20;   // zip import / field layouts
+
+void send_json(Response& res, const json& j, int status = 200) {
+  res.status = status;
+  res.set_content(j.dump(), "application/json; charset=utf-8");
+}
+
+void send_error(Response& res, int status, const std::string& code, const std::string& msg) {
+  send_json(res, api::error_body(code, msg), status);
+}
+
+// Parses a JSON request body. On failure writes a 4xx and returns false.
+bool parse_body(const Request& req, Response& res, json& out, size_t max = kMaxJsonBody) {
+  if (req.body.size() > max) {
+    send_error(res, 413, "too_large", "request body too large");
+    return false;
+  }
+  out = json::parse(req.body, nullptr, false);
+  if (out.is_discarded()) {
+    send_error(res, 400, "bad_json", "request body is not valid JSON");
+    return false;
+  }
+  return true;
+}
+
+bool parse_object_body(const Request& req, Response& res, json& out, size_t max = kMaxJsonBody) {
+  if (!parse_body(req, res, out, max)) return false;
+  if (!out.is_object()) {
+    send_error(res, 400, "bad_request", "request body must be a JSON object");
+    return false;
+  }
+  return true;
+}
+
+int int_param(const Request& req, const char* name, int def, int lo, int hi) {
+  if (!req.has_param(name)) return def;
+  const std::string v = req.get_param_value(name);
+  char* end = nullptr;
+  long x = std::strtol(v.c_str(), &end, 10);
+  if (v.empty() || *end) return def;
+  return int(std::clamp<long>(x, lo, hi));
+}
+
+std::string file_mime(const std::string& n) {
+  if (n.ends_with(".mkv")) return "video/x-matroska";
+  if (n.ends_with(".csv")) return "text/csv; charset=utf-8";
+  if (n.ends_with(".json")) return "application/json";
+  return "application/octet-stream";
+}
+
+bool valid_layout_name(const std::string& n) {
+  if (n.empty() || n.size() > 64 || !fs::safe_component(n)) return false;
+  for (char c : n)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.')) return false;
+  return n[0] != '.';
+}
+
+// ---- streaming zip (store method, data descriptors) for recording downloads -------------------
+struct ZipStream {
+  struct Item {
+    std::string name, path;
+    uint64_t size = 0;
+    uint32_t crc = 0;
+    uint64_t offset = 0;
+  };
+  std::vector<Item> items;
+  size_t cur = 0;
+  uint64_t file_off = 0;
+  uint64_t out_off = 0;
+  int fd = -1;
+  int phase = 0;   // 0 header, 1 data, 2 descriptor, 3 central, 4 done
+  std::vector<uint8_t> buf;
+  ~ZipStream() {
+    if (fd >= 0) ::close(fd);
+  }
+  static void le16(std::string& s, uint16_t v) {
+    s.push_back(char(v & 0xff));
+    s.push_back(char(v >> 8));
+  }
+  static void le32(std::string& s, uint32_t v) {
+    for (int i = 0; i < 4; ++i) s.push_back(char((v >> (8 * i)) & 0xff));
+  }
+  // Produce the next chunk; false when finished or on I/O error (err set).
+  bool next(std::string& out, std::string& err) {
+    out.clear();
+    if (phase == 4) return false;
+    if (cur >= items.size() && phase == 0) phase = 3;
+    if (phase == 0) {
+      Item& it = items[cur];
+      it.offset = out_off;
+      le32(out, 0x04034b50);
+      le16(out, 20);
+      le16(out, 0x0008);   // sizes in data descriptor
+      le16(out, 0);        // store
+      le16(out, 0);
+      le16(out, 0x21);     // 1980-01-01
+      le32(out, 0);
+      le32(out, 0);
+      le32(out, 0);
+      le16(out, uint16_t(it.name.size()));
+      le16(out, 0);
+      out += it.name;
+      fd = ::open(it.path.c_str(), O_RDONLY | O_CLOEXEC);
+      if (fd < 0) {
+        err = "cannot open " + it.name;
+        return false;
+      }
+      file_off = 0;
+      phase = 1;
+    } else if (phase == 1) {
+      Item& it = items[cur];
+      buf.resize(256 * 1024);
+      ssize_t n = ::pread(fd, buf.data(), buf.size(), off_t(file_off));
+      if (n < 0) {
+        err = "read error";
+        return false;
+      }
+      if (n == 0 || file_off >= it.size) {
+        ::close(fd);
+        fd = -1;
+        phase = 2;
+        return next(out, err);
+      }
+      size_t take = size_t(std::min<uint64_t>(uint64_t(n), it.size - file_off));
+      it.crc = uint32_t(mz_crc32(it.crc, buf.data(), take));
+      file_off += take;
+      out.assign(reinterpret_cast<char*>(buf.data()), take);
+    } else if (phase == 2) {
+      Item& it = items[cur];
+      it.size = file_off;   // actual bytes streamed
+      le32(out, 0x08074b50);
+      le32(out, it.crc);
+      le32(out, uint32_t(it.size));
+      le32(out, uint32_t(it.size));
+      ++cur;
+      phase = 0;
+    } else if (phase == 3) {
+      uint64_t cd_start = out_off;
+      for (const auto& it : items) {
+        le32(out, 0x02014b50);
+        le16(out, 20);
+        le16(out, 20);
+        le16(out, 0x0008);
+        le16(out, 0);
+        le16(out, 0);
+        le16(out, 0x21);
+        le32(out, it.crc);
+        le32(out, uint32_t(it.size));
+        le32(out, uint32_t(it.size));
+        le16(out, uint16_t(it.name.size()));
+        le16(out, 0);
+        le16(out, 0);
+        le16(out, 0);
+        le16(out, 0);
+        le32(out, 0);
+        le32(out, uint32_t(it.offset));
+        out += it.name;
+      }
+      uint64_t cd_size = out_off + out.size() - cd_start;
+      le32(out, 0x06054b50);
+      le16(out, 0);
+      le16(out, 0);
+      le16(out, uint16_t(items.size()));
+      le16(out, uint16_t(items.size()));
+      le32(out, uint32_t(cd_size));
+      le32(out, uint32_t(cd_start));
+      le16(out, 0);
+      phase = 4;
+    }
+    out_off += out.size();
+    return true;
+  }
+};
+
+}  // namespace
+
+HttpServer::HttpServer(App& app) : app_(app) {}
+
+HttpServer::~HttpServer() { stop(); }
+
+bool HttpServer::start(const std::string& bind, int port, std::string& err) {
+  svr_ = std::make_unique<httplib::Server>();
+  svr_->new_task_queue = [] { return new httplib::ThreadPool(64); };
+  svr_->set_payload_max_length(kMaxUpload);
+  svr_->set_read_timeout(5, 0);
+  svr_->set_write_timeout(5, 0);
+  svr_->set_keep_alive_max_count(1000);
+  svr_->set_exception_handler([](const Request&, Response& res, std::exception_ptr ep) {
+    std::string msg = "internal error";
+    try {
+      std::rethrow_exception(ep);
+    } catch (const ConfigError& e) {
+      send_error(res, 400, "invalid", e.what());
+      return;
+    } catch (const std::exception& e) {
+      msg = e.what();
+    } catch (...) {
+    }
+    log::error("HTTP handler exception: {}", msg);
+    send_error(res, 500, "internal", msg);
+  });
+  routes();
+  if (!svr_->bind_to_port(bind, port)) {
+    err = "cannot listen on " + bind + ":" + std::to_string(port) + " (port in use or not permitted)";
+    return false;
+  }
+  port_ = port;
+  th_ = std::thread([this] {
+    set_thread_name("http");
+    pin_current_thread(background_cpus(available_cpus()));
+    svr_->listen_after_bind();
+  });
+  log::info("HTTP API listening on {}:{}", bind, port);
+  return true;
+}
+
+void HttpServer::stop() {
+  stopping_ = true;
+  if (svr_) svr_->stop();
+  if (th_.joinable()) th_.join();
+}
+
+void HttpServer::routes() {
+  auto& s = *svr_;
+  App& app = app_;
+
+  // ---- status / settings / logs / system -------------------------------------------------------
+  s.Get("/api/v1/status", [&](const Request&, Response& res) { send_json(res, app.status_json()); });
+
+  s.Get("/api/v1/settings", [&](const Request&, Response& res) { send_json(res, app.settings_json()); });
+
+  s.Put("/api/v1/settings", [&, this](const Request& req, Response& res) {
+    json patch;
+    if (!parse_object_body(req, res, patch)) return;
+    std::lock_guard lk(rmw_);
+    json cur = app.settings_json();
+    deep_merge(cur, patch);
+    Settings ns;
+    try {
+      ns = settings_from_json(cur);
+    } catch (const ConfigError& e) {
+      return send_error(res, 400, "invalid", e.what());
+    }
+    if (!app.layouts().get(ns.field_layout)) return send_error(res, 400, "invalid", "unknown field layout " + ns.field_layout);
+    std::string err;
+    bool saved = app.config().set_settings(ns, &err);
+    app.apply_settings();
+    if (!saved) return send_error(res, 507, "storage", "settings applied but NOT saved: " + err);
+    send_json(res, app.settings_json());
+  });
+
+  s.Get("/api/v1/logs", [&](const Request& req, Response& res) {
+    int limit = int_param(req, "limit", 500, 1, 2000);
+    json lines = json::array();
+    for (const auto& l : log::recent(size_t(limit))) lines.push_back(api::log_line(l));
+    send_json(res, {{"lines", lines}});
+  });
+
+  s.Post("/api/v1/system/restart", [&](const Request&, Response& res) {
+    log::info("restart requested via API");
+    send_json(res, {{"restarting", true}}, 202);
+    app.request_restart();
+  });
+
+  s.Post("/api/v1/system/reboot", [&](const Request&, Response& res) {
+    if (::geteuid() != 0)
+      return send_error(res, 403, "forbidden", "reboot not permitted: hyperiond is not running as root");
+    log::warn("reboot requested via API");
+    send_json(res, {{"rebooting", true}}, 202);
+    std::thread([] {
+      usleep(500'000);
+      ::sync();
+      ::reboot(RB_AUTOBOOT);
+    }).detach();
+  });
+
+  s.Get("/api/v1/system/export", [&](const Request&, Response& res) {
+    std::vector<zip::Entry> entries;
+    entries.push_back({"config.json", app.config().to_json_locked_copy().dump(2), ""});
+    const std::string cdir = app.calibrations().dir();
+    for (const auto& cam : fs::list_dir(cdir))
+      for (const auto& f : fs::list_dir(cdir + "/" + cam))
+        if (f.ends_with(".json"))
+          if (auto b = fs::read_file(cdir + "/" + cam + "/" + f, 4u << 20)) entries.push_back({"calibrations/" + cam + "/" + f, *b, ""});
+    for (const auto& name : app.layouts().names())
+      if (!app.layouts().is_builtin(name))
+        if (auto l = app.layouts().get(name)) entries.push_back({"fields/" + name + ".json", field_layout_to_wpilib_json(*l).dump(2), ""});
+    std::string out, err;
+    if (!zip::write(entries, out, 6, &err)) return send_error(res, 500, "internal", "zip: " + err);
+    res.set_header("Content-Disposition", "attachment; filename=\"hyperion-config.zip\"");
+    res.set_content(out, "application/zip");
+  });
+
+  s.Post("/api/v1/system/import", [&, this](const Request& req, Response& res) {
+    std::map<std::string, std::string> files;
+    std::string err;
+    if (!zip::read(req.body, files, kMaxUpload, &err)) return send_error(res, 400, "bad_zip", "not a valid zip: " + err);
+    auto it = files.find("config.json");
+    if (it == files.end()) return send_error(res, 400, "invalid", "zip has no config.json");
+    json cfg = json::parse(it->second, nullptr, false);
+    if (cfg.is_discarded()) return send_error(res, 400, "invalid", "config.json is not valid JSON");
+    // Validate everything before writing anything.
+    std::vector<Calibration> cals;
+    std::vector<std::pair<std::string, std::string>> layouts;
+    try {
+      for (const auto& [name, body] : files) {
+        if (name == "config.json") continue;
+        if (name.find("..") != std::string::npos || name.find('\\') != std::string::npos || name[0] == '/')
+          return send_error(res, 400, "invalid", "unsafe path in zip: " + name);
+        if (name.rfind("calibrations/", 0) == 0) {
+          auto rest = name.substr(13);
+          auto slash = rest.find('/');
+          if (slash == std::string::npos) continue;
+          std::string cam = rest.substr(0, slash), file = rest.substr(slash + 1);
+          if (!valid_camera_id(cam) || !fs::safe_component(file)) return send_error(res, 400, "invalid", "bad entry " + name);
+          json cj = json::parse(body, nullptr, false);
+          if (cj.is_discarded()) return send_error(res, 400, "invalid", name + " is not valid JSON");
+          Calibration c = calibration_from_native(cj, cam);
+          if (file != std::to_string(c.width) + "x" + std::to_string(c.height) + ".json")
+            return send_error(res, 400, "invalid", name + ": file name does not match its resolution");
+          cals.push_back(std::move(c));
+        } else if (name.rfind("fields/", 0) == 0 && name.ends_with(".json")) {
+          std::string ln = name.substr(7, name.size() - 12);
+          if (!valid_layout_name(ln)) return send_error(res, 400, "invalid", "bad layout name " + ln);
+          if (app.layouts().is_builtin(ln)) continue;
+          json lj = json::parse(body, nullptr, false);
+          if (lj.is_discarded()) return send_error(res, 400, "invalid", name + " is not valid JSON");
+          parse_field_layout(lj, ln);
+          layouts.emplace_back(ln, body);
+        }
+      }
+      std::lock_guard lk(rmw_);
+      for (auto& [ln, body] : layouts) app.layouts().put(ln, body);
+      for (auto& c : cals)
+        if (!app.calibrations().put(c, err)) return send_error(res, 507, "storage", "cannot save calibration: " + err);
+      bool saved = app.config().replace_all(cfg, &err);
+      app.reload_all();
+      if (!saved) return send_error(res, 507, "storage", "configuration imported but NOT saved: " + err);
+    } catch (const ConfigError& e) {
+      return send_error(res, 400, "invalid", e.what());
+    }
+    log::info("configuration imported ({} calibrations, {} layouts)", cals.size(), layouts.size());
+    send_json(res, {{"imported", true}, {"calibrations", cals.size()}, {"fields", layouts.size()}});
+  });
+
+  // ---- cameras --------------------------------------------------------------------------------
+  s.Get("/api/v1/cameras", [&](const Request&, Response& res) {
+    json out = json::array();
+    for (const auto& id : app.camera_ids()) {
+      json c = app.camera_json(id);
+      if (!c.is_null()) out.push_back(c);
+    }
+    send_json(res, out);
+  });
+
+  s.Get(R"(/api/v1/cameras/([^/]+))", [&](const Request& req, Response& res) {
+    json c = app.camera_json(req.matches[1]);
+    if (c.is_null()) return send_error(res, 404, "not_found", "unknown camera");
+    send_json(res, c);
+  });
+
+  s.Put(R"(/api/v1/cameras/([^/]+)/config)", [&, this](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!valid_camera_id(id)) return send_error(res, 400, "invalid", "invalid camera id");
+    json patch;
+    if (!parse_object_body(req, res, patch)) return;
+    std::lock_guard lk(rmw_);
+    json cur;
+    if (auto c = app.config().camera(id)) {
+      cur = to_json(*c);
+    } else {
+      json det = app.camera_json(id);
+      if (!det.is_null()) {
+        cur = det["config"];
+        cur["enabled"] = true;   // configuring a detected camera enables it unless the patch says otherwise
+      } else {
+        CameraConfig d;
+        d.nickname = id.size() <= 40 ? id : "cam";
+        cur = to_json(d);
+      }
+    }
+    deep_merge(cur, patch);
+    CameraConfig nc;
+    try {
+      nc = camera_config_from_json(cur);
+    } catch (const ConfigError& e) {
+      return send_error(res, 400, "invalid", e.what());
+    }
+    for (const auto& [oid, oc] : app.config().cameras())
+      if (oid != id && oc.nickname == nc.nickname)
+        return send_error(res, 409, "conflict", "nickname '" + nc.nickname + "' is already used by camera " + oid);
+    if (nc.enabled && nc.source.empty()) return send_error(res, 400, "invalid", "source is required to enable a camera");
+    if (nc.enabled) {
+      // Reject unknown source kinds / unsafe v4l2 paths up front (the pipeline would only log it).
+      auto colon = nc.source.find(':');
+      std::string kind = nc.source.substr(0, colon);
+      if (kind != "v4l2" && kind != "synthetic" && kind != "file")
+        return send_error(res, 400, "invalid", "source must start with v4l2:, synthetic: or file:");
+      if (nc.source.find("..") != std::string::npos && kind == "v4l2")
+        return send_error(res, 400, "invalid", "invalid device path");
+    }
+    std::string err;
+    bool saved = app.config().set_camera(id, nc, &err);
+    app.apply_camera(id);
+    if (!saved) return send_error(res, 507, "storage", "camera configuration applied but NOT saved: " + err);
+    send_json(res, app.camera_json(id));
+  });
+
+  s.Put(R"(/api/v1/cameras/([^/]+)/controls)", [&, this](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    json body;
+    if (!parse_object_body(req, res, body)) return;
+    std::lock_guard lk(rmw_);
+    auto cfg = app.config().camera(id);
+    if (!cfg) return send_error(res, 404, "not_found", "unknown or unconfigured camera");
+    auto p = app.pipeline(id);
+    std::map<std::string, double> values;
+    std::vector<ControlInfo> known = p ? p->controls() : std::vector<ControlInfo>{};
+    for (auto it = body.begin(); it != body.end(); ++it) {
+      if (!it.value().is_number()) return send_error(res, 400, "invalid", "control " + it.key() + " must be a number");
+      double v = it.value().get<double>();
+      if (!std::isfinite(v)) return send_error(res, 400, "invalid", "control " + it.key() + " must be finite");
+      if (!known.empty()) {
+        auto k = std::find_if(known.begin(), known.end(), [&](const ControlInfo& c) { return c.id == it.key(); });
+        if (k == known.end()) return send_error(res, 400, "invalid", "unknown control " + it.key());
+        if (v < k->min || v > k->max)
+          return send_error(res, 400, "out_of_range",
+                            "control " + it.key() + " must be in [" + std::to_string(k->min) + ", " + std::to_string(k->max) + "]");
+      } else if (it.key().size() > 64) {
+        return send_error(res, 400, "invalid", "bad control id");
+      }
+      values[it.key()] = v;
+    }
+    std::vector<std::string> errs = p ? p->set_controls(values) : std::vector<std::string>{};
+    for (const auto& [k, v] : values) {
+      bool failed = std::any_of(errs.begin(), errs.end(), [&](const std::string& e) { return e.rfind(k + ":", 0) == 0; });
+      if (!failed) cfg->controls[k] = v;
+    }
+    std::string err;
+    bool saved = app.config().set_camera(id, *cfg, &err);
+    if (p) p->configure(*cfg, app.active_layout());
+    if (!errs.empty()) {
+      std::string m;
+      for (auto& e : errs) m += (m.empty() ? "" : "; ") + e;
+      return send_error(res, 502, "control_write_failed", m);
+    }
+    if (!saved) return send_error(res, 507, "storage", "controls applied but NOT saved: " + err);
+    json out = json::array();
+    if (p)
+      for (const auto& c : p->controls()) out.push_back(api::control(c));
+    send_json(res, out);
+  });
+
+  s.Delete(R"(/api/v1/cameras/([^/]+))", [&, this](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    std::lock_guard lk(rmw_);
+    if (!app.config().camera(id)) return send_error(res, 404, "not_found", "unknown camera");
+    std::string err;
+    bool saved = app.config().remove_camera(id, &err);
+    app.forget_camera(id);
+    if (!saved) return send_error(res, 507, "storage", "camera removed but NOT saved: " + err);
+    res.status = 204;
+  });
+
+  s.Get(R"(/api/v1/cameras/([^/]+)/stream\.mjpg)", [&, this](const Request& req, Response& res) {
+    auto p = app.pipeline(req.matches[1]);
+    if (!p) return send_error(res, 404, "not_found", "unknown camera");
+    if (streams_.load() >= kMaxStreams) return send_error(res, 503, "busy", "too many streaming clients");
+    CameraConfig cfg = p->config();
+    struct St {
+      std::shared_ptr<CameraPipeline> p;
+      PreviewOptions opt;
+      double fps;
+      uint64_t seq = 0;
+      int64_t last = 0;
+      JpegEncoder enc;
+      std::vector<uint8_t> scratch, jpg;
+      FrameResultData result;
+    };
+    auto st = std::make_shared<St>();
+    st->p = p;
+    st->opt.scale = int_param(req, "scale", cfg.stream.scale, 1, 8);
+    st->opt.quality = std::clamp(cfg.stream.quality, 10, 100);
+    st->opt.overlay = int_param(req, "overlay", cfg.stream.overlay ? 1 : 0, 0, 1) == 1;
+    st->fps = std::clamp(double(int_param(req, "fps", int(cfg.stream.max_fps), 1, 60)), 1.0, std::max(1.0, cfg.stream.max_fps));
+    p->add_watcher();
+    streams_.fetch_add(1);
+    res.set_header("Cache-Control", "no-cache, no-store");
+    res.set_chunked_content_provider(
+        "multipart/x-mixed-replace; boundary=hyperionframe",
+        [this, st](size_t, DataSink& sink) {
+          if (stopping_) return false;
+          const int64_t period = int64_t(1e6 / st->fps);
+          const int64_t now = mono_us();
+          if (now - st->last < period) usleep(useconds_t(std::min<int64_t>(period - (now - st->last), 200'000)));
+          FrameRef g;
+          uint64_t sq = st->p->wait_gray(g, st->seq, std::chrono::milliseconds(500));
+          if (sq == st->seq || !g) return sink.is_writable();
+          st->seq = sq;
+          st->last = mono_us();
+          const FrameResultData* ov = nullptr;
+          if (st->opt.overlay) {
+            st->p->latest_result(st->result);
+            ov = &st->result;
+          }
+          if (!encode_preview(g, ov, st->opt, st->enc, st->scratch, st->jpg)) return true;
+          g.reset();
+          std::string head = "--hyperionframe\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                             std::to_string(st->jpg.size()) + "\r\n\r\n";
+          if (!sink.write(head.data(), head.size())) return false;
+          if (!sink.write(reinterpret_cast<const char*>(st->jpg.data()), st->jpg.size())) return false;
+          return sink.write("\r\n", 2);
+        },
+        [this, st](bool) {
+          st->p->remove_watcher();
+          streams_.fetch_sub(1);
+        });
+  });
+
+  s.Get(R"(/api/v1/cameras/([^/]+)/snapshot\.jpg)", [&](const Request& req, Response& res) {
+    auto p = app.pipeline(req.matches[1]);
+    if (!p) return send_error(res, 404, "not_found", "unknown camera");
+    const bool full = int_param(req, "full", 0, 0, 1) == 1;
+    p->add_watcher();
+    FrameRef g;
+    uint64_t seq = 0;
+    const int64_t deadline = mono_us() + 1'500'000;
+    while (mono_us() < deadline) {
+      seq = p->wait_gray(g, seq, std::chrono::milliseconds(200));
+      if (g) break;
+    }
+    p->remove_watcher();
+    if (!g) return send_error(res, 503, "unavailable", "camera is not streaming");
+    CameraConfig cfg = p->config();
+    PreviewOptions opt;
+    opt.scale = full ? 1 : std::clamp(cfg.stream.scale, 1, 8);
+    opt.quality = full ? 92 : cfg.stream.quality;
+    opt.overlay = int_param(req, "overlay", 0, 0, 1) == 1;
+    FrameResultData r;
+    p->latest_result(r);
+    JpegEncoder enc;
+    std::vector<uint8_t> scratch, jpg;
+    if (!encode_preview(g, &r, opt, enc, scratch, jpg)) return send_error(res, 500, "internal", "encode failed");
+    res.set_header("Cache-Control", "no-cache, no-store");
+    res.set_content(std::string(reinterpret_cast<const char*>(jpg.data()), jpg.size()), "image/jpeg");
+  });
+
+  // ---- calibration ----------------------------------------------------------------------------
+  auto session_pipe = [&](const Request& req, Response& res) -> std::shared_ptr<CameraPipeline> {
+    auto p = app.pipeline(req.matches[1]);
+    if (!p) send_error(res, 404, "not_found", "unknown camera");
+    return p;
+  };
+  auto session_json = [&](CameraPipeline& p) {
+    json j = p.calibration().to_json();
+    api::sanitize_numbers(j);
+    return j;
+  };
+
+  s.Post(R"(/api/v1/cameras/([^/]+)/calibration/session)", [&, session_pipe, session_json](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    json body;
+    if (!parse_object_body(req, res, body)) return;
+    if (!body.contains("board")) return send_error(res, 400, "invalid", "board is required");
+    calib::Board b;
+    try {
+      b = board_from_json(body["board"]);
+    } catch (const ConfigError& e) {
+      return send_error(res, 400, "invalid", e.what());
+    }
+    bool autoc = true;
+    if (body.contains("autoCapture")) {
+      if (!body["autoCapture"].is_boolean()) return send_error(res, 400, "invalid", "autoCapture must be a boolean");
+      autoc = body["autoCapture"];
+    }
+    CameraStatusData st = p->status();
+    if (!st.streaming || !st.mode) return send_error(res, 409, "not_streaming", "camera is not streaming");
+    p->calibration().start(b, autoc, *st.mode);
+    send_json(res, session_json(*p));
+  });
+
+  s.Get(R"(/api/v1/cameras/([^/]+)/calibration/session)", [&, session_pipe, session_json](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+    send_json(res, session_json(*p));
+  });
+
+  s.Post(R"(/api/v1/cameras/([^/]+)/calibration/session/capture)", [&, session_pipe, session_json](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+    if (!p->calibration().capture()) return send_error(res, 409, "board_not_visible", "the board is not visible");
+    send_json(res, session_json(*p));
+  });
+
+  s.Delete(R"(/api/v1/cameras/([^/]+)/calibration/session/captures/(\d{1,9}))",
+           [&, session_pipe, session_json](const Request& req, Response& res) {
+             auto p = session_pipe(req, res);
+             if (!p) return;
+             if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+             if (!p->calibration().remove_capture(std::stoi(req.matches[2])))
+               return send_error(res, 404, "not_found", "unknown capture");
+             send_json(res, session_json(*p));
+           });
+
+  s.Post(R"(/api/v1/cameras/([^/]+)/calibration/session/solve)", [&, session_pipe](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+    std::string err;
+    if (!p->calibration().solve(err)) return send_error(res, 409, "cannot_solve", err);
+    send_json(res, {{"solving", true}}, 202);
+  });
+
+  s.Post(R"(/api/v1/cameras/([^/]+)/calibration/session/accept)", [&, session_pipe](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+    std::string err;
+    auto c = p->calibration().accept(err);
+    if (!c) return send_error(res, err.find("no solved") != std::string::npos ? 409 : 507, "cannot_accept", err);
+    json j = calibration_to_json(*c);
+    api::sanitize_numbers(j);
+    send_json(res, j);
+  });
+
+  s.Delete(R"(/api/v1/cameras/([^/]+)/calibration/session)", [&, session_pipe](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+    p->calibration().cancel();
+    res.status = 204;
+  });
+
+  s.Get(R"(/api/v1/cameras/([^/]+)/calibrations)", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!app.camera_known(id)) return send_error(res, 404, "not_found", "unknown camera");
+    json out = json::array();
+    for (const auto& c : app.calibrations().list(id)) out.push_back(calibration_to_json(c));
+    api::sanitize_numbers(out);
+    send_json(res, out);
+  });
+
+  s.Put(R"(/api/v1/cameras/([^/]+)/calibrations)", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!app.config().camera(id)) return send_error(res, 404, "not_found", "unknown or unconfigured camera");
+    json body;
+    if (!parse_object_body(req, res, body, 8u << 20)) return;
+    Calibration c;
+    try {
+      c = parse_calibration_upload(body, id);
+    } catch (const ConfigError& e) {
+      return send_error(res, 400, "invalid", e.what());
+    }
+    std::string err;
+    if (!app.calibrations().put(c, err)) return send_error(res, 507, "storage", "cannot save calibration: " + err);
+    log::info("calibration {}x{} stored for {} ({})", c.width, c.height, id, c.source);
+    json j = calibration_to_json(c);
+    api::sanitize_numbers(j);
+    send_json(res, j);
+  });
+
+  s.Delete(R"(/api/v1/cameras/([^/]+)/calibrations/(\d{1,5})x(\d{1,5}))", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!app.camera_known(id)) return send_error(res, 404, "not_found", "unknown camera");
+    if (!app.calibrations().remove(id, std::stoi(req.matches[2]), std::stoi(req.matches[3])))
+      return send_error(res, 404, "not_found", "no calibration for that resolution");
+    res.status = 204;
+  });
+
+  s.Get("/api/v1/calibration/board.svg", [&](const Request& req, Response& res) {
+    json b = json::object();
+    for (const auto& [k, v] : req.params) {
+      if (k == "type" || k == "dictionary") b[k] = v;
+      else if (k == "legacyPattern") b[k] = (v == "1" || v == "true");
+      else {
+        char* end = nullptr;
+        double d = std::strtod(v.c_str(), &end);
+        if (v.empty() || *end) return send_error(res, 400, "invalid", "parameter " + k + " must be a number");
+        if (k == "squareLengthMm" || k == "markerLengthMm") b[k] = d;
+        else if (d == std::floor(d) && std::fabs(d) < 1e6) b[k] = int64_t(d);
+        else return send_error(res, 400, "invalid", "parameter " + k + " must be an integer");
+      }
+    }
+    calib::Board board;
+    try {
+      board = board_from_json(b);
+    } catch (const ConfigError& e) {
+      return send_error(res, 400, "invalid", e.what());
+    }
+    res.set_content(calib::board_svg(board), "image/svg+xml");
+  });
+
+  // ---- field layouts --------------------------------------------------------------------------
+  s.Get("/api/v1/fields", [&](const Request& req, Response& res) {
+    const bool full = int_param(req, "full", 0, 0, 1) == 1;
+    json out = json::array();
+    for (const auto& n : app.layouts().names())
+      if (auto l = app.layouts().get(n)) out.push_back(field_layout_to_api_json(*l, full));
+    send_json(res, out);
+  });
+
+  s.Get(R"(/api/v1/fields/([^/]+))", [&](const Request& req, Response& res) {
+    auto l = app.layouts().get(req.matches[1]);
+    if (!l) return send_error(res, 404, "not_found", "unknown field layout");
+    send_json(res, field_layout_to_api_json(*l, true));
+  });
+
+  s.Put(R"(/api/v1/fields/([^/]+))", [&, this](const Request& req, Response& res) {
+    const std::string name = req.matches[1];
+    if (!valid_layout_name(name)) return send_error(res, 400, "invalid", "layout name must match [A-Za-z0-9_.-]{1,64}");
+    if (app.layouts().is_builtin(name)) return send_error(res, 403, "forbidden", "cannot overwrite a builtin layout");
+    if (req.body.size() > (4u << 20)) return send_error(res, 413, "too_large", "layout too large");
+    std::lock_guard lk(rmw_);
+    try {
+      FieldLayout l = app.layouts().put(name, req.body);
+      if (app.settings_json().value("fieldLayout", "") == name) app.apply_settings();
+      send_json(res, field_layout_to_api_json(l, true));
+    } catch (const ConfigError& e) {
+      std::string m = e.what();
+      return send_error(res, m.find("cannot write") != std::string::npos ? 507 : 400, "invalid", m);
+    }
+  });
+
+  s.Delete(R"(/api/v1/fields/([^/]+))", [&, this](const Request& req, Response& res) {
+    const std::string name = req.matches[1];
+    std::lock_guard lk(rmw_);
+    if (app.layouts().is_builtin(name)) return send_error(res, 403, "forbidden", "builtin layouts cannot be deleted");
+    if (app.settings_json().value("fieldLayout", "") == name)
+      return send_error(res, 409, "in_use", "layout is the active field layout");
+    std::string err;
+    if (!app.layouts().remove(name, err)) return send_error(res, 404, "not_found", "unknown field layout");
+    res.status = 204;
+  });
+
+  // ---- recording ------------------------------------------------------------------------------
+  s.Get("/api/v1/recording", [&](const Request&, Response& res) { send_json(res, api::recording_state(app.recorder().state())); });
+
+  s.Post("/api/v1/recording/start", [&](const Request& req, Response& res) {
+    json body = json::object();
+    if (!req.body.empty() && !parse_object_body(req, res, body)) return;
+    std::string label;
+    std::vector<std::string> cams;
+    if (body.contains("label") && !body["label"].is_null()) {
+      if (!body["label"].is_string()) return send_error(res, 400, "invalid", "label must be a string");
+      label = body["label"];
+      if (label.size() > 64) return send_error(res, 400, "invalid", "label too long (max 64)");
+    }
+    if (body.contains("cameras") && !body["cameras"].is_null()) {
+      if (!body["cameras"].is_array()) return send_error(res, 400, "invalid", "cameras must be an array of ids");
+      for (const auto& c : body["cameras"]) {
+        if (!c.is_string()) return send_error(res, 400, "invalid", "cameras must be an array of ids");
+        cams.push_back(c);
+      }
+    }
+    if (app.recorder().active()) return send_error(res, 409, "already_recording", "a recording is already running");
+    std::string err;
+    if (!app.start_recording(label, cams, "manual", err)) {
+      int code = err.find("unknown camera") != std::string::npos ? 404
+                 : err.find("disk") != std::string::npos   ? 507
+                                                           : 409;
+      return send_error(res, code, "cannot_record", err);
+    }
+    send_json(res, api::recording_state(app.recorder().state()));
+  });
+
+  s.Post("/api/v1/recording/stop", [&](const Request&, Response& res) {
+    app.stop_recording("manual");
+    send_json(res, api::recording_state(app.recorder().state()));
+  });
+
+  s.Get("/api/v1/recordings", [&](const Request&, Response& res) { send_json(res, app.recordings_json()); });
+
+  s.Get(R"(/api/v1/recordings/([^/]+))", [&](const Request& req, Response& res) {
+    json r = app.recording_json(req.matches[1]);
+    if (r.is_null()) return send_error(res, 404, "not_found", "unknown recording");
+    send_json(res, r);
+  });
+
+  s.Get(R"(/api/v1/recordings/([^/]+)/files/([^/]+))", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1], file = req.matches[2];
+    if (!fs::safe_component(id) || !fs::safe_component(file)) return send_error(res, 400, "invalid", "bad path");
+    const std::string path = app.recorder().dir() + "/" + id + "/" + file;
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return send_error(res, 404, "not_found", "no such file");
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return send_error(res, 404, "not_found", "no such file");
+    auto fdp = std::shared_ptr<int>(new int(fd), [](int* p) {
+      ::close(*p);
+      delete p;
+    });
+    res.set_header("Accept-Ranges", "bytes");
+    res.set_content_provider(
+        size_t(st.st_size), file_mime(file),
+        [fdp](size_t offset, size_t length, DataSink& sink) {
+          std::vector<char> buf(std::min<size_t>(length, 256 * 1024));
+          ssize_t n = ::pread(*fdp, buf.data(), buf.size(), off_t(offset));
+          if (n <= 0) return false;
+          return sink.write(buf.data(), size_t(n));
+        },
+        [fdp](bool) {});
+  });
+
+  s.Get(R"(/api/v1/recordings/([^/]+)/download)", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!fs::safe_component(id)) return send_error(res, 400, "invalid", "bad id");
+    const std::string d = app.recorder().dir() + "/" + id;
+    if (!fs::is_dir(d)) return send_error(res, 404, "not_found", "unknown recording");
+    auto z = std::make_shared<ZipStream>();
+    uint64_t total = 0;
+    for (const auto& n : fs::list_dir(d)) {
+      std::string p = d + "/" + n;
+      struct stat st;
+      if (::stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || n.find(".tmp.") != std::string::npos) continue;
+      z->items.push_back({id + "/" + n, p, uint64_t(st.st_size), 0, 0});
+      total += uint64_t(st.st_size);
+    }
+    if (total > 0xF0000000ull)
+      return send_error(res, 413, "too_large", "recording exceeds 4 GB; download the files individually");
+    res.set_header("Content-Disposition", "attachment; filename=\"" + id + ".zip\"");
+    res.set_chunked_content_provider("application/zip", [z](size_t, DataSink& sink) {
+      std::string chunk, err;
+      if (!z->next(chunk, err)) {
+        if (!err.empty()) return false;
+        sink.done();
+        return true;
+      }
+      return sink.write(chunk.data(), chunk.size());
+    });
+  });
+
+  s.Delete(R"(/api/v1/recordings/([^/]+))", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!fs::safe_component(id)) return send_error(res, 400, "invalid", "bad id");
+    const std::string d = app.recorder().dir() + "/" + id;
+    if (!fs::is_dir(d)) return send_error(res, 404, "not_found", "unknown recording");
+    RecordingState st = app.recorder().state();
+    if (st.active && st.id == id) return send_error(res, 409, "in_use", "recording is in progress");
+    if (!fs::remove_tree(d)) return send_error(res, 500, "internal", "could not delete recording");
+    log::info("recording {} deleted", id);
+    res.status = 204;
+  });
+
+  // ---- server-sent events ---------------------------------------------------------------------
+  s.Get("/api/v1/events", [&, this](const Request& req, Response& res) {
+    if (streams_.load() >= kMaxStreams) return send_error(res, 503, "busy", "too many streaming clients");
+    struct St {
+      uint64_t seq = 0;
+      int64_t log_seq = 0;
+      std::set<std::string> filter;
+      std::map<std::string, std::pair<uint64_t, int64_t>> frames;   // id -> (result seq, last sent)
+      int64_t last_write = 0;
+      bool first = true;
+      FrameResultData r;
+    };
+    auto st = std::make_shared<St>();
+    st->seq = app.events().last_seq();
+    st->log_seq = log::last_seq();
+    if (req.has_param("cameras")) {
+      std::string v = req.get_param_value("cameras");
+      size_t p = 0;
+      while (p <= v.size()) {
+        size_t e = v.find(',', p);
+        if (e == std::string::npos) e = v.size();
+        if (e > p) st->filter.insert(v.substr(p, e - p));
+        p = e + 1;
+      }
+    }
+    streams_.fetch_add(1);
+    res.set_header("Cache-Control", "no-cache");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_chunked_content_provider(
+        "text/event-stream",
+        [this, st](size_t, DataSink& sink) {
+          if (stopping_ || app_.shutdown_requested()) return false;
+          std::string out;
+          const int64_t now0 = mono_us();
+          if (st->first) {
+            st->first = false;
+            out += "retry: 1000\n\nevent: status\ndata: " + app_.status_json().dump() + "\n\n";
+          }
+          for (const auto& e : app_.events().since(st->seq, std::chrono::milliseconds(100))) {
+            st->seq = e.seq;
+            if (e.name == "calibration" && !st->filter.empty()) {
+              json j = json::parse(e.data, nullptr, false);
+              if (!j.is_discarded() && j.is_object() && !st->filter.count(j.value("camera", ""))) continue;
+            }
+            out += "event: " + e.name + "\ndata: " + e.data + "\n\n";
+          }
+          for (const auto& l : log::since(st->log_seq, 200)) {
+            st->log_seq = l.seq;
+            out += "event: log\ndata: " + api::log_line(l).dump() + "\n\n";
+          }
+          const int64_t now = mono_us();
+          for (const auto& id : app_.camera_ids()) {
+            if (!st->filter.empty() && !st->filter.count(id)) continue;
+            auto p = app_.pipeline(id);
+            if (!p) continue;
+            auto& fs_ = st->frames[id];
+            if (now - fs_.second < 33'000) continue;
+            uint64_t sq = p->latest_result(st->r);
+            if (sq == fs_.first || !st->r.valid) continue;
+            fs_ = {sq, now};
+            out += "event: frame\ndata: " + api::frame_result(st->r).dump() + "\n\n";
+          }
+          if (out.empty() && now - st->last_write >= 10'000'000) out = ": ping\n\n";
+          if (!out.empty()) {
+            if (!sink.write(out.data(), out.size())) return false;
+            st->last_write = now;
+          }
+          (void)now0;
+          return true;
+        },
+        [this](bool) { streams_.fetch_sub(1); });
+  });
+
+  // ---- test-only fault injection ----------------------------------------------------------------
+  if (app.options().fault_injection) {
+    s.Get("/api/v1/debug/fault", [&](const Request&, Response& res) {
+      json cams = json::object();
+      for (const auto& id : app.camera_ids()) cams[id] = FaultRegistry::instance().describe(id);
+      send_json(res, {{"cameras", cams},
+                      {"storage",
+                       {{"enospc", fault_hooks::enospc.load()},
+                        {"diskFreeMb", fault_hooks::disk_free_mb.load() < 0 ? json(nullptr) : json(fault_hooks::disk_free_mb.load())}}}});
+    });
+    s.Post("/api/v1/debug/fault", [&](const Request& req, Response& res) {
+      json body;
+      if (!parse_object_body(req, res, body)) return;
+      try {
+        if (body.value("clearAll", false)) {
+          FaultRegistry::instance().clear_all();
+          fault_hooks::enospc = false;
+          fault_hooks::disk_free_mb = -1;
+        }
+        if (body.contains("storage")) {
+          const json& st = body["storage"];
+          if (!st.is_object()) throw ConfigError("storage must be an object");
+          if (st.contains("enospc")) {
+            if (!st["enospc"].is_boolean()) throw ConfigError("storage.enospc must be a boolean");
+            fault_hooks::enospc = st["enospc"].get<bool>();
+          }
+          if (st.contains("diskFreeMb")) {
+            if (st["diskFreeMb"].is_null()) fault_hooks::disk_free_mb = -1;
+            else if (st["diskFreeMb"].is_number_integer() && st["diskFreeMb"].get<int64_t>() >= 0)
+              fault_hooks::disk_free_mb = st["diskFreeMb"].get<int64_t>();
+            else throw ConfigError("storage.diskFreeMb must be a non-negative integer or null");
+          }
+        }
+        if (body.contains("camera")) {
+          if (!body["camera"].is_string()) throw ConfigError("camera must be a string");
+          std::string id = body["camera"];
+          json knobs = body;
+          knobs.erase("camera");
+          knobs.erase("storage");
+          knobs.erase("clearAll");
+          FaultRegistry::instance().apply(id, knobs);
+          log::warn("FAULT INJECTION on {}: {}", id, knobs.dump());
+          send_json(res, FaultRegistry::instance().describe(id));
+          return;
+        }
+      } catch (const ConfigError& e) {
+        return send_error(res, 400, "invalid", e.what());
+      }
+      if (body.contains("storage")) log::warn("FAULT INJECTION storage: {}", body["storage"].dump());
+      send_json(res, {{"ok", true}});
+    });
+  }
+
+  // ---- unknown API paths, then the dashboard ----------------------------------------------------
+  auto api_404 = [](const Request&, Response& res) { send_error(res, 404, "not_found", "no such API endpoint"); };
+  s.Get(R"(/api/.*)", api_404);
+  s.Post(R"(/api/.*)", api_404);
+  s.Put(R"(/api/.*)", api_404);
+  s.Delete(R"(/api/.*)", api_404);
+  s.Patch(R"(/api/.*)", api_404);
+
+  s.Get(R"(/.*)", [](const Request& req, Response& res) {
+    std::string path = req.path;
+    if (path.empty() || path == "/") path = "/index.html";
+    if (path.find("..") != std::string::npos) return send_error(res, 400, "invalid", "bad path");
+    const std::string_view* a = assets::find("web" + path);
+    std::string served = "web" + path;
+    if (!a) {
+      // SPA fallback (client-side routes): only for paths without a file extension.
+      auto slash = path.rfind('/');
+      if (path.find('.', slash) != std::string::npos) return send_error(res, 404, "not_found", "no such file");
+      a = assets::find("web/index.html");
+      served = "web/index.html";
+    }
+    if (!a) return send_error(res, 404, "not_found", "dashboard not embedded");
+    if (served.find("/assets/") != std::string::npos) res.set_header("Cache-Control", "public, max-age=31536000, immutable");
+    else res.set_header("Cache-Control", "no-cache");
+    res.set_content(std::string(*a), assets::mime_type(served));
+  });
+}
+
+}  // namespace hyperion

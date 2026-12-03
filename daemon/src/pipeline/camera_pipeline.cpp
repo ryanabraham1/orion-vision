@@ -1,0 +1,907 @@
+#include "pipeline/camera_pipeline.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "camera/v4l2_logic.h"
+#include "core/log.h"
+#include "core/threads.h"
+#include "core/time.h"
+#include "decode/gray_decoder.h"
+#include "nt/clock_sync.h"
+#include "nt/hyperion_nt.h"
+#include "nt/obs_packet.h"
+#include "record/recorder.h"
+
+namespace hyperion {
+
+struct CameraPipeline::Params {
+  CameraConfig cfg;
+  std::shared_ptr<const FieldLayout> layout;
+  std::optional<CameraModel> model;
+  uint64_t cal_gen = 0;
+  Pose3 r2c;
+  PoseOptions popt;
+  DetectorConfig dcfg;
+  CaptureTimeModel tmodel;
+  CamTopics topics;
+  bool have_topics = false;
+  int width = 0, height = 0;
+  double fps = 0;
+};
+
+namespace {
+
+DetectorConfig detector_config(const DetectorCfg& d) {
+  DetectorConfig c;
+  if (d.family == "tag16h5") c.family = TagFamily::Tag16h5;
+  else if (d.family == "tag25h9") c.family = TagFamily::Tag25h9;
+  else c.family = TagFamily::Tag36h11;
+  c.threads = std::max(1, d.threads);
+  c.quad_decimate = float(d.quad_decimate);
+  c.quad_sigma = float(d.quad_sigma);
+  c.refine_edges = d.refine_edges;
+  c.subpixel_refine = d.subpixel_refine;
+  c.decode_sharpening = float(d.decode_sharpening);
+  c.max_hamming = d.max_hamming;
+  c.min_decision_margin = float(d.min_decision_margin);
+  c.min_tag_side_px = float(d.min_tag_side_px);
+  return c;   // allowed ids are filtered after detection (they may change per frame via NT)
+}
+
+bool same_detector(const DetectorConfig& a, const DetectorConfig& b) {
+  return a.family == b.family && a.threads == b.threads && a.quad_decimate == b.quad_decimate &&
+         a.quad_sigma == b.quad_sigma && a.refine_edges == b.refine_edges && a.subpixel_refine == b.subpixel_refine &&
+         a.decode_sharpening == b.decode_sharpening && a.max_hamming == b.max_hamming &&
+         a.min_decision_margin == b.min_decision_margin && a.min_tag_side_px == b.min_tag_side_px &&
+         a.cpu_affinity == b.cpu_affinity;
+}
+
+bool same_pose(const Pose3& a, const Pose3& b) {
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      if (std::fabs(a.R.m[i][j] - b.R.m[i][j]) > 1e-12) return false;
+  return std::fabs(a.t.x - b.t.x) < 1e-12 && std::fabs(a.t.y - b.t.y) < 1e-12 && std::fabs(a.t.z - b.t.z) < 1e-12;
+}
+
+}  // namespace
+
+CameraPipeline::CameraPipeline(std::string id, int index, Deps deps)
+    : id_(std::move(id)), index_(index), deps_(std::move(deps)) {
+  calib_ = std::make_unique<CalibrationService>(id_, *deps_.calibrations);
+}
+
+CameraPipeline::~CameraPipeline() {
+  stop();
+  calib_.reset();
+}
+
+void CameraPipeline::stop() { stop_threads(); }
+
+void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const FieldLayout> layout) {
+  bool restart;
+  std::map<std::string, double> changed_controls;
+  {
+    std::lock_guard lk(cfg_mu_);
+    const bool first = cap_th_.get_id() == std::thread::id() && stop_.load();
+    const bool synthetic = cfg.source.rfind("synthetic:", 0) == 0;
+    Pose3 new_r2c = pose_from_transform_cfg(cfg.robot_to_camera.x, cfg.robot_to_camera.y, cfg.robot_to_camera.z,
+                                            cfg.robot_to_camera.roll_deg, cfg.robot_to_camera.pitch_deg,
+                                            cfg.robot_to_camera.yaw_deg);
+    restart = first || cfg.source != cfg_.source || !(cfg.mode == cfg_.mode) || cfg.enabled != cfg_.enabled ||
+              (synthetic && (!same_pose(new_r2c, r2c_) || layout != layout_));
+    for (const auto& [k, v] : cfg.controls) {
+      auto it = cfg_.controls.find(k);
+      if (it == cfg_.controls.end() || it->second != v) changed_controls[k] = v;
+    }
+    cfg_ = cfg;
+    layout_ = std::move(layout);
+    if (restart) r2c_ = new_r2c;
+  }
+  if (restart) {
+    stop_threads();
+    bool en;
+    {
+      std::lock_guard lk(cfg_mu_);
+      en = cfg_.enabled;
+    }
+    {
+      std::lock_guard lk(st_mu_);
+      error_.clear();
+      warnings_.clear();
+    }
+    if (en) start_threads();
+    else rebuild_params();
+  } else {
+    rebuild_params();
+    if (!changed_controls.empty()) set_controls(changed_controls);
+  }
+}
+
+void CameraPipeline::set_layout(std::shared_ptr<const FieldLayout> layout) {
+  CameraConfig c;
+  {
+    std::lock_guard lk(cfg_mu_);
+    c = cfg_;
+  }
+  configure(c, std::move(layout));
+}
+
+CameraConfig CameraPipeline::config() const {
+  std::lock_guard lk(cfg_mu_);
+  return cfg_;
+}
+
+void CameraPipeline::start_threads() {
+  stop_ = false;
+  slot_.reopen();
+  cap_th_ = std::thread([this] { capture_loop(); });
+  proc_th_ = std::thread([this] { process_loop(); });
+}
+
+void CameraPipeline::stop_threads() {
+  stop_ = true;
+  slot_.close();
+  if (cap_th_.joinable()) cap_th_.join();
+  if (proc_th_.joinable()) proc_th_.join();
+  slot_.clear();
+  gray_.update([](FrameRef& r) { r.reset(); });
+  calib_->cancel();
+  close_source();
+  connected_ = false;
+  streaming_ = false;
+  cap_th_ = std::thread();
+  proc_th_ = std::thread();
+}
+
+void CameraPipeline::set_error(const std::string& e) {
+  std::lock_guard lk(st_mu_);
+  error_ = e;
+}
+
+void CameraPipeline::add_warning(const std::string& key, const std::string& msg) {
+  bool fresh = true;
+  {
+    std::lock_guard lk(st_mu_);
+    for (auto& w : warnings_)
+      if (w.first == key) {
+        w.second = msg;   // refresh the text (counts change), log only once
+        fresh = false;
+        break;
+      }
+    if (fresh) warnings_.emplace_back(key, msg);
+  }
+  if (fresh) log::warn("camera {}: {}", id_, msg);
+}
+
+void CameraPipeline::clear_warning(const std::string& key) {
+  bool had = false;
+  {
+    std::lock_guard lk(st_mu_);
+    auto it = std::find_if(warnings_.begin(), warnings_.end(), [&](auto& w) { return w.first == key; });
+    if (it != warnings_.end()) {
+      warnings_.erase(it);
+      had = true;
+    }
+  }
+  if (had) log::info("camera {}: cleared warning '{}'", id_, key);
+}
+
+void CameraPipeline::rebuild_params() {
+  auto p = std::make_shared<Params>();
+  {
+    std::lock_guard lk(cfg_mu_);
+    p->cfg = cfg_;
+    p->layout = layout_;
+  }
+  {
+    std::lock_guard lk(src_mu_);
+    p->width = open_ ? mode_.width : p->cfg.mode.width;
+    p->height = open_ ? mode_.height : p->cfg.mode.height;
+    p->fps = open_ ? mode_.fps : p->cfg.mode.fps;
+  }
+  const auto& c = p->cfg;
+  p->r2c = pose_from_transform_cfg(c.robot_to_camera.x, c.robot_to_camera.y, c.robot_to_camera.z,
+                                   c.robot_to_camera.roll_deg, c.robot_to_camera.pitch_deg, c.robot_to_camera.yaw_deg);
+  p->popt.tag_size_m = c.pose.tag_size_m;
+  p->popt.multi_tag = c.pose.multi_tag;
+  p->popt.heading = c.pose.heading_constrained == "off"      ? PoseOptions::Heading::Off
+                    : c.pose.heading_constrained == "always" ? PoseOptions::Heading::Always
+                                                             : PoseOptions::Heading::Auto;
+  p->popt.max_ambiguity = c.pose.max_ambiguity;
+  p->popt.max_tag_distance_m = c.pose.max_tag_distance_m;
+  p->dcfg = detector_config(c.detector);
+  auto plan = plan_cpus(index_, available_cpus(), c.cpu_affinity);
+  p->dcfg.cpu_affinity = plan.pipeline;
+  p->tmodel.sensor_latency_us = c.sensor_latency_ms * 1000.0;
+  p->tmodel.transfer_us = c.transfer_time_ms * 1000.0;
+  if (deps_.nt) {
+    p->topics = deps_.nt->camera(c.nickname);
+    p->have_topics = true;
+  }
+  // Calibration: strictly per mode.
+  p->cal_gen = deps_.calibrations->generation();
+  auto cals = deps_.calibrations->list(id_);
+  for (const auto& cal : cals)
+    if (cal.width == p->width && cal.height == p->height) p->model = CameraModel::from(cal.K, cal.dist, cal.width, cal.height);
+  if (p->model) {
+    clear_warning("calibration");
+  } else if (!cals.empty()) {
+    std::string have;
+    for (const auto& cal : cals) have += (have.empty() ? "" : ", ") + std::to_string(cal.width) + "x" + std::to_string(cal.height);
+    add_warning("calibration", "NOT CALIBRATED for the current mode " + std::to_string(p->width) + "x" +
+                                   std::to_string(p->height) + " (calibrations exist for " + have +
+                                   "); poses are disabled until this mode is calibrated");
+  } else {
+    clear_warning("calibration");
+  }
+  calibrated_ = p->model.has_value();
+  {
+    std::lock_guard lk(params_mu_);
+    params_ = std::move(p);
+  }
+  params_gen_.fetch_add(1);
+}
+
+bool CameraPipeline::open_source(std::string& err) {
+  CameraConfig c;
+  std::shared_ptr<const FieldLayout> layout;
+  {
+    std::lock_guard lk(cfg_mu_);
+    c = cfg_;
+    layout = layout_;
+  }
+  std::unique_ptr<FrameSource> src;
+  {
+    SourceContext ctx;
+    ctx.camera_id = id_;
+    ctx.data_dir = deps_.data_dir;
+    ctx.layout = layout.get();
+    ctx.robot_to_camera = &r2c_;
+    src = make_source(c.source, ctx, err);
+    if (!src) return false;
+    if (!src->open(c.mode, err)) return false;
+  }
+  VideoMode m = src->mode();
+  DeviceInfo dev = src->device();
+  // Pools: gray frames (slot, processing, preview, calibration, recorder sharing) and, lazily,
+  // compressed frames for recording.
+  const size_t gray_bytes = size_t(m.width) * size_t(m.height);
+  if (!gray_pool_ || gray_pool_->buffer_bytes() < gray_bytes) {
+    pools_.push_back(std::make_unique<FramePool>());
+    pools_.back()->init(16, gray_bytes);
+    gray_pool_ = pools_.back().get();
+  }
+  std::vector<std::string> errs;
+  {
+    std::lock_guard lk(src_mu_);
+    source_ = std::move(src);
+    src_layout_ = layout;
+    mode_ = m;
+    device_ = dev;
+    open_ = true;
+    modes_cache_ = source_->modes();
+    // Controls are applied after streaming started (UVC drivers drop some before STREAMON),
+    // auto-exposure mode before the exposure value, each read back and verified.
+    apply_controls_locked(errs);
+    controls_cache_ = source_->controls();
+  }
+  for (const auto& e : errs) add_warning("control:" + e.substr(0, e.find(':')), "control write failed: " + e);
+  if (errs.empty()) {
+    std::lock_guard lk(st_mu_);
+    warnings_.erase(std::remove_if(warnings_.begin(), warnings_.end(), [](auto& w) { return w.first.rfind("control:", 0) == 0; }),
+                    warnings_.end());
+  }
+  // Identity: by-path port + model name. Warn loudly on a model change or a port move.
+  if (!c.last_device_name.empty() && !dev.name.empty() && dev.name != c.last_device_name)
+    add_warning("identity-model", "CAMERA MODEL CHANGED: configured camera was '" + c.last_device_name + "', now '" +
+                                      dev.name + "' — check calibration and mounting");
+  else
+    clear_warning("identity-model");
+  if (!c.last_usb_path.empty() && !dev.usb_path.empty() && dev.usb_path != c.last_usb_path)
+    add_warning("identity-port", "CAMERA MOVED PORTS: was on '" + c.last_usb_path + "', now on '" + dev.usb_path +
+                                     "' — identical cameras may have swapped roles");
+  else
+    clear_warning("identity-port");
+  if (c.last_device_name.empty() && c.last_usb_path.empty() && (!dev.name.empty() || !dev.usb_path.empty())) {
+    // First time this camera is seen: remember its identity.
+    {
+      std::lock_guard lk(cfg_mu_);
+      cfg_.last_device_name = dev.name;
+      cfg_.last_usb_path = dev.usb_path;
+    }
+    if (deps_.on_identity) deps_.on_identity(id_, dev.name, dev.usb_path);
+  }
+  if (std::fabs(m.fps - c.mode.fps) > 0.5)
+    add_warning("fps-mode", "driver runs " + std::to_string(int(std::lround(m.fps))) + " fps instead of the requested " +
+                                std::to_string(int(std::lround(c.mode.fps))));
+  else
+    clear_warning("fps-mode");
+  log::info("camera {} ({}): opened {} {}x{} {} @ {:.1f} fps [{}]", id_, c.nickname, c.source, m.width, m.height, m.format,
+            m.fps, dev.name);
+  rebuild_params();
+  return true;
+}
+
+void CameraPipeline::apply_controls_locked(std::vector<std::string>& errs) {
+  if (!source_) return;
+  std::map<std::string, double> ctl;
+  {
+    std::lock_guard lk(cfg_mu_);
+    ctl = cfg_.controls;
+  }
+  std::vector<std::string> ids;
+  for (auto& [k, v] : ctl) ids.push_back(k);
+  for (const auto& k : v4l2::control_apply_order(ids)) {
+    std::string e;
+    if (!source_->set_control(k, ctl[k], e)) errs.push_back(k + ": " + e);
+  }
+}
+
+std::vector<std::string> CameraPipeline::set_controls(const std::map<std::string, double>& values) {
+  std::vector<std::string> errs;
+  std::lock_guard lk(src_mu_);
+  if (!source_ || !open_) return errs;   // persisted; applied on the next open
+  std::vector<std::string> ids;
+  for (auto& [k, v] : values) ids.push_back(k);
+  for (const auto& k : v4l2::control_apply_order(ids)) {
+    std::string e;
+    if (!source_->set_control(k, values.at(k), e)) errs.push_back(k + ": " + e);
+  }
+  controls_cache_ = source_->controls();
+  return errs;
+}
+
+void CameraPipeline::close_source() {
+  std::lock_guard lk(src_mu_);
+  if (source_) source_->close();
+  source_.reset();
+  src_layout_.reset();
+  open_ = false;
+}
+
+std::vector<VideoMode> CameraPipeline::modes() const {
+  std::lock_guard lk(src_mu_);
+  return modes_cache_;
+}
+std::vector<ControlInfo> CameraPipeline::controls() const {
+  std::lock_guard lk(src_mu_);
+  return controls_cache_;
+}
+DeviceInfo CameraPipeline::device() const {
+  std::lock_guard lk(src_mu_);
+  return device_;
+}
+
+// ---- capture thread ---------------------------------------------------------------------------
+
+void CameraPipeline::capture_loop() {
+  set_thread_name("cap-" + id_.substr(0, 10));
+  CameraConfig c0 = config();
+  auto plan = plan_cpus(index_, available_cpus(), c0.cpu_affinity);
+  if (!plan.pipeline.empty()) pin_current_thread(plan.pipeline);
+  bool fifo = try_set_fifo(60);
+  log::debug("camera {}: capture thread fifo={}", id_, fifo);
+
+  GrayDecoder decoder;
+  {
+    std::lock_guard lk(st_mu_);
+    decoder_name_ = decoder.jpeg_backend();
+  }
+  std::shared_ptr<const Params> P;
+  uint64_t pgen = 0;
+  int64_t next_open = 0, backoff = 500'000;
+  int64_t last_frame = 0, opened_at = 0, prev_stamp = 0, last_check = 0;
+  int64_t last_corrupt_t = -100'000'000, last_badts_t = -100'000'000;
+  int consecutive_errors = 0;
+  bool fps_reapplied = false, ever_opened = false;
+  uint64_t corrupt_at_check = 0;
+  (void)corrupt_at_check;
+
+  while (!stop_) {
+    if (params_gen_.load() != pgen) {
+      std::lock_guard lk(params_mu_);
+      P = params_;
+      pgen = params_gen_.load();
+    }
+    bool is_open;
+    {
+      std::lock_guard lk(src_mu_);
+      is_open = open_;
+    }
+    const int64_t now = mono_us();
+    if (!is_open) {
+      streaming_ = false;
+      if (now < next_open) {
+        usleep(50'000);
+        continue;
+      }
+      std::string err;
+      if (!open_source(err)) {
+        connected_ = false;
+        set_error(err);
+        next_open = now + backoff;
+        backoff = std::min<int64_t>(backoff * 2, 2'000'000);
+        log::debug("camera {}: open failed: {}", id_, err);
+        continue;
+      }
+      if (ever_opened) {
+        reconnects_.fetch_add(1);
+        log::info("camera {}: reconnected", id_);
+      }
+      ever_opened = true;
+      set_error("");
+      connected_ = true;
+      backoff = 500'000;
+      opened_at = last_frame = mono_us();
+      prev_stamp = 0;
+      cap_rate_.reset();
+      {
+        std::lock_guard lk(params_mu_);
+        P = params_;
+        pgen = params_gen_.load();
+      }
+      continue;
+    }
+
+    SourceFrame f;
+    std::string err;
+    GrabStatus g;
+    {
+      // grab() is only called from this thread; open/close happen here too, so no lock needed
+      // beyond reading the pointer.
+      FrameSource* s;
+      {
+        std::lock_guard lk(src_mu_);
+        s = source_.get();
+      }
+      g = s->grab(f, 200, err);
+    }
+    const int64_t t_now = mono_us();
+    const double period_us = P && P->fps > 0 ? 1e6 / P->fps : 1e6 / 30;
+    const int64_t stall_limit = std::max<int64_t>(1'000'000, int64_t(10 * period_us));
+
+    if (g == GrabStatus::Disconnected) {
+      log::warn("camera {}: disconnected ({})", id_, err);
+      set_error("camera disconnected: " + err);
+      close_source();
+      connected_ = false;
+      streaming_ = false;
+      next_open = t_now + 500'000;
+      continue;
+    }
+    if (g == GrabStatus::Timeout || g == GrabStatus::Error) {
+      if (g == GrabStatus::Error && ++consecutive_errors > 30) {
+        log::warn("camera {}: repeated capture errors ({}); reopening", id_, err);
+        close_source();
+        consecutive_errors = 0;
+        next_open = t_now;
+        continue;
+      }
+      if (t_now - last_frame > stall_limit) {
+        stalls_.fetch_add(1);
+        streaming_ = false;
+        add_warning("stall", "no frames for " + std::to_string((t_now - last_frame) / 1000) +
+                                 " ms — watchdog reopened the device (USB stall / bandwidth starvation?)");
+        set_error("stalled: no frames for " + std::to_string((t_now - last_frame) / 1000) + " ms");
+        close_source();
+        next_open = t_now;
+        last_frame = t_now;
+      }
+      continue;
+    }
+    consecutive_errors = 0;
+    last_frame = t_now;
+    streaming_ = true;
+    frames_captured_.fetch_add(1, std::memory_order_relaxed);
+    cap_rate_.tick(f.t_dequeue_us ? f.t_dequeue_us : t_now);
+
+    // Timestamp: never silently trust a bad driver stamp, never silently use dequeue time.
+    TsSource used = f.ts_source;
+    if (used != TsSource::Dequeue && !v4l2::stamp_usable(f.t_stamp_us, prev_stamp, f.t_dequeue_us)) {
+      used = TsSource::Dequeue;
+      bad_ts_.fetch_add(1, std::memory_order_relaxed);
+      last_badts_t = t_now;
+    } else if (used != TsSource::Dequeue) {
+      prev_stamp = f.t_stamp_us;
+    }
+    ts_detail_.store(int(used), std::memory_order_relaxed);
+    SourceFrame fm = f;
+    fm.ts_source = used;
+    if (fm.exposure_us <= 0 && P) {
+      auto it = P->cfg.controls.find("exposure_time_absolute");
+      if (it != P->cfg.controls.end()) fm.exposure_us = int32_t(it->second);
+    }
+    const int64_t t_cap = capture_time_us(fm, P ? P->tmodel : CaptureTimeModel{});
+
+    FrameRef gray;
+    DecodeError de = decoder.decode(f, *gray_pool_, gray, err);
+    if (de != DecodeError::None) {
+      if (de == DecodeError::PoolExhausted) {
+        decode_drops_.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        corrupt_.fetch_add(1, std::memory_order_relaxed);
+        last_corrupt_t = t_now;
+        log::debug("camera {}: bad frame seq {}: {}", id_, f.seq, err);
+      }
+      std::lock_guard lk(src_mu_);
+      if (source_) source_->release(f);
+      continue;
+    }
+    gray->meta.seq = f.seq;
+    gray->meta.t_kernel_us = f.t_stamp_us;
+    gray->meta.t_dequeue_us = f.t_dequeue_us;
+    gray->meta.t_capture_us = t_cap;
+    gray->meta.exposure_us = fm.exposure_us;
+    gray->meta.kernel_timestamp = used != TsSource::Dequeue;
+    gray->meta.t_decoded_us = mono_us();
+    gray->meta.bytes = f.bytes;
+
+    PipeFrame pf;
+    // Compressed bytes for the recorder (MJPEG passthrough, no re-encode).
+    if (f.format == PixelFormat::MJPG && deps_.recorder && deps_.recorder->recording_camera(id_)) {
+      if (!jpeg_pool_ || jpeg_pool_->buffer_bytes() < size_t(f.width) * size_t(f.height) * 3 / 2) {
+        pools_.push_back(std::make_unique<FramePool>());
+        pools_.back()->init(16, size_t(f.width) * size_t(f.height) * 3 / 2);
+        jpeg_pool_ = pools_.back().get();
+      }
+      FrameRef j = jpeg_pool_->acquire();
+      if (j && f.bytes <= j->capacity) {
+        std::memcpy(j->data, f.data, f.bytes);
+        j->meta.bytes = f.bytes;
+        j->meta.width = f.width;
+        j->meta.height = f.height;
+        j->meta.format = PixelFormat::MJPG;
+        pf.jpeg = std::move(j);
+      }
+    }
+    {
+      std::lock_guard lk(src_mu_);
+      if (source_) source_->release(f);
+    }
+    pf.gray = std::move(gray);
+    pf.t_cap = t_cap;
+    pf.exposure_us = fm.exposure_us;
+    pf.seq = f.seq;
+    pf.t_grab = f.t_dequeue_us ? f.t_dequeue_us : t_now;
+    slot_.put(std::move(pf));
+
+    // Health checks once per second.
+    if (t_now - last_check > 1'000'000) {
+      last_check = t_now;
+      const double rate = cap_rate_.rate(t_now);
+      const double want = P ? P->fps : 0;
+      if (want > 0 && t_now - opened_at > 3'000'000 && rate < 0.8 * want) {
+        add_warning("low-fps", "camera delivers " + std::to_string(int(std::lround(rate))) + " fps, mode is " +
+                                   std::to_string(int(std::lround(want))) +
+                                   " fps — USB bandwidth starvation (shared hub/controller), low light with auto "
+                                   "exposure, or a slow host. Try MJPEG, a separate USB port, or fixed exposure");
+        if (!fps_reapplied && t_now - opened_at > 5'000'000 && f.format != PixelFormat::Unknown &&
+            !(P && P->cfg.source.rfind("synthetic:", 0) == 0) && !(P && P->cfg.source.rfind("file:", 0) == 0)) {
+          fps_reapplied = true;
+          log::warn("camera {}: measured {:.1f} fps < mode {:.1f}; re-applying the mode once", id_, rate, want);
+          close_source();
+          next_open = t_now;
+          continue;
+        }
+      } else if (rate >= 0.9 * want) {
+        clear_warning("low-fps");
+      }
+      if (t_now - last_corrupt_t < 5'000'000)
+        add_warning("corrupt", "corrupt / short frames received (" + std::to_string(corrupt_.load()) +
+                                   " total) — USB bandwidth starvation, a failing cable or an overloaded hub");
+      else
+        clear_warning("corrupt");
+      if (t_now - last_badts_t < 5'000'000)
+        add_warning("timestamps", "driver timestamps unusable (zero / backwards / jumping, " +
+                                      std::to_string(bad_ts_.load()) +
+                                      " frames); using dequeue time minus the transfer-time model");
+      else
+        clear_warning("timestamps");
+      clear_warning("stall");
+    }
+  }
+  streaming_ = false;
+}
+
+// ---- process thread ----------------------------------------------------------------------------
+
+void CameraPipeline::process_loop() {
+  set_thread_name("proc-" + id_.substr(0, 9));
+  CameraConfig c0 = config();
+  auto plan = plan_cpus(index_, available_cpus(), c0.cpu_affinity);
+  if (!plan.pipeline.empty()) pin_current_thread(plan.pipeline);
+  try_set_fifo(59);
+
+  std::shared_ptr<const Params> P;
+  uint64_t pgen = ~0ull;
+  std::unique_ptr<Detector> det;
+  PoseSolver solver;
+  Pose3 solver_r2c;
+  uint64_t solver_gen = ~0ull;
+  std::vector<Detection> dets;
+  dets.reserve(128);
+  std::vector<TagIn> tags(kMaxTags);
+  std::vector<TagOut> outs(kMaxTags);
+  std::vector<uint8_t> pkt, poses_buf;
+  pkt.reserve(kObsHeaderBytes + kObsPoseBytes + kObsTagBytes * kMaxTags);
+  poses_buf.reserve(56 * kMaxTags);
+  std::vector<int64_t> ids_buf;
+  ids_buf.reserve(kMaxTags);
+  std::vector<int> allowed;
+  NtBatch batch;
+  int64_t last_slow_pub = 0, last_cal_check = 0;
+  std::string last_rec_file = "\x01";
+  bool gray_held = false;
+  bool last_connected_pub = false;
+  int64_t last_conn_pub = 0;
+
+  while (!stop_) {
+    PipeFrame pf;
+    if (!slot_.take(pf, std::chrono::milliseconds(200))) {
+      // Publish "connected" state changes even without frames.
+      if (P && P->have_topics && deps_.nt && deps_.clock) {
+        int64_t now = mono_us();
+        bool con = connected_.load() && streaming_.load();
+        if (con != last_connected_pub || now - last_conn_pub > 1'000'000) {
+          int64_t ts;
+          deps_.clock->to_server(now, ts);
+          batch.clear();
+          batch.add_bool(P->topics.connected, ts, con);
+          deps_.nt->send(batch);
+          last_connected_pub = con;
+          last_conn_pub = now;
+          if (deps_.on_frame) deps_.on_frame();
+        }
+      }
+      continue;
+    }
+    const int64_t t0 = mono_us();
+    if (t0 - last_cal_check > 1'000'000) {
+      last_cal_check = t0;
+      if (P && deps_.calibrations->generation() != P->cal_gen) rebuild_params();
+    }
+    if (params_gen_.load() != pgen) {
+      std::lock_guard lk(params_mu_);
+      P = params_;
+      pgen = params_gen_.load();
+    }
+    if (!P) continue;
+    if (!det || !same_detector(det->config(), P->dcfg)) {
+      if (!det) det = std::make_unique<Detector>(P->dcfg);
+      else det->set_config(P->dcfg);
+    }
+    const FrameMeta& m = pf.gray->meta;
+    ImageU8 img{pf.gray->pixels(), m.width, m.height, m.stride};
+    int n = det->detect(img, dets);
+    const int64_t t1 = mono_us();
+
+    // Allowed ids: robot (NT) filter wins over the configured one.
+    allowed.clear();
+    if (deps_.nt) allowed = deps_.nt->allowed_tag_ids();
+    if (allowed.empty()) allowed = P->cfg.detector.allowed_ids;
+    int nt_ = 0;
+    std::sort(dets.begin(), dets.begin() + n, [](const Detection& a, const Detection& b) { return a.id < b.id; });
+    for (int i = 0; i < n && nt_ < kMaxTags; ++i) {
+      const Detection& d = dets[size_t(i)];
+      if (!allowed.empty() && std::find(allowed.begin(), allowed.end(), d.id) == allowed.end()) continue;
+      TagIn& t = tags[size_t(nt_++)];
+      t.id = d.id;
+      t.hamming = d.hamming;
+      t.decision_margin = d.decision_margin;
+      std::memcpy(t.corners, d.corners, sizeof t.corners);
+    }
+
+    // Pose.
+    RobotPoseOut robot;
+    const bool calibrated = P->model.has_value() && m.width == P->width && m.height == P->height;
+    if (calibrated && P->layout) {
+      Pose3 r2c = P->r2c;
+      if (deps_.nt)
+        if (auto o = deps_.nt->robot_to_camera_override(P->cfg.nickname)) r2c = *o;
+      if (!same_pose(r2c, solver_r2c) || solver_gen != pgen) {
+        solver.configure(&*P->model, P->layout.get(), r2c, P->popt);
+        solver_r2c = r2c;
+        solver_gen = pgen;
+      }
+      std::optional<double> heading;
+      if (P->popt.heading != PoseOptions::Heading::Off && deps_.nt && deps_.clock && deps_.clock->state().synced)
+        heading = deps_.nt->heading().at(pf.t_cap);
+      solver.solve(tags.data(), nt_, heading, outs.data(), robot);
+    } else {
+      for (int i = 0; i < nt_; ++i) outs[size_t(i)] = TagOut{};
+      robot.valid = false;
+      robot.reason = calibrated ? "no field layout" : "not calibrated";
+    }
+    const int64_t t2 = mono_us();
+
+    // Publish (one batch, one syscall).
+    int64_t ts_server = pf.t_cap;
+    bool synced = deps_.clock ? deps_.clock->to_server(pf.t_cap, ts_server) : false;
+    ObsHeader h;
+    h.flags = uint8_t((synced ? kObsTimeSynced : 0) | (robot.valid ? kObsPoseValid : 0) |
+                      (robot.valid && robot.multi_tag ? kObsMultiTag : 0) |
+                      (robot.valid && robot.heading_constrained ? kObsHeadingConstrained : 0) |
+                      (calibrated ? kObsCalibrated : 0));
+    h.frame_seq = pf.seq;
+    h.capture_time_us = ts_server;
+    h.exposure_us = uint32_t(std::max(0, pf.exposure_us));
+    h.width = uint16_t(m.width);
+    h.height = uint16_t(m.height);
+    const int64_t now_pub = mono_us();
+    h.fps = float(proc_rate_.rate(now_pub));
+    h.latency_us = uint32_t(std::clamp<int64_t>(now_pub - pf.t_cap, 0, 0xFFFFFFFFll));
+    build_obs_packet(h, robot, tags.data(), outs.data(), nt_, pkt);
+
+    batch.clear();
+    const bool nt_on = deps_.nt && P->have_topics;
+    const bool slow_tick = now_pub - last_slow_pub > 200'000;
+    if (slow_tick) last_slow_pub = now_pub;
+    if (nt_on) {
+      batch.add_raw(P->topics.obs, ts_server, pkt.data(), pkt.size());
+      if (robot.valid) {
+        poses_buf.clear();
+        append_pose3d_struct(poses_buf, robot.field_robot);
+        batch.add_raw(P->topics.pose, ts_server, poses_buf.data(), poses_buf.size());
+      }
+      ids_buf.clear();
+      poses_buf.clear();
+      for (int i = 0; i < nt_; ++i) {
+        ids_buf.push_back(tags[size_t(i)].id);
+        if (P->layout)
+          if (const FieldTag* ft = P->layout->find(tags[size_t(i)].id)) append_pose3d_struct(poses_buf, ft->pose);
+      }
+      batch.add_int_array(P->topics.tag_ids, ts_server, ids_buf.data(), ids_buf.size());
+      batch.add_raw(P->topics.tag_poses, ts_server, poses_buf.data(), poses_buf.size());
+      if (slow_tick) {
+        batch.add_double(P->topics.fps, ts_server, proc_rate_.rate(now_pub));
+        batch.add_double(P->topics.latency, ts_server, st_total_.count() ? st_total_.median() : 0.0);
+        if (now_pub - last_conn_pub > 1'000'000 || !last_connected_pub) {
+          batch.add_bool(P->topics.connected, ts_server, true);
+          last_connected_pub = true;
+          last_conn_pub = now_pub;
+        }
+      }
+    }
+    // Recording (never blocks; the recorder drops when its queue is full).
+    if (deps_.recorder && deps_.recorder->recording_camera(id_)) {
+      RecFrame rf;
+      if (pf.jpeg) {
+        rf.jpeg = pf.jpeg;
+      } else if (pf.gray->ext_data) {
+        // Zero-copy V4L2 buffer: copy so the recorder queue cannot starve the driver.
+        FrameRef cpy = pf.gray->pool ? pf.gray->pool->acquire() : FrameRef();
+        if (cpy) {
+          for (int y = 0; y < m.height; ++y)
+            std::memcpy(cpy->data + size_t(y) * size_t(m.width), pf.gray->pixels() + size_t(y) * size_t(m.stride),
+                        size_t(m.width));
+          cpy->meta = m;
+          cpy->meta.stride = m.width;
+          rf.gray = std::move(cpy);
+        }
+      } else {
+        rf.gray = pf.gray;
+      }
+      rf.seq = pf.seq;
+      rf.capture_mono_us = pf.t_cap;
+      rf.capture_server_us = ts_server;
+      rf.synced = synced;
+      rf.exposure_us = pf.exposure_us;
+      rf.num_tags = nt_;
+      if (rf.jpeg || rf.gray) {
+        int64_t idx = deps_.recorder->submit(id_, std::move(rf));
+        if (idx >= 0 && nt_on) batch.add_int(P->topics.rec_index, ts_server, idx);
+      }
+    }
+    if (nt_on && slow_tick) {
+      std::string f = deps_.recorder ? deps_.recorder->current_file(id_) : "";
+      if (f != last_rec_file) {
+        batch.add_string(P->topics.rec_file, ts_server, f);
+        last_rec_file = f;
+      }
+    }
+    if (nt_on && deps_.nt->send(batch)) published_.fetch_add(1, std::memory_order_relaxed);
+    const int64_t t3 = mono_us();
+
+    // Stats (latency budget, ms).
+    frames_processed_.fetch_add(1, std::memory_order_relaxed);
+    proc_rate_.tick(t3);
+    const double half_exp = pf.exposure_us / 2000.0;
+    st_exposure_.add(half_exp);
+    st_transfer_.add(std::max(0.0, (pf.t_grab - pf.t_cap) / 1000.0 - half_exp));
+    st_decode_.add(m.decode_us / 1000.0);
+    st_detect_.add((t1 - t0) / 1000.0);
+    st_pose_.add((t2 - t1) / 1000.0);
+    st_publish_.add((t3 - t2) / 1000.0);
+    st_total_.add((t3 - pf.t_cap) / 1000.0);
+    tags_seen_.store(nt_, std::memory_order_relaxed);
+    pose_valid_.store(robot.valid, std::memory_order_relaxed);
+
+    results_.update([&](FrameResultData& r) {
+      r.valid = true;
+      if (r.camera != id_) r.camera = id_;
+      r.seq = pf.seq;
+      r.capture_us = pf.t_cap;
+      r.capture_server_us = ts_server;
+      r.time_synced = synced;
+      r.width = m.width;
+      r.height = m.height;
+      r.tags.assign(tags.begin(), tags.begin() + nt_);
+      r.outs.assign(outs.begin(), outs.begin() + nt_);
+      r.robot = robot;
+      r.calibrated = calibrated;
+      r.decode_us = m.decode_us;
+      r.detect_us = uint32_t(t1 - t0);
+      r.pose_us = uint32_t(t2 - t1);
+      r.total_us = uint32_t(t3 - pf.t_cap);
+    });
+    // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
+    // pool buffer, or a V4L2 buffer when zero-copy).
+    if (watchers_.load(std::memory_order_relaxed) > 0 || calib_->wants_frames()) {
+      gray_.update([&](FrameRef& r) { r = pf.gray; });
+      gray_held = true;
+      calib_->feed(pf.gray, pf.t_cap);
+    } else if (gray_held) {
+      gray_.update([](FrameRef& r) { r.reset(); });
+      gray_held = false;
+    }
+    if (deps_.on_frame) deps_.on_frame();
+  }
+}
+
+// ---- status -----------------------------------------------------------------------------------
+
+CameraStatusData CameraPipeline::status() const {
+  CameraStatusData s;
+  s.id = id_;
+  {
+    std::lock_guard lk(cfg_mu_);
+    s.nickname = cfg_.nickname;
+  }
+  const int64_t now = mono_us();
+  s.connected = connected_.load();
+  s.streaming = streaming_.load() && s.connected;
+  {
+    std::lock_guard lk(src_mu_);
+    if (open_) s.mode = mode_;
+  }
+  s.fps = proc_rate_.rate(now);
+  s.capture_fps = cap_rate_.rate(now);
+  uint64_t skipped = 0;
+  {
+    std::lock_guard lk(src_mu_);
+    if (source_) skipped = source_->skipped();
+  }
+  s.dropped = slot_.drops() + skipped + decode_drops_.load() + corrupt_.load();
+  s.tags_seen = s.streaming ? tags_seen_.load() : 0;
+  s.pose_valid = s.streaming && pose_valid_.load();
+  s.calibrated = calibrated_.load();
+  int td = ts_detail_.load();
+  s.ts_detail = ts_source_name(TsSource(td));
+  s.ts_source = TsSource(td) == TsSource::Dequeue ? "dequeue" : "kernel";
+  s.lat_exposure = st_exposure_.median();
+  s.lat_transfer = st_transfer_.median();
+  s.lat_decode = st_decode_.median();
+  s.lat_detect = st_detect_.median();
+  s.lat_pose = st_pose_.median();
+  s.lat_publish = st_publish_.median();
+  s.lat_total = st_total_.median();
+  s.lat_p99 = st_total_.p99();
+  {
+    std::lock_guard lk(st_mu_);
+    s.error = error_;
+    for (auto& w : warnings_) s.warnings.push_back(w.second);
+    s.decoder = decoder_name_;
+  }
+  s.frames_captured = frames_captured_.load();
+  s.frames_processed = frames_processed_.load();
+  s.corrupt_frames = corrupt_.load();
+  s.bad_timestamps = bad_ts_.load();
+  s.reconnects = reconnects_.load();
+  s.stalls = stalls_.load();
+  s.published = published_.load();
+  return s;
+}
+
+}  // namespace hyperion

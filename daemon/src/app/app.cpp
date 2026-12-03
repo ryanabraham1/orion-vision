@@ -1,0 +1,585 @@
+#include "app/app.h"
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include "app/json_api.h"
+#include "camera/v4l2_logic.h"
+#include "core/fs.h"
+#include "core/log.h"
+#include "core/threads.h"
+#include "core/time.h"
+#include "hyperion/detector.h"
+#include "hyperion_version.h"
+
+namespace hyperion {
+
+// ---- event bus -----------------------------------------------------------------------------------
+
+void EventBus::post(const std::string& name, std::string data) {
+  {
+    std::lock_guard lk(mu_);
+    q_.push_back({++seq_, name, std::move(data)});
+    while (q_.size() > 256) q_.pop_front();
+  }
+  cv_.notify_all();
+}
+
+void EventBus::wake() { cv_.notify_all(); }
+
+uint64_t EventBus::last_seq() const {
+  std::lock_guard lk(mu_);
+  return seq_;
+}
+
+std::vector<EventBus::Event> EventBus::since(uint64_t after, std::chrono::milliseconds timeout) {
+  std::unique_lock lk(mu_);
+  if (seq_ <= after) cv_.wait_for(lk, timeout);
+  std::vector<Event> out;
+  for (const auto& e : q_)
+    if (e.seq > after) {
+      out.push_back(e);
+      if (out.size() >= 64) break;
+    }
+  return out;
+}
+
+// ---- helpers ---------------------------------------------------------------------------------------
+
+std::string team_to_address(int team) {
+  if (team < 1 || team > 25599) return "";
+  return "10." + std::to_string(team / 100) + "." + std::to_string(team % 100) + ".2";
+}
+
+static std::string host_of(const std::string& host_port) {
+  // "host", "host:port", "[v6]:port"
+  if (!host_port.empty() && host_port[0] == '[') {
+    auto e = host_port.find(']');
+    return e == std::string::npos ? host_port : host_port.substr(1, e - 1);
+  }
+  auto c = host_port.find(':');
+  if (c != std::string::npos && host_port.find(':', c + 1) == std::string::npos) return host_port.substr(0, c);
+  return host_port;
+}
+
+// ---- app -------------------------------------------------------------------------------------------
+
+App::App(AppOptions opt) : opt_(std::move(opt)) {}
+
+App::~App() { stop(); }
+
+bool App::start(std::string& err) {
+  started_us_ = mono_us();
+  const std::string& d = opt_.data_dir;
+  for (const char* sub : {"", "/calibrations", "/fields", "/recordings", "/logs"}) fs::mkdirs(d + sub);
+  if (!fs::is_dir(d)) {
+    err = "data dir " + d + " does not exist and cannot be created";
+    return false;
+  }
+  if (::access(d.c_str(), W_OK) != 0)
+    log::error("data dir {} is NOT WRITABLE: configuration changes, calibrations and recordings cannot be saved", d);
+  fs::cleanup_temp_files(d);
+  config_ = std::make_unique<ConfigStore>(d + "/config.json");
+  config_->load();
+  if (!config_->load_warning().empty()) log::warn("{}", config_->load_warning());
+  layouts_ = std::make_unique<FieldLayoutStore>(d + "/fields");
+  layouts_->load();
+  calibs_ = std::make_unique<CalibrationStore>(d + "/calibrations");
+  recorder_ = std::make_unique<Recorder>(d + "/recordings", [this] {
+    ClockState c = clock_.state();
+    return json{{"synced", c.synced},
+                {"source", c.source == SyncSource::None ? json(nullptr) : json(sync_source_name(c.source))},
+                {"offsetUs", c.offset_us},
+                {"rttUs", c.rtt_us},
+                {"jitterUs", c.jitter_us},
+                {"steps", c.steps}};
+  });
+  recorder_->recover();
+
+  Settings s = config_->settings();
+  std::string name = "hyperion-" + (s.hostname.empty() ? hostname() : s.hostname);
+  nt_ = std::make_unique<Nt4Client>(clock_, name);
+  hnt_ = std::make_unique<HyperionNt>(*nt_, clock_);
+  hnt_->setup(HYPERION_VERSION);
+  udp_ = std::make_unique<UdpTimeClient>(clock_);
+  udp_->start();
+  nt_->start();
+  apply_settings();
+  for (const auto& [id, cfg] : config_->cameras()) apply_camera(id);
+  status_th_ = std::thread([this] { status_loop(); });
+  log::info("hyperiond {} ({}) started; data dir {}; detector SIMD {}", HYPERION_VERSION, HYPERION_GIT_SHA, d,
+            Detector::simd_backend());
+  return true;
+}
+
+void App::stop() {
+  if (stop_.exchange(true)) return;
+  if (status_th_.joinable()) status_th_.join();
+  if (recorder_) recorder_->stop("shutdown");
+  std::map<std::string, std::shared_ptr<CameraPipeline>> pipes;
+  {
+    std::lock_guard lk(cams_mu_);
+    pipes.swap(pipes_);
+  }
+  for (auto& [id, p] : pipes) p->stop();
+  pipes.clear();
+  if (udp_) udp_->stop();
+  if (nt_) nt_->stop();
+}
+
+std::string App::nt_server_target() const { return nt_target_; }
+
+void App::apply_settings() {
+  Settings s = config_->settings();
+  std::string target;
+  if (s.nt_server && !s.nt_server->empty()) target = *s.nt_server;
+  else if (s.team_number) target = team_to_address(*s.team_number);
+  if (target != nt_target_) {
+    log::info("NT server: {}", target.empty() ? "(none configured)" : target);
+    nt_target_ = target;
+    nt_->set_server(target);
+    udp_->set_host(target.empty() ? "" : host_of(target));
+  }
+  recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality);
+  std::string ln = s.field_layout.empty() ? FieldLayoutStore::kDefault : s.field_layout;
+  auto lay = layouts_->get(ln);
+  if (!lay) {
+    log::error("field layout '{}' not found; using {}", ln, FieldLayoutStore::kDefault);
+    ln = FieldLayoutStore::kDefault;
+    lay = layouts_->get(ln);
+  }
+  std::shared_ptr<const FieldLayout> nl = lay ? std::make_shared<const FieldLayout>(std::move(*lay)) : nullptr;
+  std::vector<std::shared_ptr<CameraPipeline>> ps;
+  {
+    std::lock_guard lk(cams_mu_);
+    bool changed = ln != layout_name_;
+    layout_ = nl;
+    layout_name_ = ln;
+    if (changed)
+      for (auto& [id, p] : pipes_) ps.push_back(p);
+  }
+  for (auto& p : ps) p->set_layout(nl);
+}
+
+std::shared_ptr<const FieldLayout> App::active_layout() {
+  std::lock_guard lk(cams_mu_);
+  return layout_;
+}
+
+void App::apply_camera(const std::string& id) {
+  auto cfg = config_->camera(id);
+  std::shared_ptr<CameraPipeline> p;
+  std::shared_ptr<const FieldLayout> lay;
+  if (!cfg) {
+    forget_camera(id);
+    return;
+  }
+  {
+    std::lock_guard lk(cams_mu_);
+    lay = layout_;
+    auto it = pipes_.find(id);
+    if (it == pipes_.end()) {
+      // CPU plan index: order of configured ids.
+      int index = 0;
+      for (const auto& [cid, c] : config_->cameras()) {
+        if (cid == id) break;
+        ++index;
+      }
+      CameraPipeline::Deps deps;
+      deps.nt = hnt_.get();
+      deps.clock = &clock_;
+      deps.recorder = recorder_.get();
+      deps.calibrations = calibs_.get();
+      deps.data_dir = opt_.data_dir;
+      deps.on_identity = [this](const std::string& cid, const std::string& name, const std::string& usb) {
+        if (auto c = config_->camera(cid)) {
+          c->last_device_name = name;
+          c->last_usb_path = usb;
+          std::string e;
+          if (!config_->set_camera(cid, *c, &e)) log::warn("cannot persist camera identity: {}", e);
+        }
+      };
+      deps.on_frame = [this] { events_.wake(); };
+      p = std::make_shared<CameraPipeline>(id, index, std::move(deps));
+      p->calibration().on_change([this, id] { post_calibration_event(id); });
+      pipes_[id] = p;
+    } else {
+      p = it->second;
+    }
+    detected_.erase(id);
+  }
+  p->configure(*cfg, lay);
+}
+
+void App::forget_camera(const std::string& id) {
+  std::shared_ptr<CameraPipeline> p;
+  {
+    std::lock_guard lk(cams_mu_);
+    auto it = pipes_.find(id);
+    if (it == pipes_.end()) return;
+    p = it->second;
+    pipes_.erase(it);
+  }
+  p->stop();
+}
+
+std::shared_ptr<CameraPipeline> App::pipeline(const std::string& id) {
+  std::lock_guard lk(cams_mu_);
+  auto it = pipes_.find(id);
+  return it == pipes_.end() ? nullptr : it->second;
+}
+
+std::vector<std::string> App::camera_ids() {
+  std::vector<std::string> ids;
+  for (const auto& [id, c] : config_->cameras()) ids.push_back(id);
+  std::lock_guard lk(cams_mu_);
+  for (const auto& [id, path] : detected_)
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+  return ids;
+}
+
+bool App::camera_known(const std::string& id) {
+  if (config_->camera(id)) return true;
+  std::lock_guard lk(cams_mu_);
+  return detected_.count(id) > 0;
+}
+
+json App::camera_json(const std::string& id) {
+  auto cfg = config_->camera(id);
+  std::string detected_path;
+  {
+    std::lock_guard lk(cams_mu_);
+    auto it = detected_.find(id);
+    if (it != detected_.end()) detected_path = it->second;
+  }
+  if (!cfg && detected_path.empty()) return nullptr;
+  auto p = pipeline(id);
+  json j;
+  j["id"] = id;
+  if (cfg) {
+    j["config"] = to_json(*cfg);
+  } else {
+    CameraConfig c;
+    c.enabled = false;
+    c.source = "v4l2:" + detected_path;
+    c.nickname = "cam" + std::to_string(config_->cameras().size());
+    j["config"] = to_json(c);
+  }
+  CameraStatusData st;
+  if (p) {
+    st = p->status();
+  } else {
+    st.id = id;
+    st.nickname = j["config"]["nickname"];
+  }
+  j["status"] = api::camera_status(st);
+  json modes = json::array(), controls = json::array();
+  DeviceInfo dev;
+  if (p) {
+    for (const auto& m : p->modes()) modes.push_back(api::video_mode(m));
+    for (const auto& c : p->controls()) controls.push_back(api::control(c));
+    dev = p->device();
+  }
+  if (dev.usb_path.empty()) dev.usb_path = detected_path;
+  j["modes"] = modes;
+  j["controls"] = controls;
+  j["device"] = {{"name", dev.name}, {"usbPath", dev.usb_path}, {"driver", dev.driver}};
+  api::sanitize_numbers(j);
+  return j;
+}
+
+json App::settings_json() { return to_json(config_->settings()); }
+
+json App::status_json() {
+  json cams = json::array();
+  for (const auto& id : camera_ids()) {
+    auto p = pipeline(id);
+    if (p) {
+      cams.push_back(api::camera_status(p->status()));
+    } else {
+      CameraStatusData st;
+      st.id = id;
+      if (auto c = config_->camera(id)) st.nickname = c->nickname;
+      cams.push_back(api::camera_status(st));
+    }
+  }
+  NtStatus ns = nt_->status();
+  ClockState cs = clock_.state();
+  Settings s = config_->settings();
+  SystemInfo si;
+  {
+    std::lock_guard lk(sys_mu_);
+    si = last_sys_;
+  }
+  json j = {
+      {"version", HYPERION_VERSION},
+      {"gitSha", HYPERION_GIT_SHA},
+      {"hostname", hostname()},
+      {"uptimeS", double(mono_us() - started_us_) / 1e6},
+      {"simdBackend", Detector::simd_backend()},
+      {"nt",
+       {{"connected", ns.connected},
+        {"server", nt_target_},
+        {"teamNumber", s.team_number ? json(*s.team_number) : json(nullptr)},
+        {"timeSynced", cs.synced},
+        {"syncSource", cs.source == SyncSource::None ? json(nullptr) : json(sync_source_name(cs.source))},
+        {"rttUs", cs.rtt_us},
+        {"offsetUs", cs.offset_us},
+        {"jitterUs", cs.jitter_us},
+        {"lastSyncAgeMs", cs.last_sync_age_ms},
+        {"syncSteps", cs.steps},
+        {"protocol", ns.protocol},
+        {"lastError", ns.last_error.empty() ? json(nullptr) : json(ns.last_error)},
+        {"connects", ns.connects},
+        {"malformed", ns.malformed},
+        {"udpAlive", cs.udp_alive}}},
+      {"system",
+       {{"cpuTempC", si.cpu_temp_c ? json(*si.cpu_temp_c) : json(nullptr)},
+        {"cpuLoad", si.cpu_load},
+        {"cpuFreqMHz", si.cpu_freq_mhz},
+        {"memUsedMb", si.mem_used_mb},
+        {"memTotalMb", si.mem_total_mb},
+        {"diskFreeMb", si.disk_free_mb},
+        {"diskTotalMb", si.disk_total_mb},
+        {"throttled", si.throttled},
+        {"rssKb", rss_kb()},
+        {"openFds", open_fd_count()}}},
+      {"cameras", cams},
+      {"recording", api::recording_state(recorder_->state())},
+  };
+  api::sanitize_numbers(j);
+  return j;
+}
+
+void App::scan_devices() {
+  std::map<std::string, std::string> found;
+  for (const auto& d : v4l2::list_devices()) found[d.id] = d.by_path.empty() ? d.dev : d.by_path.substr(d.by_path.rfind('/') + 1);
+  auto cams = config_->cameras();
+  std::lock_guard lk(cams_mu_);
+  std::map<std::string, std::string> unconfigured;
+  for (auto& [id, path] : found)
+    if (!cams.count(id)) unconfigured[id] = path;
+  for (auto& [id, path] : unconfigured)
+    if (!detected_.count(id)) log::info("detected new camera {} at {} (not configured)", id, path);
+  detected_ = std::move(unconfigured);
+}
+
+void App::post_recording_event() { events_.post("recording", api::recording_state(recorder_->state()).dump()); }
+
+void App::post_calibration_event(const std::string& cam) {
+  auto p = pipeline(cam);
+  if (!p) return;
+  json j = p->calibration().to_json();
+  api::sanitize_numbers(j);
+  events_.post("calibration", j.dump());
+}
+
+bool App::start_recording(const std::string& label, const std::vector<std::string>& want, const std::string& trigger,
+                          std::string& err) {
+  Settings s = config_->settings();
+  std::vector<std::string> ids = want.empty() ? s.recording.cameras : want;
+  std::vector<RecCameraInfo> infos;
+  for (const auto& id : camera_ids()) {
+    if (!ids.empty() && std::find(ids.begin(), ids.end(), id) == ids.end()) continue;
+    auto p = pipeline(id);
+    if (!p) continue;
+    CameraStatusData st = p->status();
+    if (!st.streaming || !st.mode) continue;
+    RecCameraInfo ci;
+    ci.id = id;
+    ci.nickname = st.nickname;
+    ci.width = st.mode->width;
+    ci.height = st.mode->height;
+    ci.format = st.mode->format;
+    CameraConfig cfg = p->config();
+    json cal = nullptr;
+    if (auto c = calibs_->get(id, ci.width, ci.height)) cal = calibration_to_json(*c);
+    ci.meta = {{"mode", to_json(*st.mode)}, {"config", to_json(cfg)}, {"calibration", cal}, {"device", p->device().name}};
+    infos.push_back(std::move(ci));
+  }
+  for (const auto& id : want)
+    if (!camera_known(id)) {
+      err = "unknown camera " + id;
+      return false;
+    }
+  recorder_->enforce_retention();
+  std::string match = hnt_->match();
+  if (!recorder_->start(label, match, trigger, infos, err)) return false;
+  log::info("recording started ({}): {} camera(s)", trigger, infos.size());
+  post_recording_event();
+  return true;
+}
+
+void App::stop_recording(const std::string& why) {
+  if (!recorder_->active()) return;
+  recorder_->stop(why);
+  log::info("recording stopped ({})", why);
+  post_recording_event();
+}
+
+json App::recording_entry(const std::string& id) {
+  if (!fs::safe_component(id)) return nullptr;
+  std::string d = recorder_->dir() + "/" + id;
+  if (!fs::is_dir(d)) return nullptr;
+  json files = json::array();
+  std::string label, match;
+  double duration = 0;
+  bool synced = false;
+  std::optional<int64_t> start_wall;
+  for (const auto& n : fs::list_dir(d)) {
+    if (!n.ends_with(".json")) continue;
+    auto text = fs::read_file(d + "/" + n, 1 << 20);
+    if (!text) continue;
+    json m = json::parse(*text, nullptr, false);
+    if (m.is_discarded() || !m.is_object()) continue;
+    std::string video = m.value("video", ""), index = m.value("index", "");
+    files.push_back({{"camera", m.value("camera", "")},
+                     {"video", video},
+                     {"index", index},
+                     {"meta", n},
+                     {"frames", m.value("frames", 0)},
+                     {"width", m.value("width", 0)},
+                     {"height", m.value("height", 0)},
+                     {"complete", m.value("complete", false)},
+                     {"interrupted", m.value("interrupted", false)}});
+    label = m.value("label", "");
+    if (m.contains("match") && m["match"].is_string()) match = m["match"];
+    synced = synced || m.value("startSynced", false);
+    if (m.contains("startWallMs") && m["startWallMs"].is_number_integer()) start_wall = m["startWallMs"].get<int64_t>();
+    // duration from the CSV: last capture_mono - first
+    auto csv = fs::read_file(d + "/" + index, size_t(256) << 20);
+    if (csv && csv->size() > 80) {
+      auto first_nl = csv->find('\n');
+      auto second = csv->find('\n', first_nl + 1);
+      auto last_end = csv->find_last_not_of('\n');
+      auto last_start = csv->rfind('\n', last_end);
+      if (second != std::string::npos && last_start != std::string::npos && last_start > first_nl) {
+        auto field = [](const std::string& line) -> int64_t {
+          auto a = line.find(',');
+          auto b = line.find(',', a + 1);
+          return a == std::string::npos ? 0 : std::atoll(line.substr(a + 1, b - a - 1).c_str());
+        };
+        int64_t t0 = field(csv->substr(first_nl + 1, second - first_nl - 1));
+        int64_t t1 = field(csv->substr(last_start + 1, last_end - last_start));
+        duration = std::max(duration, double(t1 - t0) / 1e6);
+      }
+    }
+  }
+  std::string started = "";
+  if (start_wall && *start_wall > 1'600'000'000'000ll) {
+    std::time_t t = std::time_t(*start_wall / 1000);
+    std::tm tm;
+    gmtime_r(&t, &tm);
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    started = buf;
+  }
+  return {{"id", id},
+          {"label", label},
+          {"match", match.empty() ? json(nullptr) : json(match)},
+          {"startedAt", started.empty() ? json(nullptr) : json(started)},
+          {"durationS", duration},
+          {"sizeBytes", fs::tree_size(d)},
+          {"timeSynced", synced},
+          {"files", files}};
+}
+
+json App::recordings_json() {
+  json out = json::array();
+  auto names = fs::list_dir(recorder_->dir());
+  std::sort(names.rbegin(), names.rend());
+  for (const auto& n : names) {
+    json e = recording_entry(n);
+    if (!e.is_null()) out.push_back(e);
+  }
+  return out;
+}
+
+json App::recording_json(const std::string& id) { return recording_entry(id); }
+
+void App::reload_all() {
+  apply_settings();
+  std::vector<std::string> configured;
+  for (const auto& [id, c] : config_->cameras()) configured.push_back(id);
+  std::vector<std::string> running;
+  {
+    std::lock_guard lk(cams_mu_);
+    for (auto& [id, p] : pipes_) running.push_back(id);
+  }
+  for (const auto& id : running)
+    if (std::find(configured.begin(), configured.end(), id) == configured.end()) forget_camera(id);
+  for (const auto& id : configured) apply_camera(id);
+}
+
+void App::status_loop() {
+  set_thread_name("status");
+  pin_current_thread(background_cpus(available_cpus()));
+  int64_t next = mono_us(), last_sys = 0, last_nt_status = 0, last_scan = 0, last_retention = 0, last_rec_evt = 0;
+  bool was_recording = false;
+  while (!stop_) {
+    next += 250'000;
+    sleep_until_mono_us(next);
+    if (stop_) break;
+    const int64_t now = mono_us();
+    if (now - next > 1'000'000) next = now;   // we fell behind; do not burst
+    if (now - last_sys >= 1'000'000) {
+      last_sys = now;
+      SystemInfo si = sysmon_.sample(opt_.data_dir);
+      std::lock_guard lk(sys_mu_);
+      last_sys_ = si;
+    }
+    if (now - last_nt_status >= 1'000'000) {
+      last_nt_status = now;
+      double t;
+      {
+        std::lock_guard lk(sys_mu_);
+        t = last_sys_.cpu_temp_c.value_or(NAN);
+      }
+      hnt_->publish_status(t);
+    }
+    if (now - last_scan >= 2'000'000) {
+      last_scan = now;
+      scan_devices();
+    }
+    // Recording triggers: NT request, auto-record while enabled.
+    Settings s = config_->settings();
+    bool nt_rec = hnt_->record_requested();
+    bool enabled = hnt_->robot_enabled() && nt_->connected();
+    if (nt_rec != last_nt_record_) {
+      last_nt_record_ = nt_rec;
+      std::string err;
+      if (nt_rec && !recorder_->active()) {
+        if (!start_recording("", {}, "nt", err)) log::warn("NT record request: cannot start: {}", err);
+      } else if (!nt_rec && recorder_->active() && recorder_->state().trigger == "nt") {
+        stop_recording("nt");
+      }
+    }
+    if (s.recording.auto_record_on_enable && enabled != last_enabled_) {
+      std::string err;
+      if (enabled && !recorder_->active()) {
+        if (!start_recording("", {}, "auto", err)) log::warn("auto-record: cannot start: {}", err);
+      } else if (!enabled && recorder_->active() && recorder_->state().trigger == "auto") {
+        stop_recording("auto");
+      }
+    }
+    last_enabled_ = enabled;
+    bool rec = recorder_->active();
+    if (rec && now - last_rec_evt >= 1'000'000) {
+      last_rec_evt = now;
+      post_recording_event();
+    }
+    if (rec != was_recording) {
+      was_recording = rec;
+      post_recording_event();   // includes stops caused by errors (disk full)
+    }
+    if (now - last_retention >= 30'000'000) {
+      last_retention = now;
+      recorder_->enforce_retention();
+    }
+    events_.post("status", status_json().dump());
+  }
+}
+
+}  // namespace hyperion

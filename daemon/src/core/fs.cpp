@@ -1,4 +1,5 @@
 #include "core/fs.h"
+#include "core/fault_hooks.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -35,6 +36,13 @@ bool atomic_write(const std::string& path, const std::string& data, std::string*
     return false;
   }
   size_t off = 0;
+  if (fault_hooks::enospc.load(std::memory_order_relaxed)) {
+    // Simulated full disk: write half the data, then fail like the kernel would.
+    (void)!::write(fd, data.data(), data.size() / 2);
+    ::close(fd);
+    errno = ENOSPC;
+    return fail("write");
+  }
   while (off < data.size()) {
     ssize_t n = ::write(fd, data.data() + off, data.size() - off);
     if (n < 0) {
@@ -145,6 +153,8 @@ DiskSpace disk_space(const std::string& path) {
     d.free_bytes = int64_t(sv.f_bavail) * int64_t(sv.f_frsize);
     d.total_bytes = int64_t(sv.f_blocks) * int64_t(sv.f_frsize);
   }
+  int64_t ov = fault_hooks::disk_free_mb.load(std::memory_order_relaxed);
+  if (ov >= 0) d.free_bytes = ov << 20;
   return d;
 }
 

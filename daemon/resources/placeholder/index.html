@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyperion Vision</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f9; --fg: #1b1f24; --muted: #5b6470; --card: #fff; --line: #d9dde3; --ok: #1a7f37; --bad: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111418; --fg: #e6e9ee; --muted: #9aa4b2; --card: #1a1f26; --line: #2c333d; --ok: #4ac26b; --bad: #ff7b72; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.note { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+  .k { color: var(--muted); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  img { max-width: 100%; border-radius: 4px; margin-top: 8px; background: #000; }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hyperion Vision</h1>
+  <p class="note">The full dashboard was not embedded in this build (no <code>web/dist</code> at configure time).
+  This page shows live status from <code>/api/v1/status</code>; the complete API is documented in <code>docs/API.md</code>.</p>
+  <div id="sys" class="card">Loading…</div>
+  <div id="cams"></div>
+</main>
+<script>
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (v, d = 1) => v === null || v === undefined ? '—' : Number(v).toFixed(d);
+let streams = {};
+function render(s) {
+  const nt = s.nt;
+  document.getElementById('sys').innerHTML =
+    `<div class="row"><span><span class="k">Version</span> ${esc(s.version)} (${esc(s.gitSha)})</span>
+     <span><span class="k">Host</span> ${esc(s.hostname)}</span><span><span class="k">Uptime</span> ${fmt(s.uptimeS, 0)} s</span>
+     <span><span class="k">CPU</span> ${fmt(s.system.cpuTempC)} °C${s.system.throttled ? ' <b class="bad">throttled</b>' : ''}</span></div>
+     <div class="row"><span><span class="k">NT</span> <b class="${nt.connected ? 'ok' : 'bad'}">${nt.connected ? 'connected' : 'disconnected'}</b> ${esc(nt.server || '(no server)')}</span>
+     <span><span class="k">Time sync</span> <b class="${nt.timeSynced ? 'ok' : 'bad'}">${nt.timeSynced ? esc(nt.syncSource) : 'not synced'}</b>
+     rtt ${nt.rttUs} µs, jitter ${nt.jitterUs} µs, steps ${nt.syncSteps}</span>
+     <span><span class="k">Recording</span> ${s.recording.active ? '<b class="bad">● REC</b>' : 'idle'}</span></div>`;
+  const root = document.getElementById('cams');
+  for (const c of s.cameras) {
+    let el = document.getElementById('cam-' + c.id);
+    if (!el) {
+      el = document.createElement('div'); el.className = 'card'; el.id = 'cam-' + c.id;
+      el.innerHTML = '<div class="info"></div><img alt="">';
+      root.appendChild(el);
+    }
+    const l = c.latencyMs;
+    el.querySelector('.info').innerHTML =
+      `<div class="row"><b>${esc(c.nickname)}</b><span class="k">${esc(c.id)}</span>
+       <span class="${c.streaming ? 'ok' : 'bad'}">${c.streaming ? 'streaming' : (c.connected ? 'connected' : 'disconnected')}</span>
+       <span>${fmt(c.fps)} fps (camera ${fmt(c.captureFps)})</span><span>tags ${c.tagsSeen}</span>
+       <span>${c.poseValid ? '<span class="ok">pose</span>' : 'no pose'}</span><span>${c.calibrated ? 'calibrated' : '<span class="bad">not calibrated</span>'}</span>
+       <span class="k">ts ${esc(c.timestampDetail)}</span></div>
+       <div class="row k"><span>latency ms: exposure ${fmt(l.exposure)} · transfer ${fmt(l.transfer)} · decode ${fmt(l.decode)} · detect ${fmt(l.detect)} · pose ${fmt(l.pose, 2)} · publish ${fmt(l.publish, 2)} · total ${fmt(l.total)} (p99 ${fmt(c.latencyP99Ms)})</span></div>
+       ${c.error ? `<div class="bad">${esc(c.error)}</div>` : ''}${(c.warnings || []).map(w => `<div class="bad">⚠ ${esc(w)}</div>`).join('')}`;
+    const img = el.querySelector('img');
+    if (c.streaming && !streams[c.id]) { img.src = `/api/v1/cameras/${encodeURIComponent(c.id)}/stream.mjpg?overlay=1&fps=15`; streams[c.id] = true; }
+  }
+}
+const es = new EventSource('/api/v1/events?cameras=_none_');
+es.addEventListener('status', e => render(JSON.parse(e.data)));
+</script>
+</body>
+</html>
