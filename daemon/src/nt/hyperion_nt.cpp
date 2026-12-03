@@ -1,0 +1,198 @@
+#include "nt/hyperion_nt.h"
+
+#include <cmath>
+#include <cstring>
+
+#include "core/log.h"
+#include "core/time.h"
+
+namespace hyperion {
+
+// ---- heading buffer ---------------------------------------------------------------------------
+
+void HeadingBuffer::add(int64_t t, double yaw, double rate) {
+  std::lock_guard lk(mu_);
+  // Keep time order; drop out-of-order samples older than the newest.
+  if (n_ > 0) {
+    const S& last = ring_[(head_ + ring_.size() - 1) % ring_.size()];
+    if (t <= last.t) return;
+  }
+  ring_[head_] = {t, yaw, rate};
+  head_ = (head_ + 1) % ring_.size();
+  n_ = std::min(n_ + 1, ring_.size());
+}
+
+void HeadingBuffer::clear() {
+  std::lock_guard lk(mu_);
+  n_ = head_ = 0;
+}
+
+size_t HeadingBuffer::size() const {
+  std::lock_guard lk(mu_);
+  return n_;
+}
+
+std::optional<double> HeadingBuffer::at(int64_t t) const {
+  std::lock_guard lk(mu_);
+  if (n_ == 0) return std::nullopt;
+  auto get = [&](size_t i) -> const S& { return ring_[(head_ + ring_.size() - n_ + i) % ring_.size()]; };
+  const S& newest = get(n_ - 1);
+  if (t >= newest.t) {
+    if (t - newest.t > 50000) return std::nullopt;   // too stale to extrapolate
+    return wrap_angle(newest.yaw + newest.rate * double(t - newest.t) * 1e-6);
+  }
+  const S& oldest = get(0);
+  if (t < oldest.t || newest.t - t > 1'000'000) return std::nullopt;
+  // binary search for the bracketing pair
+  size_t lo = 0, hi = n_ - 1;
+  while (hi - lo > 1) {
+    size_t mid = (lo + hi) / 2;
+    if (get(mid).t <= t) lo = mid;
+    else hi = mid;
+  }
+  const S& a = get(lo);
+  const S& b = get(hi);
+  if (b.t - a.t > 200000) return std::nullopt;   // gap in the data
+  double f = double(t - a.t) / double(b.t - a.t);
+  double d = wrap_angle(b.yaw - a.yaw);
+  return wrap_angle(a.yaw + f * d);
+}
+
+// ---- schema -----------------------------------------------------------------------------------
+
+HyperionNt::HyperionNt(Nt4Client& nt, ClockSync& clock) : nt_(nt), clock_(clock) {}
+
+void HyperionNt::setup(const std::string& version) {
+  version_ = version;
+  using nlohmann::json;
+  json retained = {{"retained", true}};
+  t_version_ = nt_.publish("/hyperion/status/version", "string", retained);
+  t_rtt_ = nt_.publish("/hyperion/status/time_sync_rtt_us", "int");
+  t_temp_ = nt_.publish("/hyperion/status/cpu_temp_c", "double");
+  t_heartbeat_ = nt_.publish("/hyperion/status/heartbeat", "int");
+  s_pose3d_ = nt_.publish("/.schema/struct:Pose3d", "structschema", retained);
+  s_translation3d_ = nt_.publish("/.schema/struct:Translation3d", "structschema", retained);
+  s_rotation3d_ = nt_.publish("/.schema/struct:Rotation3d", "structschema", retained);
+  s_quaternion_ = nt_.publish("/.schema/struct:Quaternion", "structschema", retained);
+  nt_.subscribe({"/hyperion/robot/", "/hyperion/control/"}, true, true,
+                [this](const std::string& t, const NtValue& v) { on_value(t, v); });
+  nt_.on_connect([this] { send_schemas(); });
+}
+
+void HyperionNt::send_schemas() {
+  NtBatch b;
+  const int64_t ts = 0;   // 0 = server assigns its current time
+  auto add = [&](int h, const char* s) { b.add_raw(h, ts, reinterpret_cast<const uint8_t*>(s), std::strlen(s)); };
+  add(s_pose3d_, "Translation3d translation;Rotation3d rotation");
+  add(s_translation3d_, "double x;double y;double z");
+  add(s_rotation3d_, "Quaternion q");
+  add(s_quaternion_, "double w;double x;double y;double z");
+  b.add_string(t_version_, ts, version_);
+  nt_.send(b);
+}
+
+CamTopics HyperionNt::camera(const std::string& nick) {
+  {
+    std::lock_guard lk(mu_);
+    auto it = cams_.find(nick);
+    if (it != cams_.end()) return it->second;
+  }
+  using nlohmann::json;
+  const std::string p = "/hyperion/" + nick + "/";
+  CamTopics c;
+  c.obs = nt_.publish(p + "observation", "hyperion.obs.v1");
+  c.pose = nt_.publish(p + "pose", "struct:Pose3d");
+  c.tag_ids = nt_.publish(p + "tag_ids", "int[]");
+  c.tag_poses = nt_.publish(p + "tag_poses", "struct:Pose3d[]");
+  c.fps = nt_.publish(p + "fps", "double");
+  c.latency = nt_.publish(p + "latency_ms", "double");
+  c.connected = nt_.publish(p + "connected", "boolean", json{{"retained", true}});
+  c.rec_index = nt_.publish(p + "recording/frame_index", "int");
+  c.rec_file = nt_.publish(p + "recording/file", "string", json{{"retained", true}});
+  // Exact-name subscription (a prefix subscription would echo our own high-rate topics back).
+  nt_.subscribe({p + "robot_to_camera"}, false, false,
+                [this](const std::string& t, const NtValue& v) { on_value(t, v); });
+  std::lock_guard lk(mu_);
+  cams_[nick] = c;
+  return c;
+}
+
+void HyperionNt::on_value(const std::string& topic, const NtValue& v) {
+  if (topic == "/hyperion/robot/heading") {
+    if ((v.type != NtType::DoubleArray && v.type != NtType::FloatArray) || v.da.empty()) return;
+    int64_t local;
+    if (!clock_.to_local(v.server_ts, local)) return;   // can't place it in time without sync
+    double yaw = v.da[0], rate = v.da.size() > 1 ? v.da[1] : 0.0;
+    if (!std::isfinite(yaw) || !std::isfinite(rate)) return;
+    heading_.add(local, yaw, rate);
+    heading_samples_.fetch_add(1);
+    return;
+  }
+  std::lock_guard lk(mu_);
+  if (topic == "/hyperion/robot/enabled" && v.type == NtType::Boolean) {
+    enabled_ = v.b;
+  } else if (topic == "/hyperion/control/record" && v.type == NtType::Boolean) {
+    record_ = v.b;
+  } else if (topic == "/hyperion/robot/match" && v.type == NtType::String) {
+    match_ = v.s.substr(0, 64);
+  } else if (topic == "/hyperion/robot/alliance" && v.type == NtType::String) {
+    alliance_ = v.s.substr(0, 8);
+  } else if (topic == "/hyperion/control/allowed_tag_ids" && v.type == NtType::IntArray) {
+    allowed_ids_.clear();
+    for (int64_t i : v.ia)
+      if (i >= 0 && i < 4096) allowed_ids_.push_back(int(i));
+  } else if (topic.size() > 16 && topic.compare(topic.size() - 16, 16, "/robot_to_camera") == 0 &&
+             (v.type == NtType::DoubleArray || v.type == NtType::FloatArray)) {
+    std::string nick = topic.substr(10, topic.size() - 16 - 10);
+    if (v.da.size() == 7) {
+      bool finite = true;
+      for (double d : v.da) finite = finite && std::isfinite(d) && std::fabs(d) < 100;
+      Quat q{v.da[3], v.da[4], v.da[5], v.da[6]};
+      if (finite && (q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z) > 0.5) {
+        r2c_override_[nick] = Pose3{rot_from_quat(q), {v.da[0], v.da[1], v.da[2]}};
+        return;
+      }
+    }
+    log::warn("nt: ignoring malformed {}", topic);
+  }
+}
+
+bool HyperionNt::robot_enabled() const {
+  std::lock_guard lk(mu_);
+  return enabled_ && nt_.connected();
+}
+bool HyperionNt::record_requested() const {
+  std::lock_guard lk(mu_);
+  return record_ && nt_.connected();
+}
+std::string HyperionNt::match() const {
+  std::lock_guard lk(mu_);
+  return match_;
+}
+std::string HyperionNt::alliance() const {
+  std::lock_guard lk(mu_);
+  return alliance_;
+}
+std::vector<int> HyperionNt::allowed_tag_ids() const {
+  std::lock_guard lk(mu_);
+  return allowed_ids_;
+}
+std::optional<Pose3> HyperionNt::robot_to_camera_override(const std::string& nick) const {
+  std::lock_guard lk(mu_);
+  auto it = r2c_override_.find(nick);
+  if (it == r2c_override_.end()) return std::nullopt;
+  return it->second;
+}
+
+void HyperionNt::publish_status(double cpu_temp_c) {
+  if (!nt_.connected()) return;
+  NtBatch b;
+  int64_t ts;
+  clock_.to_server(mono_us(), ts);
+  b.add_int(t_heartbeat_, ts, ++heartbeat_);
+  b.add_int(t_rtt_, ts, clock_.state().rtt_us);
+  if (std::isfinite(cpu_temp_c)) b.add_double(t_temp_, ts, cpu_temp_c);
+  nt_.send(b);
+}
+
+}  // namespace hyperion

@@ -1,0 +1,111 @@
+// Persisted configuration types (docs/API.md CameraConfig / Settings) and their JSON mapping.
+#pragma once
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+
+namespace hyperion {
+
+using json = nlohmann::json;
+
+struct Transform3dCfg {
+  double x = 0, y = 0, z = 0, roll_deg = 0, pitch_deg = 0, yaw_deg = 0;
+};
+
+struct VideoMode {
+  int width = 1600, height = 1200;
+  double fps = 60;
+  std::string format = "MJPG";   // "MJPG" | "YUYV" | "GREY" | "NV12" | "UYVY" | other fourcc
+  bool operator==(const VideoMode&) const = default;
+};
+
+struct DetectorCfg {
+  std::string family = "tag36h11";
+  int threads = 2;
+  double quad_decimate = 1.0;
+  double quad_sigma = 0.0;
+  bool refine_edges = true;
+  bool subpixel_refine = true;
+  double decode_sharpening = 0.25;
+  int max_hamming = 1;
+  double min_decision_margin = 30.0;
+  double min_tag_side_px = 6.0;
+  std::vector<int> allowed_ids;
+};
+
+struct PoseCfg {
+  double tag_size_m = 0.1651;
+  bool multi_tag = true;
+  std::string heading_constrained = "auto";   // off | auto | always
+  double max_ambiguity = 0.2;
+  double max_tag_distance_m = 8.0;
+};
+
+struct StreamCfg {
+  double max_fps = 30;
+  int scale = 2;
+  int quality = 70;
+  bool overlay = true;
+};
+
+struct CameraConfig {
+  std::string nickname = "cam0";
+  bool enabled = true;
+  std::string source;                 // "v4l2:<by-path>" | "file:<path>" | "synthetic:<scene>"
+  VideoMode mode;
+  std::map<std::string, double> controls;
+  Transform3dCfg robot_to_camera;
+  double sensor_latency_ms = 0.7;     // camera-internal delay (end of exposure -> first USB packet)
+  double transfer_time_ms = 15.5;     // frame readout + USB transfer (used for EOF / dequeue stamps)
+  // Identity last seen for this camera (model name + USB port), to warn on swaps.
+  std::string last_device_name;
+  std::string last_usb_path;
+  std::vector<int> cpu_affinity;
+  DetectorCfg detector;
+  PoseCfg pose;
+  StreamCfg stream;
+};
+
+struct RecordingSettings {
+  bool auto_record_on_enable = false;
+  double max_disk_use_mb = 20000;
+  double reserve_free_mb = 1000;
+  int raw_jpeg_quality = 85;
+  std::vector<std::string> cameras;
+};
+
+struct Settings {
+  std::optional<int> team_number;
+  std::optional<std::string> nt_server;
+  std::string hostname = "hyperion";
+  std::string field_layout = "2026-rebuilt-welded";
+  RecordingSettings recording;
+};
+
+// JSON <-> struct. from_json validates strictly (types and ranges) and throws ConfigError with a
+// human message naming the offending field.
+struct ConfigError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+json to_json(const Transform3dCfg& t);
+json to_json(const VideoMode& m);
+json to_json(const CameraConfig& c);
+json to_json(const Settings& s);
+Transform3dCfg transform_from_json(const json& j);
+VideoMode mode_from_json(const json& j);
+CameraConfig camera_config_from_json(const json& j);
+Settings settings_from_json(const json& j);
+
+/// RFC 7386-style deep merge (objects merged recursively, everything else replaced; null values
+/// are rejected rather than deleting keys).
+void deep_merge(json& target, const json& patch);
+
+bool valid_nickname(const std::string& s);
+bool valid_camera_id(const std::string& s);
+
+}  // namespace hyperion

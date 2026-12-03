@@ -1,0 +1,78 @@
+// The Hyperion NT schema (docs/NT_SCHEMA.md) on top of Nt4Client: per-camera publishers,
+// status topics, struct schemas, and the robot -> coprocessor state (heading buffer etc.).
+#pragma once
+
+#include <array>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "nt/nt4_client.h"
+#include "pose/geometry.h"
+
+namespace hyperion {
+
+struct CamTopics {
+  int obs = 0, pose = 0, tag_ids = 0, tag_poses = 0, fps = 0, latency = 0, connected = 0, rec_index = 0, rec_file = 0;
+};
+
+/// 1 s ring of robot headings in local time, interpolated at capture time.
+class HeadingBuffer {
+ public:
+  void add(int64_t local_us, double yaw, double rate);
+  /// Heading at `local_us`; extrapolates ≤ 50 ms past the newest sample using the yaw rate.
+  std::optional<double> at(int64_t local_us) const;
+  void clear();
+  size_t size() const;
+
+ private:
+  struct S {
+    int64_t t;
+    double yaw, rate;
+  };
+  mutable std::mutex mu_;
+  std::array<S, 256> ring_{};
+  size_t n_ = 0, head_ = 0;
+};
+
+class HyperionNt {
+ public:
+  HyperionNt(Nt4Client& nt, ClockSync& clock);
+  void setup(const std::string& version);
+  CamTopics camera(const std::string& nickname);
+
+  HeadingBuffer& heading() { return heading_; }
+  bool robot_enabled() const;
+  bool record_requested() const;
+  std::string match() const;
+  std::string alliance() const;
+  std::vector<int> allowed_tag_ids() const;
+  std::optional<Pose3> robot_to_camera_override(const std::string& nickname) const;
+
+  /// Called at 1 Hz from the status thread.
+  void publish_status(double cpu_temp_c);
+  uint64_t heading_samples() const { return heading_samples_.load(); }
+
+ private:
+  void on_value(const std::string& topic, const NtValue& v);
+  void send_schemas();
+
+  Nt4Client& nt_;
+  ClockSync& clock_;
+  HeadingBuffer heading_;
+  mutable std::mutex mu_;
+  std::map<std::string, CamTopics> cams_;
+  std::map<std::string, Pose3> r2c_override_;
+  bool enabled_ = false, record_ = false;
+  std::string match_, alliance_;
+  std::vector<int> allowed_ids_;
+  int t_version_ = 0, t_rtt_ = 0, t_temp_ = 0, t_heartbeat_ = 0;
+  int s_pose3d_ = 0, s_translation3d_ = 0, s_rotation3d_ = 0, s_quaternion_ = 0;
+  std::string version_;
+  int64_t heartbeat_ = 0;
+  std::atomic<uint64_t> heading_samples_{0};
+};
+
+}  // namespace hyperion

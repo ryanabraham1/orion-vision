@@ -1,0 +1,374 @@
+#include "nt/nt4_client.h"
+
+#include <unistd.h>
+
+#include "core/log.h"
+#include "core/threads.h"
+#include "core/time.h"
+#include "nt/msgpack.h"
+
+namespace hyperion {
+
+using nlohmann::json;
+
+// ---- batch encoding ---------------------------------------------------------------------------
+// NT4 value message: [topic/pubuid, timestamp µs, type id, value]
+
+void NtBatch::add_raw(int h, int64_t ts, const uint8_t* p, size_t n) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::Raw)); w.bin(p, n);
+}
+void NtBatch::add_double(int h, int64_t ts, double v) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::Double)); w.f64(v);
+}
+void NtBatch::add_int(int h, int64_t ts, int64_t v) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::Int)); w.integer(v);
+}
+void NtBatch::add_bool(int h, int64_t ts, bool v) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::Boolean)); w.boolean(v);
+}
+void NtBatch::add_string(int h, int64_t ts, const std::string& v) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::String)); w.str(v);
+}
+void NtBatch::add_int_array(int h, int64_t ts, const int64_t* v, size_t n) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::IntArray));
+  w.array(uint32_t(n));
+  for (size_t i = 0; i < n; ++i) w.integer(v[i]);
+}
+void NtBatch::add_double_array(int h, int64_t ts, const double* v, size_t n) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::DoubleArray));
+  w.array(uint32_t(n));
+  for (size_t i = 0; i < n; ++i) w.f64(v[i]);
+}
+
+// ---- client -----------------------------------------------------------------------------------
+
+Nt4Client::Nt4Client(ClockSync& clock, std::string client_name) : clock_(clock), name_(std::move(client_name)) {}
+
+Nt4Client::~Nt4Client() { stop(); }
+
+void Nt4Client::set_server(const std::string& host_port) {
+  std::lock_guard lk(mu_);
+  if (host_port != server_) {
+    server_ = host_port;
+    ++server_gen_;
+  }
+}
+
+void Nt4Client::start() {
+  stop_ = false;
+  th_ = std::thread([this] { run(); });
+}
+
+void Nt4Client::stop() {
+  stop_ = true;
+  if (th_.joinable()) th_.join();
+  ws_.close();
+}
+
+int Nt4Client::publish(const std::string& name, const std::string& type, const json& props) {
+  int id;
+  {
+    std::lock_guard lk(mu_);
+    for (size_t i = 0; i < pubs_.size(); ++i)
+      if (pubs_[i].name == name) return int(i) + 1;
+    pubs_.push_back({name, type, props});
+    id = int(pubs_.size());
+  }
+  if (connected_) {
+    json msg = json::array({{{"method", "publish"},
+                             {"params", {{"name", name}, {"pubuid", id}, {"type", type}, {"properties", props}}}}});
+    ws_.send_text(msg.dump());
+  }
+  return id;
+}
+
+void Nt4Client::subscribe(const std::vector<std::string>& topics, bool prefix, bool all, Callback cb) {
+  int subuid;
+  {
+    std::lock_guard lk(mu_);
+    subs_.push_back({topics, prefix, all, std::move(cb)});
+    subuid = int(subs_.size());
+  }
+  if (connected_) {
+    json msg = json::array({{{"method", "subscribe"},
+                             {"params", {{"topics", topics}, {"subuid", subuid},
+                                         {"options", {{"prefix", prefix}, {"all", all}, {"periodic", 0.005}}}}}}});
+    ws_.send_text(msg.dump());
+  }
+}
+
+bool Nt4Client::send(const NtBatch& b) {
+  if (!connected_ || b.empty()) return false;
+  bool ok = ws_.send(WebSocketClient::Binary, b.bytes().data(), b.bytes().size());
+  std::lock_guard lk(mu_);
+  if (ok) ++status_.sent_frames;
+  else ++status_.dropped_frames;
+  return ok;
+}
+
+NtStatus Nt4Client::status() const {
+  std::lock_guard lk(mu_);
+  NtStatus s = status_;
+  s.connected = connected_;
+  return s;
+}
+
+void Nt4Client::announce_all() {
+  json msgs = json::array();
+  std::vector<Sub> subs;
+  {
+    std::lock_guard lk(mu_);
+    for (size_t i = 0; i < pubs_.size(); ++i)
+      msgs.push_back({{"method", "publish"},
+                      {"params", {{"name", pubs_[i].name}, {"pubuid", int(i) + 1}, {"type", pubs_[i].type},
+                                  {"properties", pubs_[i].props}}}});
+    for (size_t i = 0; i < subs_.size(); ++i)
+      msgs.push_back({{"method", "subscribe"},
+                      {"params", {{"topics", subs_[i].topics}, {"subuid", int(i) + 1},
+                                  {"options", {{"prefix", subs_[i].prefix}, {"all", subs_[i].all}, {"periodic", 0.005}}}}}});
+  }
+  if (!msgs.empty()) ws_.send_text(msgs.dump());
+}
+
+void Nt4Client::send_time_ping() {
+  // [-1, 0, int type, client time µs]
+  scratch_.clear();
+  msgpack::Writer w(scratch_);
+  w.array(4);
+  w.integer(-1);
+  w.integer(0);
+  w.integer(int(NtType::Int));
+  w.integer(mono_us());
+  ws_.send(WebSocketClient::Binary, scratch_.data(), scratch_.size());
+  last_ping_ = mono_us();
+}
+
+void Nt4Client::handle_text(const uint8_t* p, size_t n) {
+  json j;
+  try {
+    j = json::parse(p, p + n);
+  } catch (const std::exception& e) {
+    std::lock_guard lk(mu_);
+    if (status_.malformed++ < 10) log::warn("nt: malformed JSON from server: {}", e.what());
+    return;
+  }
+  if (!j.is_array()) {
+    std::lock_guard lk(mu_);
+    ++status_.malformed;
+    return;
+  }
+  for (const auto& m : j) {
+    try {
+      if (!m.is_object()) continue;
+      const std::string method = m.value("method", "");
+      const json& params = m.at("params");
+      if (method == "announce") {
+        int64_t id = params.at("id").get<int64_t>();
+        std::lock_guard lk(mu_);
+        topics_[id] = {params.at("name").get<std::string>(), params.at("type").get<std::string>()};
+      } else if (method == "unannounce") {
+        int64_t id = params.at("id").get<int64_t>();
+        std::lock_guard lk(mu_);
+        topics_.erase(id);
+      }
+      // "properties" messages need no action.
+    } catch (const std::exception& e) {
+      std::lock_guard lk(mu_);
+      if (status_.malformed++ < 10) log::warn("nt: malformed control message: {}", e.what());
+    }
+  }
+}
+
+void Nt4Client::handle_binary(const uint8_t* p, size_t n) {
+  msgpack::Reader r(p, n);
+  while (!r.done() && r.ok()) {
+    uint32_t len;
+    int64_t id, ts, type;
+    if (!r.read_array(len) || len != 4 || !r.read_int(id) || !r.read_int(ts) || !r.read_int(type)) {
+      std::lock_guard lk(mu_);
+      if (status_.malformed++ < 10) log::warn("nt: malformed binary frame from server");
+      return;
+    }
+    const int64_t t_recv = mono_us();
+    if (id == -1) {
+      int64_t echoed;
+      if (!r.read_int(echoed)) return;
+      if (echoed <= 0 || echoed > t_recv) continue;
+      SyncSample s{echoed, t_recv, ts};
+      clock_.on_nt_sample(s);
+      continue;
+    }
+    std::string name, ttype;
+    {
+      std::lock_guard lk(mu_);
+      auto it = topics_.find(id);
+      if (it != topics_.end()) {
+        name = it->second.first;
+        ttype = it->second.second;
+      }
+    }
+    NtValue v;
+    v.type = NtType(type);
+    v.server_ts = ts;
+    bool ok = true;
+    switch (NtType(type)) {
+      case NtType::Boolean: ok = r.read_bool(v.b); break;
+      case NtType::Double:
+      case NtType::Float: ok = r.read_double(v.d); break;
+      case NtType::Int: ok = r.read_int(v.i); break;
+      case NtType::String:
+      case NtType::Raw: {
+        std::string_view sv;
+        ok = r.read_bin(sv);
+        if (ok) v.s.assign(sv);
+        break;
+      }
+      case NtType::DoubleArray:
+      case NtType::FloatArray: {
+        uint32_t m;
+        ok = r.read_array(m) && m <= 65536;
+        for (uint32_t i = 0; ok && i < m; ++i) {
+          double d;
+          ok = r.read_double(d);
+          v.da.push_back(d);
+        }
+        break;
+      }
+      case NtType::IntArray: {
+        uint32_t m;
+        ok = r.read_array(m) && m <= 65536;
+        for (uint32_t i = 0; ok && i < m; ++i) {
+          int64_t x;
+          ok = r.read_int(x);
+          v.ia.push_back(x);
+        }
+        break;
+      }
+      default: ok = r.skip(); name.clear(); break;
+    }
+    if (!ok) {
+      std::lock_guard lk(mu_);
+      if (status_.malformed++ < 10) log::warn("nt: malformed value for topic id {}", id);
+      return;
+    }
+    if (name.empty()) continue;
+    std::vector<Callback> cbs;
+    {
+      std::lock_guard lk(mu_);
+      for (const auto& s : subs_)
+        for (const auto& t : s.topics)
+          if (s.prefix ? name.rfind(t, 0) == 0 : name == t) {
+            cbs.push_back(s.cb);
+            break;
+          }
+    }
+    for (auto& cb : cbs) cb(name, v);
+  }
+}
+
+void Nt4Client::session(const std::string& host, int port) {
+  std::string chosen, err;
+  const std::string path = "/nt/" + name_;
+  if (!ws_.connect(host, port, path, {"v4.1.networktables.first.wpi.edu", "networktables.first.wpi.edu"}, 2000,
+                   chosen, err)) {
+    std::lock_guard lk(mu_);
+    if (status_.last_error != err) log::debug("nt: connect {}:{} failed: {}", host, port, err);
+    status_.last_error = err;
+    return;
+  }
+  if (chosen != "v4.1.networktables.first.wpi.edu" && chosen != "networktables.first.wpi.edu") {
+    log::warn("nt: server chose unsupported subprotocol '{}'", chosen);
+    ws_.close();
+    return;
+  }
+  {
+    std::lock_guard lk(mu_);
+    topics_.clear();
+    status_.protocol = chosen;
+    status_.last_error.clear();
+    ++status_.connects;
+  }
+  clock_.on_nt_connected();
+  connected_ = true;
+  log::info("nt: connected to {}:{} ({})", host, port, chosen == "networktables.first.wpi.edu" ? "NT4.0" : "NT4.1");
+  send_time_ping();
+  announce_all();
+  if (on_connect_) on_connect_();
+  last_ws_ping_ = mono_us();
+  uint64_t gen;
+  {
+    std::lock_guard lk(mu_);
+    gen = server_gen_;
+  }
+  auto handler = [this](WebSocketClient::Op op, const uint8_t* p, size_t n) {
+    if (op == WebSocketClient::Text) handle_text(p, n);
+    else if (op == WebSocketClient::Binary) handle_binary(p, n);
+  };
+  while (!stop_) {
+    if (!ws_.poll(20, handler, err)) break;
+    const int64_t now = mono_us();
+    if (now - last_ping_ >= clock_.nt_interval_us()) send_time_ping();
+    if (now - last_ws_ping_ >= 1'000'000) {
+      ws_.send(WebSocketClient::Ping, nullptr, 0);
+      last_ws_ping_ = now;
+    }
+    if (now - ws_.last_rx_us() > rx_timeout_us) {
+      err = "no data from server for " + std::to_string(rx_timeout_us / 1000) + " ms (link dead)";
+      break;
+    }
+    std::lock_guard lk(mu_);
+    if (server_gen_ != gen) {
+      err = "server changed";
+      break;
+    }
+  }
+  connected_ = false;
+  ws_.close();
+  clock_.on_nt_disconnected();
+  log::warn("nt: disconnected from {}:{}: {}", host, port, err);
+  std::lock_guard lk(mu_);
+  status_.last_error = err;
+}
+
+void Nt4Client::run() {
+  set_thread_name("hy-nt4");
+  pin_current_thread(background_cpus(available_cpus()));
+  int backoff_ms = 100;
+  while (!stop_) {
+    std::string server;
+    {
+      std::lock_guard lk(mu_);
+      server = server_;
+    }
+    if (server.empty()) {
+      usleep(100000);
+      continue;
+    }
+    std::string host = server;
+    int port = 5810;
+    auto colon = server.rfind(':');
+    if (colon != std::string::npos && server.find(':') == colon) {
+      host = server.substr(0, colon);
+      port = std::atoi(server.c_str() + colon + 1);
+      if (port <= 0 || port > 65535) port = 5810;
+    }
+    {
+      std::lock_guard lk(mu_);
+      status_.server = host + ":" + std::to_string(port);
+    }
+    const int64_t t0 = mono_us();
+    session(host, port);
+    if (mono_us() - t0 > 5'000'000) backoff_ms = 100;   // was a real session: retry quickly
+    for (int waited = 0; waited < backoff_ms && !stop_; waited += 20) usleep(20000);
+    backoff_ms = std::min(backoff_ms * 2, 1000);
+  }
+}
+
+}  // namespace hyperion

@@ -1,0 +1,288 @@
+#include "config/types.h"
+
+#include <cmath>
+#include <format>
+
+namespace hyperion {
+
+namespace {
+
+[[noreturn]] void bad(const std::string& field, const std::string& why) {
+  throw ConfigError(field + ": " + why);
+}
+
+const json* get(const json& j, const char* key) {
+  auto it = j.find(key);
+  if (it == j.end()) return nullptr;
+  return &*it;
+}
+
+double num(const json& j, const char* key, double def, double lo, double hi, const std::string& ctx) {
+  const json* v = get(j, key);
+  if (!v) return def;
+  if (!v->is_number()) bad(ctx + key, "must be a number");
+  double d = v->get<double>();
+  if (!std::isfinite(d) || d < lo || d > hi) bad(ctx + key, std::format("must be in [{}, {}]", lo, hi));
+  return d;
+}
+
+int integer(const json& j, const char* key, int def, int lo, int hi, const std::string& ctx) {
+  const json* v = get(j, key);
+  if (!v) return def;
+  if (!v->is_number_integer() && !(v->is_number_float() && std::floor(v->get<double>()) == v->get<double>()))
+    bad(ctx + key, "must be an integer");
+  double d = v->get<double>();
+  if (d < lo || d > hi) bad(ctx + key, std::format("must be in [{}, {}]", lo, hi));
+  return int(d);
+}
+
+bool boolean(const json& j, const char* key, bool def, const std::string& ctx) {
+  const json* v = get(j, key);
+  if (!v) return def;
+  if (!v->is_boolean()) bad(ctx + key, "must be a boolean");
+  return v->get<bool>();
+}
+
+std::string str(const json& j, const char* key, const std::string& def, size_t max_len, const std::string& ctx) {
+  const json* v = get(j, key);
+  if (!v) return def;
+  if (!v->is_string()) bad(ctx + key, "must be a string");
+  std::string s = v->get<std::string>();
+  if (s.size() > max_len) bad(ctx + key, std::format("longer than {} characters", max_len));
+  return s;
+}
+
+std::vector<int> int_list(const json& j, const char* key, int lo, int hi, size_t max_n, const std::string& ctx) {
+  const json* v = get(j, key);
+  if (!v) return {};
+  if (!v->is_array()) bad(ctx + key, "must be an array of integers");
+  if (v->size() > max_n) bad(ctx + key, "too many entries");
+  std::vector<int> out;
+  for (const auto& e : *v) {
+    if (!e.is_number_integer()) bad(ctx + key, "must be an array of integers");
+    long long x = e.get<long long>();
+    if (x < lo || x > hi) bad(ctx + key, std::format("entries must be in [{}, {}]", lo, hi));
+    out.push_back(int(x));
+  }
+  return out;
+}
+
+void require_object(const json& j, const std::string& ctx) {
+  if (!j.is_object()) bad(ctx.empty() ? "body" : ctx.substr(0, ctx.size() - 1), "must be an object");
+}
+
+}  // namespace
+
+bool valid_nickname(const std::string& s) {
+  if (s.empty() || s.size() > 32) return false;
+  for (char c : s)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) return false;
+  return true;
+}
+
+bool valid_camera_id(const std::string& s) {
+  if (s.empty() || s.size() > 128) return false;
+  for (char c : s)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' || c == ':'))
+      return false;
+  return s != "." && s != "..";
+}
+
+json to_json(const Transform3dCfg& t) {
+  return {{"x", t.x}, {"y", t.y}, {"z", t.z}, {"rollDeg", t.roll_deg}, {"pitchDeg", t.pitch_deg}, {"yawDeg", t.yaw_deg}};
+}
+
+json to_json(const VideoMode& m) {
+  return {{"width", m.width}, {"height", m.height}, {"fps", m.fps}, {"format", m.format}};
+}
+
+Transform3dCfg transform_from_json(const json& j) {
+  require_object(j, "transform.");
+  Transform3dCfg t;
+  const std::string c = "transform.";
+  t.x = num(j, "x", 0, -100, 100, c);
+  t.y = num(j, "y", 0, -100, 100, c);
+  t.z = num(j, "z", 0, -100, 100, c);
+  t.roll_deg = num(j, "rollDeg", 0, -360, 360, c);
+  t.pitch_deg = num(j, "pitchDeg", 0, -360, 360, c);
+  t.yaw_deg = num(j, "yawDeg", 0, -360, 360, c);
+  return t;
+}
+
+VideoMode mode_from_json(const json& j) {
+  require_object(j, "mode.");
+  VideoMode m;
+  const std::string c = "mode.";
+  m.width = integer(j, "width", m.width, 16, 8192, c);
+  m.height = integer(j, "height", m.height, 16, 8192, c);
+  m.fps = num(j, "fps", m.fps, 1, 1000, c);
+  m.format = str(j, "format", m.format, 8, c);
+  if (m.format.empty()) bad("mode.format", "must not be empty");
+  return m;
+}
+
+json to_json(const CameraConfig& c) {
+  json controls = json::object();
+  for (const auto& [k, v] : c.controls) controls[k] = v;
+  const auto& d = c.detector;
+  const auto& p = c.pose;
+  return {
+      {"nickname", c.nickname},
+      {"enabled", c.enabled},
+      {"source", c.source},
+      {"mode", to_json(c.mode)},
+      {"controls", controls},
+      {"robotToCamera", to_json(c.robot_to_camera)},
+      {"sensorLatencyMs", c.sensor_latency_ms},
+      {"transferTimeMs", c.transfer_time_ms},
+      {"lastDevice", {{"name", c.last_device_name}, {"usbPath", c.last_usb_path}}},
+      {"cpuAffinity", c.cpu_affinity},
+      {"detector",
+       {{"family", d.family}, {"threads", d.threads}, {"quadDecimate", d.quad_decimate},
+        {"quadSigma", d.quad_sigma}, {"refineEdges", d.refine_edges}, {"subpixelRefine", d.subpixel_refine},
+        {"decodeSharpening", d.decode_sharpening}, {"maxHamming", d.max_hamming},
+        {"minDecisionMargin", d.min_decision_margin}, {"minTagSidePx", d.min_tag_side_px},
+        {"allowedIds", d.allowed_ids}}},
+      {"pose",
+       {{"tagSizeM", p.tag_size_m}, {"multiTag", p.multi_tag}, {"headingConstrained", p.heading_constrained},
+        {"maxAmbiguity", p.max_ambiguity}, {"maxTagDistanceM", p.max_tag_distance_m}}},
+      {"stream",
+       {{"maxFps", c.stream.max_fps}, {"scale", c.stream.scale}, {"quality", c.stream.quality},
+        {"overlay", c.stream.overlay}}},
+  };
+}
+
+CameraConfig camera_config_from_json(const json& j) {
+  require_object(j, "");
+  CameraConfig c;
+  c.nickname = str(j, "nickname", c.nickname, 32, "");
+  if (!valid_nickname(c.nickname)) bad("nickname", "must match [a-zA-Z0-9_-]{1,32}");
+  c.enabled = boolean(j, "enabled", c.enabled, "");
+  c.source = str(j, "source", c.source, 1024, "");
+  if (const json* m = get(j, "mode")) c.mode = mode_from_json(*m);
+  if (const json* ctl = get(j, "controls")) {
+    if (!ctl->is_object()) bad("controls", "must be an object");
+    for (auto it = ctl->begin(); it != ctl->end(); ++it) {
+      if (!it.value().is_number()) bad("controls." + it.key(), "must be a number");
+      if (it.key().empty() || it.key().size() > 64) bad("controls", "bad control id");
+      c.controls[it.key()] = it.value().get<double>();
+    }
+  }
+  if (const json* t = get(j, "robotToCamera")) c.robot_to_camera = transform_from_json(*t);
+  c.sensor_latency_ms = num(j, "sensorLatencyMs", c.sensor_latency_ms, 0, 100, "");
+  c.transfer_time_ms = num(j, "transferTimeMs", c.transfer_time_ms, 0, 200, "");
+  if (const json* ld = get(j, "lastDevice")) {
+    require_object(*ld, "lastDevice.");
+    c.last_device_name = str(*ld, "name", "", 256, "lastDevice.");
+    c.last_usb_path = str(*ld, "usbPath", "", 512, "lastDevice.");
+  }
+  c.cpu_affinity = int_list(j, "cpuAffinity", 0, 1023, 64, "");
+  if (const json* d = get(j, "detector")) {
+    require_object(*d, "detector.");
+    const std::string ctx = "detector.";
+    auto& o = c.detector;
+    o.family = str(*d, "family", o.family, 16, ctx);
+    if (o.family != "tag36h11" && o.family != "tag16h5" && o.family != "tag25h9")
+      bad("detector.family", "must be tag36h11, tag16h5 or tag25h9");
+    o.threads = integer(*d, "threads", o.threads, 1, 8, ctx);
+    o.quad_decimate = num(*d, "quadDecimate", o.quad_decimate, 1, 8, ctx);
+    o.quad_sigma = num(*d, "quadSigma", o.quad_sigma, -5, 5, ctx);
+    o.refine_edges = boolean(*d, "refineEdges", o.refine_edges, ctx);
+    o.subpixel_refine = boolean(*d, "subpixelRefine", o.subpixel_refine, ctx);
+    o.decode_sharpening = num(*d, "decodeSharpening", o.decode_sharpening, 0, 5, ctx);
+    o.max_hamming = integer(*d, "maxHamming", o.max_hamming, 0, 3, ctx);
+    o.min_decision_margin = num(*d, "minDecisionMargin", o.min_decision_margin, 0, 1000, ctx);
+    o.min_tag_side_px = num(*d, "minTagSidePx", o.min_tag_side_px, 1, 2000, ctx);
+    o.allowed_ids = int_list(*d, "allowedIds", 0, 4095, 1024, ctx);
+  }
+  if (const json* p = get(j, "pose")) {
+    require_object(*p, "pose.");
+    const std::string ctx = "pose.";
+    auto& o = c.pose;
+    o.tag_size_m = num(*p, "tagSizeM", o.tag_size_m, 0.01, 2.0, ctx);
+    o.multi_tag = boolean(*p, "multiTag", o.multi_tag, ctx);
+    o.heading_constrained = str(*p, "headingConstrained", o.heading_constrained, 8, ctx);
+    if (o.heading_constrained != "off" && o.heading_constrained != "auto" && o.heading_constrained != "always")
+      bad("pose.headingConstrained", "must be off, auto or always");
+    o.max_ambiguity = num(*p, "maxAmbiguity", o.max_ambiguity, 0, 1, ctx);
+    o.max_tag_distance_m = num(*p, "maxTagDistanceM", o.max_tag_distance_m, 0.1, 100, ctx);
+  }
+  if (const json* s = get(j, "stream")) {
+    require_object(*s, "stream.");
+    const std::string ctx = "stream.";
+    c.stream.max_fps = num(*s, "maxFps", c.stream.max_fps, 1, 120, ctx);
+    c.stream.scale = integer(*s, "scale", c.stream.scale, 1, 8, ctx);
+    c.stream.quality = integer(*s, "quality", c.stream.quality, 10, 100, ctx);
+    c.stream.overlay = boolean(*s, "overlay", c.stream.overlay, ctx);
+  }
+  return c;
+}
+
+json to_json(const Settings& s) {
+  const auto& r = s.recording;
+  return {
+      {"teamNumber", s.team_number ? json(*s.team_number) : json(nullptr)},
+      {"ntServer", s.nt_server ? json(*s.nt_server) : json(nullptr)},
+      {"hostname", s.hostname},
+      {"fieldLayout", s.field_layout},
+      {"recording",
+       {{"autoRecordOnEnable", r.auto_record_on_enable}, {"maxDiskUseMb", r.max_disk_use_mb},
+        {"reserveFreeMb", r.reserve_free_mb}, {"rawJpegQuality", r.raw_jpeg_quality}, {"cameras", r.cameras}}},
+  };
+}
+
+Settings settings_from_json(const json& j) {
+  require_object(j, "");
+  Settings s;
+  if (const json* t = get(j, "teamNumber"); t && !t->is_null()) {
+    if (!t->is_number_integer()) bad("teamNumber", "must be an integer or null");
+    long long v = t->get<long long>();
+    if (v < 1 || v > 25599) bad("teamNumber", "must be in [1, 25599]");
+    s.team_number = int(v);
+  }
+  if (const json* n = get(j, "ntServer"); n && !n->is_null()) {
+    if (!n->is_string()) bad("ntServer", "must be a string or null");
+    std::string v = n->get<std::string>();
+    if (v.size() > 253) bad("ntServer", "too long");
+    for (char ch : v)
+      if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == ':' || ch == '_'))
+        bad("ntServer", "must be a host name, IPv4 address or host:port");
+    if (!v.empty()) s.nt_server = v;
+  }
+  s.hostname = str(j, "hostname", s.hostname, 63, "");
+  if (s.hostname.empty()) bad("hostname", "must not be empty");
+  for (char ch : s.hostname)
+    if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '-')) bad("hostname", "must match [a-zA-Z0-9-]+");
+  s.field_layout = str(j, "fieldLayout", s.field_layout, 200, "");
+  if (const json* r = get(j, "recording")) {
+    require_object(*r, "recording.");
+    const std::string ctx = "recording.";
+    auto& o = s.recording;
+    o.auto_record_on_enable = boolean(*r, "autoRecordOnEnable", o.auto_record_on_enable, ctx);
+    o.max_disk_use_mb = num(*r, "maxDiskUseMb", o.max_disk_use_mb, 10, 1e8, ctx);
+    o.reserve_free_mb = num(*r, "reserveFreeMb", o.reserve_free_mb, 0, 1e8, ctx);
+    o.raw_jpeg_quality = integer(*r, "rawJpegQuality", o.raw_jpeg_quality, 10, 100, ctx);
+    if (const json* cams = get(*r, "cameras")) {
+      if (!cams->is_array() || cams->size() > 64) bad("recording.cameras", "must be an array of camera ids");
+      for (const auto& c : *cams) {
+        if (!c.is_string() || !valid_camera_id(c.get<std::string>())) bad("recording.cameras", "bad camera id");
+        o.cameras.push_back(c.get<std::string>());
+      }
+    }
+  }
+  return s;
+}
+
+void deep_merge(json& target, const json& patch) {
+  if (!patch.is_object() || !target.is_object()) {
+    target = patch;
+    return;
+  }
+  for (auto it = patch.begin(); it != patch.end(); ++it) {
+    auto t = target.find(it.key());
+    if (t != target.end() && t->is_object() && it.value().is_object()) deep_merge(*t, it.value());
+    else target[it.key()] = it.value();
+  }
+}
+
+}  // namespace hyperion
