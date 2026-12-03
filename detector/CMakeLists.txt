@@ -1,0 +1,156 @@
+# Hyperion Vision — AprilTag detector (hyperion_detect / hyperion::detect).
+#
+# Configures standalone (cmake -S detector -B build/detector-host) or from the top level
+# (add_subdirectory(detector)). Host and -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-zig.cmake.
+# The library has no OpenCV dependency.
+cmake_minimum_required(VERSION 3.22)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(hyperion-detector VERSION 0.1.0 LANGUAGES C CXX)
+  set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+  if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+  endif()
+  set(_hd_standalone ON)
+  # Same dependency prefix logic as the top level (only tools/tests use these deps).
+  if(NOT HYPERION_DEPS_DIR)
+    if(CMAKE_CROSSCOMPILING)
+      set(HYPERION_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.deps/aarch64")
+    else()
+      set(HYPERION_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.deps/host")
+    endif()
+  endif()
+  list(PREPEND CMAKE_PREFIX_PATH "${HYPERION_DEPS_DIR}")
+  if(CMAKE_CROSSCOMPILING)
+    list(APPEND CMAKE_FIND_ROOT_PATH "${HYPERION_DEPS_DIR}")
+  endif()
+else()
+  set(_hd_standalone OFF)
+endif()
+
+if(DEFINED HYPERION_BUILD_TESTS)
+  set(_hd_tests_default ${HYPERION_BUILD_TESTS})
+else()
+  set(_hd_tests_default ON)
+endif()
+option(HYPERION_DETECTOR_TESTS "Build detector tests, tools and benchmark" ${_hd_tests_default})
+option(HYPERION_DETECTOR_FAST "Build the optimised detector backend (OFF = reference backend only)" OFF)
+set(HYPERION_DETECTOR_DEFAULT_BACKEND "fast" CACHE STRING
+    "Backend used when DetectorConfig::backend == Default: fast | reference")
+set_property(CACHE HYPERION_DETECTOR_DEFAULT_BACKEND PROPERTY STRINGS fast reference)
+option(HYPERION_DETECTOR_SANITIZE "Build detector + tests with ASan/UBSan" OFF)
+option(HYPERION_DETECTOR_FORCE_SCALAR "Disable SIMD kernels (scalar reference paths only)" OFF)
+
+if(_hd_standalone AND HYPERION_DETECTOR_TESTS)
+  enable_testing()
+endif()
+
+find_package(Threads REQUIRED)
+
+if(HYPERION_DETECTOR_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+# Host x86-64: compile the AVX2 kernels in their own translation unit with target attributes and
+# dispatch at runtime, so the library still runs on any x86-64.
+set(_hd_arch "other")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set(_hd_arch "x86")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(_hd_arch "arm64")
+endif()
+
+# ---------------------------------------------------------------------------------------------
+# Upstream AprilTag (BSD-2), the reference backend / accuracy oracle. Built unmodified.
+set(_at "${CMAKE_CURRENT_SOURCE_DIR}/third_party/apriltag")
+add_library(hyperion_apriltag_upstream STATIC
+  ${_at}/apriltag.c
+  ${_at}/apriltag_quad_thresh.c
+  ${_at}/tag36h11.c
+  ${_at}/tag16h5.c
+  ${_at}/tag25h9.c
+  ${_at}/common/g2d.c
+  ${_at}/common/getopt.c
+  ${_at}/common/homography.c
+  ${_at}/common/image_u8.c
+  ${_at}/common/image_u8_parallel.c
+  ${_at}/common/image_u8x3.c
+  ${_at}/common/image_u8x4.c
+  ${_at}/common/matd.c
+  ${_at}/common/pam.c
+  ${_at}/common/pjpeg.c
+  ${_at}/common/pjpeg-idct.c
+  ${_at}/common/pnm.c
+  ${_at}/common/pthreads_cross.c
+  ${_at}/common/string_util.c
+  ${_at}/common/svd22.c
+  ${_at}/common/time_util.c
+  ${_at}/common/unionfind.c
+  ${_at}/common/workerpool.c
+  ${_at}/common/zarray.c
+  ${_at}/common/zhash.c
+  ${_at}/common/zmaxheap.c)
+target_include_directories(hyperion_apriltag_upstream PUBLIC ${_at})
+set_target_properties(hyperion_apriltag_upstream PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+target_compile_options(hyperion_apriltag_upstream PRIVATE -w)
+target_compile_definitions(hyperion_apriltag_upstream PRIVATE _GNU_SOURCE)
+target_link_libraries(hyperion_apriltag_upstream PUBLIC Threads::Threads m)
+
+# ---------------------------------------------------------------------------------------------
+set(_hd_src
+  src/detector.cpp
+  src/reference_backend.cpp
+  src/tag_family.cpp
+  src/common.cpp)
+if(HYPERION_DETECTOR_FAST)
+  list(APPEND _hd_src
+    src/fast/fast_backend.cpp
+    src/fast/threshold.cpp
+    src/fast/segment.cpp
+    src/fast/quad_fit.cpp
+    src/fast/refine_decode.cpp
+    src/fast/thread_pool.cpp
+    src/fast/kernels_scalar.cpp)
+  if(_hd_arch STREQUAL "x86" AND NOT HYPERION_DETECTOR_FORCE_SCALAR)
+    list(APPEND _hd_src src/fast/kernels_avx2.cpp)
+    set_source_files_properties(src/fast/kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mbmi;-mbmi2;-mpopcnt")
+  endif()
+  if(_hd_arch STREQUAL "arm64" AND NOT HYPERION_DETECTOR_FORCE_SCALAR)
+    list(APPEND _hd_src src/fast/kernels_neon.cpp)
+  endif()
+endif()
+
+add_library(hyperion_detect STATIC ${_hd_src})
+add_library(hyperion::detect ALIAS hyperion_detect)
+target_include_directories(hyperion_detect
+  PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(hyperion_detect PUBLIC cxx_std_20)
+target_compile_options(hyperion_detect PRIVATE -Wall -Wextra -fno-math-errno)
+target_link_libraries(hyperion_detect PRIVATE hyperion_apriltag_upstream PUBLIC Threads::Threads)
+if(HYPERION_DETECTOR_FAST)
+  target_compile_definitions(hyperion_detect PRIVATE HYPERION_DETECTOR_HAVE_FAST=1)
+endif()
+if(HYPERION_DETECTOR_DEFAULT_BACKEND STREQUAL "reference" OR NOT HYPERION_DETECTOR_FAST)
+  target_compile_definitions(hyperion_detect PRIVATE HYPERION_DETECTOR_DEFAULT_REFERENCE=1)
+endif()
+if(HYPERION_DETECTOR_FORCE_SCALAR)
+  target_compile_definitions(hyperion_detect PRIVATE HYPERION_DETECTOR_FORCE_SCALAR=1)
+endif()
+if(_hd_arch STREQUAL "x86" AND NOT HYPERION_DETECTOR_FORCE_SCALAR)
+  target_compile_definitions(hyperion_detect PRIVATE HYPERION_HAVE_AVX2_KERNELS=1)
+endif()
+if(_hd_arch STREQUAL "arm64" AND NOT HYPERION_DETECTOR_FORCE_SCALAR)
+  target_compile_definitions(hyperion_detect PRIVATE HYPERION_HAVE_NEON_KERNELS=1)
+endif()
+
+# ---------------------------------------------------------------------------------------------
+if(HYPERION_DETECTOR_TESTS)
+  add_subdirectory(tests)
+  add_subdirectory(tools)
+endif()

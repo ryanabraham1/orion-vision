@@ -1,0 +1,13 @@
+# Synthetic renderer (shared by tests, dataset generator, evaluator and benchmark).
+add_library(hyperion_synth STATIC synth/synth.cpp)
+target_include_directories(hyperion_synth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/synth)
+target_link_libraries(hyperion_synth PUBLIC hyperion::detect)
+target_compile_options(hyperion_synth PRIVATE -Wall -Wextra)
+find_package(libjpeg-turbo QUIET CONFIG)
+if(TARGET libjpeg-turbo::turbojpeg-static)
+  target_link_libraries(hyperion_synth PRIVATE libjpeg-turbo::turbojpeg-static)
+  target_compile_definitions(hyperion_synth PUBLIC HYPERION_SYNTH_HAVE_JPEG=1)
+  message(STATUS "hyperion_synth: JPEG support via libjpeg-turbo")
+else()
+  message(STATUS "hyperion_synth: no libjpeg-turbo, JPEG degradation disabled")
+endif()

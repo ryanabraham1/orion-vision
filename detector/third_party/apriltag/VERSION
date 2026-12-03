@@ -1,0 +1,1 @@
+AprilRobotics/apriltag v3.4.5 (commit 94be783968e5091bcc9972c72c84fd63efce2935), unmodified subset: core detector, tag36h11/16h5/25h9, common/. Removed: python wrapper, pose, examples, tests, other families.

@@ -1,0 +1,12 @@
+function(hd_test name)
+  add_executable(${name} ${name}.cpp)
+  target_link_libraries(${name} PRIVATE hyperion::detect hyperion_synth)
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+  target_compile_options(${name} PRIVATE -Wall -Wextra)
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES LABELS "unit" TIMEOUT 600)
+endfunction()
+
+hd_test(test_tag_family)
+hd_test(test_convention)
+hd_test(test_api)

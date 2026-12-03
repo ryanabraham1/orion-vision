@@ -1,0 +1,71 @@
+// API-level behaviour common to all backends.
+#include <cstring>
+
+#include "check.h"
+#include "scene_util.h"
+
+using namespace hyperion;
+
+int main() {
+  for (auto be : {DetectorBackend::Reference, DetectorBackend::Fast}) {
+    DetectorConfig cfg;
+    cfg.backend = be;
+    Detector det(cfg);
+    std::printf("backend=%s simd=%s\n", det.backend_name(), Detector::simd_backend());
+    std::vector<Detection> out;
+    // Degenerate inputs never crash and return nothing.
+    std::vector<uint8_t> buf(4096 + 64, 0);
+    CHECK(det.detect(ImageU8{nullptr, 100, 100, 100}, out) == 0);
+    CHECK(det.detect(ImageU8{buf.data(), 1, 1, 1}, out) == 0);
+    CHECK(det.detect(ImageU8{buf.data(), 17, 9, 17}, out) == 0);
+    CHECK(det.detect(ImageU8{buf.data(), 64, 64, 64}, out) == 0);
+    CHECK(det.detect(ImageU8{buf.data(), 0, 0, 0}, out) == 0);
+
+    // Sorting by id then margin, allowed_ids filtering, and min margin.
+    auto s = test::make_scene(640, 480, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 90}});
+    CHECK(det.detect(s.img.view(), out) == 3);
+    CHECK(out.size() == 3 && out[0].id == 2 && out[1].id == 5 && out[2].id == 9);
+    cfg.allowed_ids = {5, 9};
+    det.set_config(cfg);
+    CHECK(det.detect(s.img.view(), out) == 2);
+    cfg.allowed_ids.clear();
+    cfg.min_decision_margin = 1e6f;
+    det.set_config(cfg);
+    CHECK(det.detect(s.img.view(), out) == 0);
+    cfg.min_decision_margin = 30.f;
+    det.set_config(cfg);
+    // Homography maps tag (-1,1) to corner 0 etc. and (0,0) to the centre.
+    CHECK(det.detect(s.img.view(), out) == 3);
+    for (const auto& d : out) {
+      const double* H = d.homography;
+      auto proj = [&](double x, double y, double& u, double& v) {
+        const double w = H[6] * x + H[7] * y + H[8];
+        u = (H[0] * x + H[1] * y + H[2]) / w;
+        v = (H[3] * x + H[4] * y + H[5]) / w;
+      };
+      double u, v;
+      proj(0, 0, u, v);
+      CHECK_NEAR(u, d.center[0], 1e-6);
+      CHECK_NEAR(v, d.center[1], 1e-6);
+      proj(-1, 1, u, v);
+      CHECK_NEAR(u, d.corners[0][0], 1e-6);
+      CHECK_NEAR(v, d.corners[0][1], 1e-6);
+      proj(1, -1, u, v);
+      CHECK_NEAR(u, d.corners[2][0], 1e-6);
+      CHECK_NEAR(v, d.corners[2][1], 1e-6);
+    }
+    // Stride larger than width gives identical results.
+    auto s2 = test::make_scene(640, 480, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 90}}, 0, 1, 0.45f, 777);
+    std::vector<Detection> out2;
+    CHECK(det.detect(s2.img.view(), out2) == 3);
+    for (size_t i = 0; i < out.size() && i < out2.size(); ++i)
+      CHECK(std::memcmp(out[i].corners, out2[i].corners, sizeof(out[i].corners)) == 0);
+
+    // ROI: tags inside ROIs found, others not.
+    Roi r{100, 100, 220, 220};
+    CHECK(det.detect(s.img.view(), &r, 1, out) == 1 && out.size() == 1 && out[0].id == 5);
+    Roi rs[2] = {{100, 100, 220, 220}, {380, 80, 520, 220}};
+    CHECK(det.detect(s.img.view(), rs, 2, out) == 2);
+  }
+  TEST_MAIN_END();
+}

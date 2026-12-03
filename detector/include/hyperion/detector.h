@@ -29,6 +29,16 @@ enum class TagFamily : uint8_t {
   Tag25h9 = 2,
 };
 
+/// Which implementation runs detect(). `Default` = the build's default (CMake
+/// HYPERION_DETECTOR_DEFAULT_BACKEND, normally Fast); the environment variable
+/// HYPERION_DETECTOR_BACKEND=fast|reference overrides `Default` at runtime.
+/// `Reference` wraps unmodified upstream AprilTag 3 and is kept as the accuracy oracle / fallback.
+enum class DetectorBackend : uint8_t {
+  Default = 0,
+  Fast = 1,
+  Reference = 2,
+};
+
 /// Axis-aligned region of interest in full-resolution pixels (half-open: [x0,x1) x [y0,y1)).
 struct Roi {
   int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -75,6 +85,10 @@ struct DetectorConfig {
 
   /// If non-empty, only these tag ids are reported (others are rejected after decode).
   std::vector<int> allowed_ids;
+
+  /// Implementation to use (added after the initial contract; appended so existing designated
+  /// initialisers keep compiling).
+  DetectorBackend backend = DetectorBackend::Default;
 };
 
 struct Detection {
@@ -132,6 +146,11 @@ class Detector {
 
   /// Human-readable description of the code path in use, e.g. "neon", "avx2", "scalar".
   static const char* simd_backend();
+
+  /// Backend actually used by this instance after resolving Default / the environment.
+  DetectorBackend backend() const;
+  /// "fast" or "reference".
+  const char* backend_name() const;
 
  private:
   struct Impl;
