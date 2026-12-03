@@ -1,0 +1,12 @@
+build/
+.deps/
+node_modules/
+dist/
+*.o
+*.a
+.gradle/
+out/
+__pycache__/
+.venv/
+*.mkv
+*.log

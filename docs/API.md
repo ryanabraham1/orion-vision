@@ -1,0 +1,216 @@
+# Hyperion Vision — HTTP API (v1)
+
+Contract between `hyperiond` and the dashboard. Base path `/api/v1`. JSON everywhere
+(`application/json`, UTF-8, camelCase keys). Default port **5800**. No authentication (robot
+network only). Errors: non-2xx with `{"error": {"code": "string", "message": "human text"}}`.
+Anything not under `/api/` serves the embedded dashboard (SPA fallback to `index.html`).
+
+If the daemon needs to change this contract it must update this file in the same commit.
+
+## Live data — Server-Sent Events
+
+`GET /api/v1/events` → `text/event-stream`. Optional `?cameras=a,b` filter. Events:
+
+| event | rate | data |
+|---|---|---|
+| `status` | 4 Hz | the same object as `GET /status` |
+| `frame` | ≤ 30 Hz per camera (decimated from the real rate) | `FrameResult` |
+| `calibration` | on change | `CalibrationSession` |
+| `recording` | on change + 1 Hz while recording | `RecordingState` |
+| `log` | as they happen | `{ "tsMs": number, "level": "debug"|"info"|"warn"|"error", "msg": string }` |
+
+A comment line (`: ping`) is sent every 10 s as keep-alive.
+
+## Objects
+
+```ts
+type Status = {
+  version: string; gitSha: string; hostname: string; uptimeS: number;
+  simdBackend: string;                       // "neon" | "avx2" | "scalar"
+  nt: {
+    connected: boolean; server: string; teamNumber: number | null;
+    timeSynced: boolean; rttUs: number; offsetUs: number; jitterUs: number;
+    lastSyncAgeMs: number; syncSteps: number;
+  };
+  system: {
+    cpuTempC: number | null; cpuLoad: number[];   // per core, 0..1
+    cpuFreqMHz: number[]; memUsedMb: number; memTotalMb: number;
+    diskFreeMb: number; diskTotalMb: number; throttled: boolean;
+  };
+  cameras: CameraStatus[];
+  recording: RecordingState;
+};
+
+type CameraStatus = {
+  id: string;                 // stable id derived from the USB path
+  nickname: string;
+  connected: boolean; streaming: boolean; error: string | null;
+  mode: VideoMode | null;
+  fps: number;                // processed frames per second
+  captureFps: number;         // frames delivered by the camera
+  droppedFrames: number;      // since start of stream
+  tagsSeen: number;           // in the latest frame
+  poseValid: boolean;
+  calibrated: boolean;        // a calibration exists for the current resolution
+  timestampSource: "kernel" | "dequeue";
+  latencyMs: { exposure: number; transfer: number; decode: number; detect: number;
+               pose: number; publish: number; total: number };   // rolling medians
+  latencyP99Ms: number;
+};
+
+type VideoMode = { width: number; height: number; fps: number; format: "MJPG"|"YUYV"|"GREY"|"NV12"|"UYVY"|string };
+
+type Control = {
+  id: string;                 // v4l2 control name, snake_case, e.g. "exposure_time_absolute"
+  name: string; type: "int" | "bool" | "menu";
+  min: number; max: number; step: number; default: number; value: number;
+  menu?: { value: number; label: string }[];
+  inactive: boolean;          // e.g. exposure while auto-exposure is on
+};
+
+type Transform3d = { x: number; y: number; z: number; rollDeg: number; pitchDeg: number; yawDeg: number };
+
+type CameraConfig = {
+  nickname: string;
+  enabled: boolean;
+  source: string;             // "v4l2:<by-path>" | "file:<path>" | "synthetic:<scene>"
+  mode: VideoMode;
+  controls: Record<string, number>;       // persisted control values
+  robotToCamera: Transform3d;             // WPILib convention
+  sensorLatencyMs: number;                // see ARCHITECTURE "Time synchronisation"
+  cpuAffinity: number[];                  // empty = automatic plan
+  detector: {
+    family: "tag36h11" | "tag16h5" | "tag25h9";
+    threads: number; quadDecimate: number; quadSigma: number;
+    refineEdges: boolean; subpixelRefine: boolean; decodeSharpening: number;
+    maxHamming: number; minDecisionMargin: number; minTagSidePx: number;
+    allowedIds: number[];
+  };
+  pose: {
+    tagSizeM: number;                     // 0.1651 for FRC 36h11
+    multiTag: boolean;
+    headingConstrained: "off" | "auto" | "always";
+    maxAmbiguity: number;                 // single-tag poses above this are flagged invalid
+    maxTagDistanceM: number;
+  };
+  stream: { maxFps: number; scale: number; quality: number; overlay: boolean };
+};
+
+type Camera = { id: string; status: CameraStatus; config: CameraConfig;
+                modes: VideoMode[]; controls: Control[]; device: { name: string; usbPath: string; driver: string } };
+
+type TagObservation = {
+  id: number; hamming: number; decisionMargin: number;
+  corners: [number, number][];            // 4 corners, image pixels
+  center: [number, number];
+  distanceM: number | null; ambiguity: number | null;
+  cameraToTag: Transform3d | null;
+};
+
+type FrameResult = {
+  camera: string; frameSeq: number; captureTimeUs: number;   // local monotonic
+  width: number; height: number;
+  tags: TagObservation[];
+  robotPose: (Transform3d & { reprojErrorPx: number; tagsUsed: number; multiTag: boolean }) | null;
+  timingsUs: { decode: number; detect: number; pose: number; total: number };
+};
+
+type Settings = {
+  teamNumber: number | null;
+  ntServer: string | null;                // overrides teamNumber when set
+  hostname: string;
+  fieldLayout: string;                    // name of the active layout
+  recording: {
+    autoRecordOnEnable: boolean; maxDiskUseMb: number; reserveFreeMb: number;
+    rawJpegQuality: number; cameras: string[];   // camera ids to record; empty = all
+  };
+};
+
+type RecordingState = {
+  active: boolean; label: string | null; startedAtUs: number | null; durationS: number;
+  trigger: "manual" | "nt" | "auto" | null;
+  files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number }[];
+};
+
+type Recording = {
+  id: string; label: string; match: string | null; startedAt: string | null;   // ISO if wall time known
+  durationS: number; sizeBytes: number; timeSynced: boolean;
+  files: { camera: string; video: string; index: string; meta: string; frames: number; width: number; height: number }[];
+};
+
+type CalibrationBoard =
+  | { type: "charuco"; squaresX: number; squaresY: number; squareLengthMm: number; markerLengthMm: number;
+      dictionary: "DICT_4X4_50"|"DICT_5X5_100"|"DICT_5X5_1000"|"DICT_6X6_250"|string; legacyPattern: boolean }
+  | { type: "chessboard"; innerCornersX: number; innerCornersY: number; squareLengthMm: number };
+
+type CalibrationSession = {
+  camera: string; active: boolean; board: CalibrationBoard; mode: VideoMode;
+  state: "collecting" | "solving" | "solved" | "failed";
+  autoCapture: boolean;
+  captures: { id: number; corners: number; reprojErrorPx: number | null; rejected: boolean }[];
+  coverage: { cols: number; rows: number; cells: number[] };   // 0..1 per cell, row-major
+  live: { boardFound: boolean; corners: [number, number][]; steady: boolean; novelty: number } | null;
+  result: Calibration | null; error: string | null;
+};
+
+type Calibration = {
+  camera: string; width: number; height: number; createdAt: string | null;
+  cameraMatrix: number[];      // 9, row-major
+  distCoeffs: number[];        // 5, 8 or 14 (OpenCV order)
+  rmsErrorPx: number; perViewErrorsPx: number[]; numViews: number;
+  fovDeg: { horizontal: number; vertical: number; diagonal: number };
+  board: CalibrationBoard | null; source: "hyperion" | "import";
+};
+
+type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; fieldWidthM: number;
+                     tags: { id: number; pose: Transform3d }[] };
+```
+
+## Endpoints
+
+### Status & settings
+* `GET /status` → `Status`
+* `GET /settings` → `Settings`; `PUT /settings` (full or partial object, merged) → `Settings`
+* `GET /logs?limit=500` → `{ lines: LogLine[] }`
+* `POST /system/restart` → 202 (restarts the daemon process)
+* `POST /system/reboot` → 202 (reboots the device; 403 if not permitted)
+* `GET /system/export` → `application/zip` of the whole config (settings, cameras, calibrations, layouts)
+* `POST /system/import` (zip body) → 200
+
+### Cameras
+* `GET /cameras` → `Camera[]` (configured cameras + any newly detected, unconfigured devices with `config.enabled = false`)
+* `GET /cameras/{id}` → `Camera`
+* `PUT /cameras/{id}/config` (partial `CameraConfig`, deep-merged; applied live — restarts the stream only if `source`/`mode` changed) → `Camera`
+* `PUT /cameras/{id}/controls` `{ [controlId]: number }` → `Control[]` (applied immediately and persisted)
+* `DELETE /cameras/{id}` → 204 (forget a camera's config)
+* `GET /cameras/{id}/stream.mjpg?overlay=1&scale=2&fps=20` → `multipart/x-mixed-replace` JPEG stream (gray preview with optional tag overlay drawn server-side; the dashboard normally draws its own overlay from `frame` events and requests `overlay=0`)
+* `GET /cameras/{id}/snapshot.jpg?full=1` → single JPEG (full resolution when `full=1`)
+
+### Calibration
+* `POST /cameras/{id}/calibration/session` `{ board: CalibrationBoard, autoCapture?: boolean }` → `CalibrationSession` (starts or replaces the session; detection continues to run)
+* `GET /cameras/{id}/calibration/session` → `CalibrationSession` (404 if none)
+* `POST /cameras/{id}/calibration/session/capture` → `CalibrationSession` (409 if the board is not visible)
+* `DELETE /cameras/{id}/calibration/session/captures/{captureId}` → `CalibrationSession`
+* `POST /cameras/{id}/calibration/session/solve` → 202; progress via `calibration` events
+* `POST /cameras/{id}/calibration/session/accept` → `Calibration` (saves it and ends the session)
+* `DELETE /cameras/{id}/calibration/session` → 204 (cancel)
+* `GET /cameras/{id}/calibrations` → `Calibration[]` (one per resolution)
+* `PUT /cameras/{id}/calibrations` (`Calibration` body, or a PhotonVision / calibdb JSON export — auto-detected) → `Calibration`
+* `DELETE /cameras/{id}/calibrations/{width}x{height}` → 204
+* `GET /calibration/board.svg?…board params…` → printable board image
+
+### Field layouts
+* `GET /fields` → `FieldLayout[]` (without `tags` unless `?full=1`)
+* `GET /fields/{name}` → `FieldLayout`
+* `PUT /fields/{name}` (WPILib `AprilTagFieldLayout` JSON) → `FieldLayout`
+* `DELETE /fields/{name}` → 204 (403 for builtin)
+
+### Recording
+* `GET /recording` → `RecordingState`
+* `POST /recording/start` `{ label?: string, cameras?: string[] }` → `RecordingState`
+* `POST /recording/stop` → `RecordingState`
+* `GET /recordings` → `Recording[]`
+* `GET /recordings/{id}` → `Recording`
+* `GET /recordings/{id}/files/{file}` → the file, with HTTP Range support (video playback/seek in the browser)
+* `GET /recordings/{id}/download` → `application/zip` (video + sidecars)
+* `DELETE /recordings/{id}` → 204
