@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -223,6 +224,14 @@ bool HttpServer::start(const std::string& bind, int port, std::string& err) {
   svr_->set_read_timeout(5, 0);
   svr_->set_write_timeout(5, 0);
   svr_->set_keep_alive_max_count(1000);
+  svr_->set_tcp_nodelay(true);
+  // httplib's default sets SO_REUSEPORT, which lets a second hyperiond silently share the port
+  // (and the kernel load-balances requests between them). Only SO_REUSEADDR + close-on-exec.
+  svr_->set_socket_options([](socket_t sock) {
+    int one = 1;
+    ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    ::fcntl(sock, F_SETFD, FD_CLOEXEC);
+  });
   svr_->set_exception_handler([](const Request&, Response& res, std::exception_ptr ep) {
     std::string msg = "internal error";
     try {
