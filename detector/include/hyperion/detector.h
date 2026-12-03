@@ -89,6 +89,14 @@ struct DetectorConfig {
   /// Implementation to use (added after the initial contract; appended so existing designated
   /// initialisers keep compiling).
   DetectorBackend backend = DetectorBackend::Default;
+
+  /// Fast backend only. Raise the effective min_white_black_diff to the lowest local contrast a
+  /// tag can have and still reach min_decision_margin:
+  ///   floor = 0.6 * min_decision_margin / (1 + 2 * decode_sharpening)   (12 for the defaults).
+  /// Regions flatter than that can never yield a reportable tag, but with sensor noise they
+  /// otherwise produce most of the segmentation work. Accuracy-neutral by construction (and
+  /// verified by the accuracy gate); set false for exact upstream thresholding.
+  bool contrast_floor_from_margin = true;
 };
 
 struct Detection {
@@ -116,6 +124,12 @@ struct DetectorTimings {
   uint32_t total_us = 0;
   uint32_t num_clusters = 0;
   uint32_t num_quads = 0;
+  /// Boundary points generated (fast backend; 0 for reference).
+  uint32_t num_points = 0;
+  /// Non-zero if a work limit was hit on this frame (adversarial input: too many boundary
+  /// points / quad candidates). Results are then possibly incomplete but detect() stayed within
+  /// its time and memory bound. Bit 0: boundary-point cap, bit 1: quad cap.
+  uint32_t capped = 0;
 };
 
 class Detector {

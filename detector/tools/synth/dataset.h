@@ -20,6 +20,7 @@ enum class Scenario : int {
   Clutter,      // heavy FRC-like clutter
   Jpeg,         // MJPEG-like compression
   Occlusion,    // occluders and tags clipped by the image border
+  LowContrast,  // dim / washed-out tags (contrast near the detectability limit) + noise
   Count
 };
 const char* scenario_name(Scenario s);

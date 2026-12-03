@@ -1,0 +1,182 @@
+// Internal data structures of the fast backend.
+#pragma once
+
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "hyperion/detector.h"
+#include "fast/kernels.h"
+#include "tag_family_internal.h"
+
+namespace hyperion::detail::fast {
+
+/// Gray image view used internally (no ownership).
+struct Img {
+  const uint8_t* buf = nullptr;
+  int w = 0, h = 0, stride = 0;
+  uint8_t at(int x, int y) const { return buf[static_cast<ptrdiff_t>(y) * stride + x]; }
+};
+
+/// Uninitialised growable buffer: like std::vector for trivially-copyable T, but grow() never
+/// value-initialises (pages are only touched when written) and never shrinks. Capacity is kept
+/// across frames, so after warm-up there is no allocation.
+template <class T>
+class Buf {
+ public:
+  Buf() = default;
+  Buf(const Buf&) = delete;
+  Buf& operator=(const Buf&) = delete;
+  Buf(Buf&& o) noexcept : p_(std::move(o.p_)), cap_(o.cap_) { o.cap_ = 0; }
+  Buf& operator=(Buf&& o) noexcept {
+    p_ = std::move(o.p_);
+    cap_ = o.cap_;
+    o.cap_ = 0;
+    return *this;
+  }
+  /// Ensure capacity >= n (contents are NOT preserved when growing).
+  void reserve_discard(size_t n) {
+    if (n <= cap_) return;
+    size_t c = cap_ ? cap_ : 64;
+    while (c < n) c *= 2;
+    p_.reset(new T[c]);
+    cap_ = c;
+  }
+  /// Ensure capacity >= n, preserving the first `keep` elements.
+  void reserve_keep(size_t n, size_t keep) {
+    if (n <= cap_) return;
+    size_t c = cap_ ? cap_ : 64;
+    while (c < n) c *= 2;
+    std::unique_ptr<T[]> q(new T[c]);
+    if (keep) std::memcpy(static_cast<void*>(q.get()), p_.get(), keep * sizeof(T));
+    p_ = std::move(q);
+    cap_ = c;
+  }
+  T* data() { return p_.get(); }
+  const T* data() const { return p_.get(); }
+  T& operator[](size_t i) { return p_[i]; }
+  const T& operator[](size_t i) const { return p_[i]; }
+  size_t capacity() const { return cap_; }
+
+ private:
+  std::unique_ptr<T[]> p_;
+  size_t cap_ = 0;
+};
+
+/// Simple append buffer with stable capacity.
+template <class T>
+struct Vec {
+  Buf<T> b;
+  size_t n = 0;
+  void clear() { n = 0; }
+  void push(const T& v) {
+    if (n == b.capacity()) b.reserve_keep(n + 1, n);
+    b[n++] = v;
+  }
+  T* grow(size_t k) {  // append k uninitialised elements, return pointer to the first
+    if (n + k > b.capacity()) b.reserve_keep(n + k, n);
+    T* p = b.data() + n;
+    n += k;
+    return p;
+  }
+  size_t size() const { return n; }
+  T& operator[](size_t i) { return b[i]; }
+  const T& operator[](size_t i) const { return b[i]; }
+  T* data() { return b.data(); }
+  const T* data() const { return b.data(); }
+};
+
+/// A horizontal run of same-class pixels in one row: [x0, x1), white or black.
+struct Run {
+  uint16_t x0c;  // x0 | (white << 15)
+  uint16_t x1;
+  int x0() const { return x0c & 0x7fff; }
+  int white() const { return x0c >> 15; }
+};
+
+/// Boundary point between a white and a black pixel, in half-pixel units (upstream struct pt).
+struct Pt {
+  uint16_t x, y;
+  int8_t gx, gy;  // sign of the gradient (upstream stores +-255 / 0)
+};
+
+/// Point emitted by a strip before clusters are gathered.
+struct EPt {
+  uint32_t cluster;  // strip-local cluster index
+  Pt p;
+};
+
+/// Upstream quad: corners in the quad image's coordinates (upstream pixel-centre-at-0.5 units).
+struct Quad {
+  double p[4][2];
+  bool reversed_border;
+};
+
+/// Parameters for quad fitting (upstream apriltag_quad_thresh_params, same types).
+struct QuadParams {
+  int min_cluster_pixels = 5;
+  int max_nmaxima = 10;
+  float cos_critical_rad = 0.98480775f;
+  float max_line_fit_mse = 10.0f;
+  int tag_width = 8;          // smallest family width_at_border (scaled by decimation, >= 3)
+  bool normal_border = true;
+  bool reversed_border = false;
+};
+
+struct LineFitPt {
+  double Mx, My, Mxx, Myy, Mxy, W;
+};
+
+/// Per-thread scratch for quad fitting (sized to the largest cluster seen).
+struct QuadScratch {
+  Buf<Pt> pts, tmp;
+  Buf<float> slope, slope_tmp;
+  Buf<uint32_t> idx, idx_tmp;
+  Buf<LineFitPt> lfps;
+  Buf<double> errs, errs_tmp;
+  Buf<int> maxima;
+  Buf<double> maxima_errs, maxima_errs_sorted;
+  void ensure(size_t n);
+};
+
+/// Fit a quad to one cluster (upstream fit_quad semantics). `pts` is modified (sorted by angle).
+bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch& s, Quad& out);
+
+/// Quick decode table (upstream quick_decode semantics): rcode -> (id, hamming).
+class DecodeTable {
+ public:
+  void build(const FamilyInfo& fam, int max_hamming);
+  /// Returns false if no rotation of rcode is within max_hamming of a code.
+  bool lookup(uint64_t rcode, int& id, int& hamming, int& rotation) const;
+  int max_hamming() const { return max_hamming_; }
+
+ private:
+  struct Entry {
+    uint64_t code;
+    uint16_t id;
+    uint8_t hamming;
+  };
+  std::vector<Entry> table_;
+  uint64_t mask_ = 0;
+  int nbits_ = 0;
+  int max_hamming_ = -1;
+  const FamilyInfo* fam_ = nullptr;
+};
+
+struct DecodeParams {
+  float quad_decimate = 1.0f;
+  bool refine_edges = true;
+  bool subpixel_refine = true;
+  double decode_sharpening = 0.25;
+};
+
+/// Refine (optionally), decode and, on success, produce a detection in upstream coordinates
+/// (+0.5 convention). Returns true if decoded. `q` may be modified (edge refinement).
+bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable& table, const DecodeParams& dp,
+                       Quad& q, Detection& det);
+
+/// Additional sub-pixel corner refinement on a decoded detection (OpenCV convention in and out).
+void subpixel_refine_detection(const Img& full, Detection& det);
+
+}  // namespace hyperion::detail::fast

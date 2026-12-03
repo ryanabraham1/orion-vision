@@ -28,3 +28,7 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME accuracy_gate COMMAND hyperion-eval --dataset ${HYPERION_DATASET_DIR} --gate --json ${CMAKE_BINARY_DIR}/accuracy.json)
   set_tests_properties(accuracy_gate PROPERTIES LABELS "accuracy" FIXTURES_REQUIRED dataset TIMEOUT 3600)
 endif()
+
+add_executable(hyperion-bench bench/bench_main.cpp)
+target_link_libraries(hyperion-bench PRIVATE hyperion_synth)
+install(TARGETS hyperion-bench RUNTIME DESTINATION bin)

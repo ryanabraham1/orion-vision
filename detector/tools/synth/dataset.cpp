@@ -11,7 +11,7 @@ namespace hyperion::synth {
 
 const char* scenario_name(Scenario s) {
   static const char* n[] = {"clean", "noise", "defocus", "motion", "low_exposure",
-                            "high_exposure", "lighting", "clutter", "jpeg", "occlusion"};
+                            "high_exposure", "lighting", "clutter", "jpeg", "occlusion", "low_contrast"};
   const int i = static_cast<int>(s);
   return (i >= 0 && i < static_cast<int>(Scenario::Count)) ? n[i] : "?";
 }
@@ -207,7 +207,7 @@ struct Placed {
 
 // Place up to `ntags` 36h11 tags. size_px range, tilt range.
 void place_tags(ImageF& img, const Camera& cam, Rng& r, int ntags, double smin, double smax, double tmax,
-                bool allow_clipped, std::vector<TagGT>& gts) {
+                bool allow_clipped, std::vector<TagGT>& gts, bool low_contrast = false) {
   std::vector<Placed> placed;
   const int w = img.width, h = img.height;
   for (int i = 0; i < ntags; ++i) {
@@ -218,6 +218,10 @@ void place_tags(ImageF& img, const Camera& cam, Rng& r, int ntags, double smin, 
       t.size = 0.1651;
       t.black = static_cast<float>(uni(r, 0.03, 0.15));
       t.white = static_cast<float>(uni(r, 0.55, 0.95));
+      if (low_contrast) {  // 4-25 % reflectance difference
+        t.black = static_cast<float>(uni(r, 0.10, 0.35));
+        t.white = t.black + static_cast<float>(uni(r, 0.04, 0.25));
+      }
       const double side = loguni(r, smin, smax);
       const double tilt = (tmax > 0) ? std::sqrt(uni(r, 0, 1)) * tmax : 0.0;  // bias toward larger tilt
       const double Z = cam.fx * t.size / side;
@@ -287,6 +291,11 @@ void degrade_and_quantize(ImageF& f, const FrameMeta& meta, Rng& r, Gray8& out, 
     case Scenario::HighExposure:
       gain = uni(r, 1.4, 2.8);
       break;
+    case Scenario::LowContrast:
+      read = uni(r, 0.7, 3.0);
+      shot = uni(r, 0.0, 0.02);
+      gamma = uni(r, 1.0, 2.2);
+      break;
     case Scenario::Lighting: {
       const double ang = uni(r, 0, 2 * M_PI), lo = uni(r, 0.25, 0.6);
       const double c = std::cos(ang), s = std::sin(ang), diag = std::hypot(f.width, f.height);
@@ -355,7 +364,8 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out) {
     case 2: smin = 60; smax = 250; ntags = uint_(r, 1, 5); break;
     default: smin = 150; smax = 600; ntags = uint_(r, 1, 3); break;
   }
-  place_tags(f, cam, r, ntags, smin, smax, 80.0, m.scenario == Scenario::Occlusion, out.gt);
+  place_tags(f, cam, r, ntags, smin, smax, 80.0, m.scenario == Scenario::Occlusion, out.gt,
+             m.scenario == Scenario::LowContrast);
   if (m.scenario == Scenario::Occlusion) occlude(f, r, out.gt);
   degrade_and_quantize(f, m, r, out.img, out.gt);
 }

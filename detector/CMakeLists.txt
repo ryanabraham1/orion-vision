@@ -38,7 +38,7 @@ else()
   set(_hd_tests_default ON)
 endif()
 option(HYPERION_DETECTOR_TESTS "Build detector tests, tools and benchmark" ${_hd_tests_default})
-option(HYPERION_DETECTOR_FAST "Build the optimised detector backend (OFF = reference backend only)" OFF)
+option(HYPERION_DETECTOR_FAST "Build the optimised detector backend (OFF = reference backend only)" ON)
 set(HYPERION_DETECTOR_DEFAULT_BACKEND "fast" CACHE STRING
     "Backend used when DetectorConfig::backend == Default: fast | reference")
 set_property(CACHE HYPERION_DETECTOR_DEFAULT_BACKEND PROPERTY STRINGS fast reference)
