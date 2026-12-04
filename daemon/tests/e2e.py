@@ -482,6 +482,18 @@ def recording(d, nt, fidx_sub):
     check(z.status_code == 200, z.status_code)
     zf = zipfile.ZipFile(io.BytesIO(z.content))
     check(zf.testzip() is None and len(zf.namelist()) == 6, zf.namelist())
+    # tools/hyperion-sync on the downloaded zip: video time 0 = log time of the first frame
+    zpath = os.path.join(tempfile.mkdtemp(), "rec.zip")
+    with open(zpath, "wb") as f:
+        f.write(z.content)
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "hyperion-sync")
+    p = subprocess.run([sys.executable, tool, "info", zpath, "--camera", "front", "--json"], capture_output=True, text=True)
+    check(p.returncode == 0, f"hyperion-sync: {p.stderr or p.stdout}")
+    sync = json.loads(p.stdout)[0]
+    # (the offset is a median over frames; the clock filter slews by a few µs during a recording)
+    check(abs(sync["offset_s"] * 1e6 - rows[0][2]) < 200 and sync["offset_spread_us"] < 500, f"hyperion-sync offset {sync}")
+    METRICS["hyperion_sync"] = {"offset_minus_first_frame_us": round(sync["offset_s"] * 1e6 - rows[0][2], 1),
+                                "offset_spread_us": sync["offset_spread_us"]}
     check(d.get("/recordings/nope").status_code == 404, "unknown recording 404")
     check(d.get(f"/recordings/{rid}/files/..%2Fconfig.json").status_code in (400, 404), "traversal")
     check(d.delete(f"/recordings/{rid}").status_code == 204, "delete")
