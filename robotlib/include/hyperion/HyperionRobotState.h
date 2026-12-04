@@ -26,7 +26,8 @@ class HyperionRobotState {
 
   /// @param timeServerPort UDP port for the time server; -1 disables it (tests).
   explicit HyperionRobotState(ntc::NetworkTableInstance inst,
-                              int timeServerPort = HyperionTimeServer::kPort) {
+                              int timeServerPort = HyperionTimeServer::kPort)
+      : m_inst{inst} {
     auto robot = inst.GetTable("hyperion")->GetSubTable("robot");
     auto control = inst.GetTable("hyperion")->GetSubTable("control");
     m_headingPub = robot->GetDoubleArrayTopic("heading").Publish(
@@ -56,6 +57,9 @@ class HyperionRobotState {
                   int64_t timestampMicros) {
     double v[2] = {yaw.Radians().value(), yawRate.value()};
     m_headingPub.Set(v, timestampMicros);
+    // ntcore only forwards server-side values every 100 ms unless flushed; a late heading
+    // makes the coprocessor drop the heading constraint for that frame.
+    m_inst.Flush();
   }
 
   /// Publishes whether the robot is enabled (drives automatic recording).
@@ -73,6 +77,7 @@ class HyperionRobotState {
   const HyperionTimeServer* GetTimeServer() const { return m_timeServer.get(); }
 
  private:
+  ntc::NetworkTableInstance m_inst;
   ntc::DoubleArrayPublisher m_headingPub;
   ntc::BooleanPublisher m_enabledPub;
   ntc::StringPublisher m_matchPub;

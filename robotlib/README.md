@@ -47,3 +47,12 @@ Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.0.0-alpha-
 and runs the suite against a real in-process NetworkTables server and client on each.
 
 A Java port with the same API lives in `java/`.
+
+## NetworkTables notes
+
+- `SetHeading` flushes NetworkTables after publishing. ntcore otherwise forwards robot-side
+  values only every 100 ms, and a heading that arrives late makes the coprocessor drop the
+  heading constraint for that frame. Call it once per loop, right after reading the gyro.
+- Do not close robot-side NT publishers under `/hyperion` while the robot is running. After a
+  server-side publisher is closed, ntcore ignores topics that clients publish later, so a camera
+  plugged in afterwards never appears on the robot.

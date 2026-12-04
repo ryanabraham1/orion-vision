@@ -23,6 +23,7 @@ import edu.wpi.first.networktables.StringPublisher;
  * }</pre>
  */
 public class HyperionRobotState {
+  private final NetworkTableInstance inst;
   private final DoubleArrayPublisher headingPub;
   private final BooleanPublisher enabledPub;
   private final StringPublisher matchPub;
@@ -35,6 +36,7 @@ public class HyperionRobotState {
   }
 
   public HyperionRobotState(NetworkTableInstance inst) {
+    this.inst = inst;
     NetworkTable robot = inst.getTable("hyperion").getSubTable("robot");
     NetworkTable control = inst.getTable("hyperion").getSubTable("control");
     headingPub =
@@ -74,6 +76,8 @@ public class HyperionRobotState {
    */
   public void setHeading(Rotation2d yaw, double yawRateRadPerSec, long timestampMicros) {
     headingPub.set(new double[] {yaw.getRadians(), yawRateRadPerSec}, timestampMicros);
+    // ntcore only forwards server-side values every 100 ms unless flushed.
+    inst.flush();
   }
 
   /** Publishes whether the robot is enabled (drives automatic recording). */

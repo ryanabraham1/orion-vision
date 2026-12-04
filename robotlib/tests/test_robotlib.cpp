@@ -200,7 +200,10 @@ static void TestNetworkTables() {
   if (obs.size() == 3) {
     CHECK(obs[0].frameSeq == 1 && obs[1].frameSeq == 2 && obs[2].frameSeq == 7);
     CHECK(obs[1].tags.size() == 2);
-    NEAR(obs[0].timestamp.value(), base * 1e-6, 1e-7);
+    // The test client's own NT offset estimate is re-measured between reading it and sending,
+    // so allow for that jitter (worse on a loaded machine). End-to-end timestamp accuracy is
+    // measured in daemon/tests/robot_e2e.
+    NEAR(obs[0].timestamp.value(), base * 1e-6, 2e-4);
     // The NT timestamp the robot sees must equal the capture time (server time base).
     NEAR(obs[0].robotPose.Y().value(), 2.5, 1e-12);
   }
