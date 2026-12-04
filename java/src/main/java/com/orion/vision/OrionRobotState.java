@@ -20,6 +20,7 @@ import edu.wpi.first.networktables.StringPublisher;
  * // every loop (ideally from the odometry thread, right when the gyro is sampled):
  * orion.setHeading(gyro.getRotation2d(), gyroYawRateRadPerSec);
  * orion.setEnabled(DriverStation.isEnabled());
+ * orion.setFmsAttached(DriverStation.isFMSAttached());
  * }</pre>
  */
 public class OrionRobotState {
@@ -29,6 +30,7 @@ public class OrionRobotState {
   private final StringPublisher matchPub;
   private final StringPublisher alliancePub;
   private final BooleanPublisher recordPub;
+  private final BooleanPublisher fmsPub;
   private final IntegerArrayPublisher allowedIdsPub;
 
   public OrionRobotState() {
@@ -56,6 +58,8 @@ public class OrionRobotState {
     matchPub.set("");
     alliancePub.set("");
     recordPub.set(false);
+    fmsPub = robot.getBooleanTopic("fms_attached").publish();
+    fmsPub.set(false);
   }
 
   /**
@@ -96,6 +100,14 @@ public class OrionRobotState {
   }
 
   /** Requests (or stops requesting) a recording from robot code. */
+  /**
+   * Publishes whether the robot is connected to a field ({@code DriverStation.isFMSAttached()}).
+   * While true, the coprocessor limits its dashboard traffic to the competition bandwidth budget.
+   */
+  public void setFmsAttached(boolean attached) {
+    fmsPub.set(attached);
+  }
+
   public void setRecording(boolean record) {
     recordPub.set(record);
   }

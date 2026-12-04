@@ -7,6 +7,7 @@
 //   // every loop (ideally right where the gyro is sampled):
 //   orion.SetHeading(gyro.GetRotation2d(), yawRate);
 //   orion.SetEnabled(geo::DriverStation::IsEnabled());
+//   orion.SetFmsAttached(geo::DriverStation::IsFMSAttached());
 #pragma once
 
 #include <cstdint>
@@ -36,6 +37,8 @@ class OrionRobotState {
     m_matchPub = robot->GetStringTopic("match").Publish();
     m_alliancePub = robot->GetStringTopic("alliance").Publish();
     m_recordPub = control->GetBooleanTopic("record").Publish();
+    m_fmsPub = robot->GetBooleanTopic("fms_attached").Publish();
+    m_fmsPub.Set(false);
     m_allowedIdsPub = control->GetIntegerArrayTopic("allowed_tag_ids").Publish();
     m_enabledPub.Set(false);
     m_matchPub.Set("");
@@ -70,6 +73,9 @@ class OrionRobotState {
   void SetAlliance(std::string_view alliance) { m_alliancePub.Set(alliance); }
   /// Requests (or stops requesting) a recording from robot code.
   void SetRecording(bool record) { m_recordPub.Set(record); }
+  /// Publishes whether the robot is connected to a field (DriverStation::IsFMSAttached()).
+  /// While true, the coprocessor limits its dashboard traffic to the competition bandwidth budget.
+  void SetFmsAttached(bool attached) { m_fmsPub.Set(attached); }
   /// Restricts detection to these tag ids on every camera; empty allows all tags.
   void SetAllowedTagIds(std::span<const int64_t> ids) { m_allowedIdsPub.Set(ids); }
 
@@ -83,6 +89,7 @@ class OrionRobotState {
   ntc::StringPublisher m_matchPub;
   ntc::StringPublisher m_alliancePub;
   ntc::BooleanPublisher m_recordPub;
+  ntc::BooleanPublisher m_fmsPub;
   ntc::IntegerArrayPublisher m_allowedIdsPub;
   std::unique_ptr<OrionTimeServer> m_timeServer;
 };

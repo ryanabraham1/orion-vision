@@ -56,3 +56,11 @@ A Java port with the same API lives in `java/`.
 - Do not close robot-side NT publishers under `/orion` while the robot is running. After a
   server-side publisher is closed, ntcore ignores topics that clients publish later, so a camera
   plugged in afterwards never appears on the robot.
+
+## Competition bandwidth
+
+Call `SetFmsAttached(DriverStation::IsFMSAttached())` every loop. While it is true, the
+coprocessor limits what its dashboard and previews send to the competition bandwidth budget
+(4 Mbit/s by default, set in the dashboard). At home, with no field attached, previews are not
+limited. Without this call the automatic switch never engages; field mode can still be forced on
+in the dashboard.
