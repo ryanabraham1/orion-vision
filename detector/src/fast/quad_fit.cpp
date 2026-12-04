@@ -1,8 +1,14 @@
 // Quad fitting: upstream AprilTag 3 fit_quad() semantics (angle sort, cumulative line-fit moments,
 // error maxima, best 4-segment partition), re-implemented without allocations. The maths and
 // floating-point types follow upstream exactly so results match the reference backend; the only
-// intended differences are the sort algorithm (LSD radix on the float key; ties are only
-// identical points) and the reversed-border dot product accumulated in double.
+// intended differences are the sort algorithm and the reversed-border dot product accumulated in
+// double. The sort is a stable LSD radix sort on the float angle key; upstream uses its own
+// (unstable) merge sort on points in its hash-merge order. Because upstream adds quadrant
+// offsets of 2^17..2^18 to the key, keys in three quadrants are quantised to 1/64..1/32 and
+// distinct points tie often, so the order inside tie groups (and with it the last bits of the
+// cumulative line-fit moments) can differ from upstream. On rare marginal clusters this flips a
+// maxima / angle decision: measured ~1 tag in 7000 found by only one of the two backends, in
+// both directions (see tests/test_robust_differential.cpp and docs/DESIGN.md).
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -390,8 +396,9 @@ bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch&
     if (std::fabs(det) < 0.001) return false;
     const double W00 = A11 / det, W01 = -A01 / det;
     const double L0 = W00 * B0 + W01 * B1;
-    quad.p[i][0] = lines[i][0] + L0 * A00;
-    quad.p[i][1] = lines[i][1] + L0 * A10;
+    // Upstream stores corners as float; the angle / area checks below run on the rounded values.
+    quad.p[i][0] = static_cast<float>(lines[i][0] + L0 * A00);
+    quad.p[i][1] = static_cast<float>(lines[i][1] + L0 * A10);
   }
   {
     double area = 0, length[3], p;

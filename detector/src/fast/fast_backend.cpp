@@ -361,8 +361,8 @@ class FastBackend final : public Backend {
         Quad q = quads_[qidx_[i]].q;
         if (decimate_ > 1) {
           for (int j = 0; j < 4; ++j) {
-            q.p[j][0] *= decimate_;
-            q.p[j][1] *= decimate_;
+            q.p[j][0] = static_cast<float>(q.p[j][0] * decimate_);  // upstream: float *= float
+            q.p[j][1] = static_cast<float>(q.p[j][1] * decimate_);
           }
         }
         DetSlot& ds = dets_[i];

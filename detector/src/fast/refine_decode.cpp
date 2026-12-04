@@ -305,8 +305,8 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad) {
     if (std::fabs(det) > 0.001) {
       const double W00 = A11 / det, W01 = -A01 / det;
       const double L0 = W00 * B0 + W01 * B1;
-      quad.p[(i + 1) & 3][0] = lines[i][0] + L0 * A00;
-      quad.p[(i + 1) & 3][1] = lines[i][1] + L0 * A10;
+      quad.p[(i + 1) & 3][0] = static_cast<float>(lines[i][0] + L0 * A00);  // upstream: float corners
+      quad.p[(i + 1) & 3][1] = static_cast<float>(lines[i][1] + L0 * A10);
     }
   }
 }

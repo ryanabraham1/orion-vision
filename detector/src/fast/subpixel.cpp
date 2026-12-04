@@ -43,11 +43,24 @@ constexpr int kMaxEdgeWindow = 13;  // stage 2: samples across each of the three
 constexpr int kMaxAlong = 6;        // stage 2: sample lines per data cell
 constexpr int kMaxBarSamples = 6 * 3 * kMaxEdgeWindow * 6;  // up to 6 cells per side
 constexpr double kBowMinLength = 48;  // px; shorter edges are fitted as straight lines
+// px; 1-sigma corner uncertainty above which a corner on a short (straight-fitted) edge keeps
+// its refine_edges position.
+constexpr double kMaxCornerSd = 0.12;
 
 struct EdgeFit {
   // Edge frame: origin o, unit tangent e, unit normal n (towards white).
   double ox = 0, oy = 0, ex = 0, ey = 0, nx = 0, ny = 0;
   double a = 0, d = 0, k = 0, s = 0.7, lo = 0, hi = 0;
+  // Parameter covariance of (a, d) from the final (Huber-weighted) normal equations.
+  double var_a = 0, var_d = 0, cov_ad = 0;
+  double len = 0;  // edge length (px)
+  // Variance of the edge's normal offset at an image point (linearised).
+  double var_r(double x, double y) const {
+    double t, u;
+    to_frame(x, y, t, u);
+    const double g = -u * std::sin(a) - t * std::cos(a);  // dr/da; dr/dd = -1
+    return var_d + g * g * var_a - 2 * g * cov_ad;
+  }
   void to_frame(double x, double y, double& t, double& u) const {
     const double px = x - ox, py = y - oy;
     t = px * ex + py * ey;
@@ -276,7 +289,7 @@ void eval_bar(const BarSamples& S, const double* p, float scale, bool want_j, Ev
 // is the convergence test on the step. Returns the final robust cost per sample.
 template <class EvalFn, class ClampFn, class ConvFn>
 double levmar(EvalFn&& eval, int n, double* p, int na, float scale, int iters, ClampFn&& clampp,
-              ConvFn&& conv) {
+              ConvFn&& conv, Eval* final_eval = nullptr) {
   Eval cur, cand;
   eval(p, scale, true, cur);
   double lambda = 1e-3;
@@ -313,11 +326,13 @@ double levmar(EvalFn&& eval, int n, double* p, int na, float scale, int iters, C
       eval(p, scale, true, cur);
     }
   }
+  if (final_eval) *final_eval = cur;
   return cur.cost / std::max(1, n);
 }
 
 void fit_edge(const EdgeSamples& S, EdgeFit& f, bool with_bow, int iters) {
   double p[kNP] = {f.a, f.d, std::log(f.s), f.lo, f.hi, with_bow ? f.k : 0.0};
+  Eval fin;
   const float scale = std::max(2.0f, 0.08f * static_cast<float>(std::fabs(p[4] - p[3])));
   levmar(
       [&](const double* q, float sc, bool wj, Eval& ev) {
@@ -329,7 +344,28 @@ void fit_edge(const EdgeSamples& S, EdgeFit& f, bool with_bow, int iters) {
            q[0] = std::clamp(q[0], -0.5, 0.5);
            q[2] = std::clamp(q[2], -3.0, 4.0);
          },
-         [](const double* st) { return std::fabs(st[1]) + 8 * std::fabs(st[0]) < 1e-3; });
+         [](const double* st) { return std::fabs(st[1]) + 8 * std::fabs(st[0]) < 1e-3; }, &fin);
+  // Covariance = sigma^2 (J^T W J)^-1, sigma^2 from the residuals. Only (a, d) are needed.
+  {
+    const int na = with_bow ? 6 : 5;
+    double A[kNP * kNP];
+    double C0[kNP] = {}, C1[kNP] = {};
+    C0[0] = 1;
+    C1[1] = 1;
+    std::memcpy(A, fin.JtJ, sizeof A);
+    const bool ok0 = solve_spd(A, C0, na);
+    std::memcpy(A, fin.JtJ, sizeof A);
+    const bool ok1 = solve_spd(A, C1, na);
+    const double s2 = 2 * fin.sq / std::max(1, S.n - na);
+    if (ok0 && ok1) {
+      f.var_a = s2 * C0[0];
+      f.var_d = s2 * C1[1];
+      f.cov_ad = s2 * C0[1];
+    } else {
+      f.var_a = f.var_d = 1e6;
+      f.cov_ad = 0;
+    }
+  }
   f.a = p[0];
   f.d = p[1];
   f.s = std::exp(p[2]);
@@ -400,8 +436,25 @@ inline bool project01(const double H[9], double x01, double y01, double& px, dou
 }
 
 // Stage 1: fit the four outer edges. Returns false (and leaves F unspecified) on any failure.
-bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2], EdgeFit F[4]) {
+bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2], const double Hq[9], EdgeFit F[4]) {
   double side[4];
+  // Local border-cell size across each edge at both of its ends, from the quad's homography.
+  // Under strong perspective the cells near the far end are much smaller than side/W, and a
+  // sampling band sized from the average reaches into the data cells there and biases the fit.
+  double T[4][2];
+  {
+    static const double U[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    for (int k = 0; k < 4; ++k) {
+      double best = 1e300;
+      for (int j = 0; j < 4; ++j) {
+        double px, py;
+        if (!project01(Hq, U[j][0], U[j][1], px, py)) return false;
+        const double d = std::hypot(px - c[k][0], py - c[k][1]);
+        if (d < best) best = d, T[k][0] = U[j][0], T[k][1] = U[j][1];
+      }
+      if (best > 0.5) return false;
+    }
+  }
   for (int k = 0; k < 4; ++k) side[k] = std::hypot(c[(k + 1) & 3][0] - c[k][0], c[(k + 1) & 3][1] - c[k][1]);
   double qx = 0, qy = 0;
   for (int k = 0; k < 4; ++k) qx += c[k][0] / 4, qy += c[k][1] / 4;
@@ -411,6 +464,7 @@ bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2],
     const double L = side[k];
     EdgeFit& f = F[k];
     f = EdgeFit{};
+    f.len = L;
     f.ex = (bx - ax) / L;
     f.ey = (by - ay) / L;
     f.nx = f.ey;
@@ -420,10 +474,30 @@ bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2],
     if (f.nx * (f.ox - qx) + f.ny * (f.oy - qy) < 0) f.nx = -f.nx, f.ny = -f.ny;  // outward
     if (fam.reversed_border) f.nx = -f.nx, f.ny = -f.ny;                         // -> white side
     // Cell size across this edge, from the two adjacent sides.
-    const double cell = std::min(side[(k + 1) & 3], side[(k + 3) & 3]) / fam.width_at_border;
+    double cell = std::min(side[(k + 1) & 3], side[(k + 3) & 3]) / fam.width_at_border;
+    for (int e = 0; e < 2; ++e) {  // ends c[k] (towards c[k-1]) and c[k+1] (towards c[k+2])
+      const int a = (k + e) & 3, b = e ? (k + 2) & 3 : (k + 3) & 3;
+      const double iw = 1.0 / fam.width_at_border;
+      double px, py;
+      if (!project01(Hq, T[a][0] + (T[b][0] - T[a][0]) * iw, T[a][1] + (T[b][1] - T[a][1]) * iw, px, py)) return false;
+      cell = std::min(cell, std::fabs((px - ax) * (by - ay) - (py - ay) * (bx - ax)) / L);
+    }
     const double band = std::clamp(0.6 * cell, 1.5, 8.0);
     const double tmargin = std::clamp(0.5 * cell, 1.5, 12.0);
-    const double half = L / 2 - tmargin;
+    // Keep the sampling band clear of the adjacent edges: at an interior angle th the band's
+    // inner samples cross the neighbouring edge unless they stay band*|cos th|/sin th (plus a
+    // blur margin) away from the corner along this edge. Matters under strong perspective.
+    double m[2];
+    for (int e = 0; e < 2; ++e) {
+      const int a = (k + e) & 3, b = e ? (k + 2) & 3 : (k + 3) & 3;  // corner, its other neighbour
+      const double sx = c[b][0] - c[a][0], sy = c[b][1] - c[a][1], sl = std::hypot(sx, sy);
+      const double dir = e ? -1.0 : 1.0;  // this edge's direction away from corner a
+      const double cs = dir * (sx * f.ex + sy * f.ey) / sl;
+      const double sn = std::sqrt(std::max(1e-6, 1 - cs * cs));
+      m[e] = std::max(tmargin, (band * std::fabs(cs) + 1.5) / sn);
+    }
+    const double t_lo = -L / 2 + m[0], t_hi = L / 2 - m[1];
+    const double half = (t_hi - t_lo) / 2;
     if (half < 2) return false;
     // Grid: nu offsets across (step <= 1 px), nt positions along (step >= 0.7 px).
     const int nu = std::min(17, 2 * static_cast<int>(std::ceil(band)) + 1);
@@ -434,7 +508,7 @@ bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2],
     double sl = 0, sh = 0;
     int cl = 0, ch = 0;
     for (int it = 0; it < nt; ++it) {
-      const double t = -half + it * dt;
+      const double t = t_lo + it * dt;
       for (int iu = 0; iu < nu; ++iu) {
         const double u = -band + iu * du;
         const double x = f.ox + f.ex * t + f.nx * u, y = f.oy + f.ey * t + f.ny * u;
@@ -461,7 +535,7 @@ bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2],
       // Long edge: fit the bowed model; fall back to a straight line if the sag is implausible.
       EdgeFit g = f;
       fit_edge(S, g, true, 10);
-      if (std::fabs(g.k) * half * half < 0.05 * L) f = g;
+      if (std::fabs(g.k) * std::max(t_lo * t_lo, t_hi * t_hi) < 0.05 * L) f = g;
       else fit_edge(S, f, false, 10);
     }
     if (!(f.s > 0.05 && f.s < std::max(3.0, 1.2 * cell))) return false;
@@ -608,10 +682,20 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
     min_side = std::min(min_side, std::hypot(c[(k + 1) & 3][0] - c[k][0], c[(k + 1) & 3][1] - c[k][1]));
   if (!(min_side >= 6.0)) return;
   EdgeFit F[4];
-  if (!fit_outer_edges(im, fam, c, F)) return;
+  if (!fit_outer_edges(im, fam, c, det.homography, F)) return;
   const double max_move = std::max(1.5, 0.05 * min_side);
   double nc[4][2], H[9];
   if (!corners_from_edges(F, c, max_move, nc) || !homography_from_corners(nc, H)) return;
+  // Corner uncertainty: normal-offset variances of the two edges at the corner, divided by
+  // sin^2 of the angle between them (acute corners amplify line errors along the bisector).
+  double sd[4];
+  for (int k = 0; k < 4; ++k) {
+    const EdgeFit& A = F[(k + 3) & 3];
+    const EdgeFit& B = F[k];
+    const double sn = std::fabs(A.nx * B.ny - A.ny * B.nx);
+    const double v = (A.var_r(nc[k][0], nc[k][1]) + B.var_r(nc[k][0], nc[k][1])) / std::max(1e-6, sn * sn);
+    sd[k] = std::sqrt(std::max(0.0, v));
+  }
 
   // Per side: motion blur shrinks only the edges across the motion. Sides without evidence
   // (no white data cell along them) take the mean of the others.
@@ -638,6 +722,20 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
       std::memcpy(H, HS, sizeof H);
     }
   }
+  // Per-corner fallback: a corner whose fitted position is uncertain (few samples, an acute
+  // corner, noise) keeps the refine_edges position -- but only if one of its edges is short,
+  // where lens distortion is negligible and the straight-line refine_edges corner is a sound
+  // fallback. Between two long edges of a large distorted tag the refine_edges corner can be
+  // pixels off (and the model mismatch inflates sd), so the bowed sub-pixel fit is kept.
+  // Chosen on the differential suite (2000 scenes, 6816 tags: tags > 0.3 px worse than the
+  // reference 7 -> 0, RMSE 0.1193 -> 0.1189 px) and checked on the accuracy gate (all-tag RMSE
+  // 0.351 without fallback, 0.358 with, 0.663 reference; JPEG / 250+ px buckets unchanged).
+  bool any_fallback = false;
+  for (int k = 0; k < 4; ++k) {
+    const bool short_edges = F[(k + 3) & 3].len < kBowMinLength || F[k].len < kBowMinLength;
+    if (short_edges && !(sd[k] <= kMaxCornerSd)) nc[k][0] = c[k][0], nc[k][1] = c[k][1], any_fallback = true;
+  }
+  if (any_fallback && !homography_from_corners(nc, H)) return;
   std::memcpy(det.corners, nc, sizeof nc);
   std::memcpy(det.homography, H, sizeof H);
   det.center[0] = H[2] / H[8];
