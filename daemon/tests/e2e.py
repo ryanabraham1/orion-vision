@@ -18,9 +18,11 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -133,6 +135,11 @@ def main():
         R.run("Tracking on vs off, 'field' motion: same tags, corners, poses, timestamps", tracking_equivalence, d, nt,
               "cam0", "front", None, True)
         R.run("Tracking on vs off, 'sweep' motion (tags enter / leave)", tracking_sweep, d, nt)
+        R.run("Map-guided: /orion/robot/pose -> hints, exact observations, pixel fraction", map_guided_robot_pose, d, nt)
+        R.run("Map-guided: vision_gyro (heading only) and a wrong robot pose (2 m / 30 deg off)", map_guided_fallbacks,
+              d, nt)
+        R.run("Pose covariance: COVARIANCE flag, correlations, JSON covariance / cornerSd, weightedSolve off", pose_covariance,
+              d, nt)
         R.run("API: export / import round trip", api_export_import, d)
         R.run("API: errors, 404s, reboot 403", api_errors, d)
         R.run("Dashboard serving (embedded web/dist: bytes, MIME, cache headers, SPA fallback)", dashboard_serving, d)
@@ -646,7 +653,8 @@ def requests_get(d, path):
 # Temporal tag tracking
 TRACKING_DEFAULT_KEYS = ("enabled", "fullScanInterval", "scanBands", "bandOverlapPx", "roiMargin", "velocityMargin",
                          "minRoiPx", "maxRois", "maxRoiAreaFraction", "maxFrameWork", "strictRerun", "lostSearchPx",
-                         "maxFrameGapUs", "maxMissedFrames")
+                         "maxFrameGapUs", "maxMissedFrames", "mapGuided", "hintMotionMargin", "maxHintWork",
+                         "hintedScanBands", "hintSuspendFrames", "mapPosSigmaM", "mapYawSigmaDeg")
 
 
 def tracking_status(d, cam):
@@ -857,6 +865,267 @@ def tracking_sweep(d, nt):
         d.req("DELETE", "/cameras/cam2")
 
 
+# ---------------------------------------------------------------------------------------------
+# Map-guided detection
+class RobotStatePublisher:
+    """Plays the robot: publishes /orion/robot/pose (and/or /orion/robot/heading) at ~200 Hz from the
+    synthetic camera's ground truth (frame k: mid-exposure t0 + k*period, pose robotPoses[k % frames]),
+    timestamped in the server time base and flushed, like orionlib. `pose_offset` = (dx, dy, dyaw)
+    added to the published pose (a wrong pose)."""
+
+    def __init__(self, nt, truth, pose=True, heading=True, pose_offset=(0.0, 0.0, 0.0)):
+        self.nt, self.t = nt, truth
+        self.pose_offset = pose_offset
+        inst = nt.inst
+        opts = nt.ntcore.PubSubOptions(sendAll=True)
+        self.pub_pose = inst.getDoubleArrayTopic("/orion/robot/pose").publish(opts) if pose else None
+        self.pub_head = inst.getDoubleArrayTopic("/orion/robot/heading").publish(opts) if heading else None
+        self.off = nt.offset_from_mono()
+        self.stop_ev = threading.Event()
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.th.start()
+
+    def planar(self, mono):
+        t = self.t
+        f = (mono - t["t0MonoUs"]) / t["periodUs"]
+        k = math.floor(f)
+        a = t["robotPoses"][k % t["frames"]]
+        b = t["robotPoses"][(k + 1) % t["frames"]]
+
+        def p(v):
+            w, x, y, z = v[3:7]
+            return v[0], v[1], math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+        pa, pb = p(a), p(b)
+        fr = f - k
+        dyaw = (pb[2] - pa[2] + math.pi) % (2 * math.pi) - math.pi
+        dt = t["periodUs"] * 1e-6
+        x = pa[0] + fr * (pb[0] - pa[0])
+        y = pa[1] + fr * (pb[1] - pa[1])
+        yaw = pa[2] + fr * dyaw
+        return x, y, yaw, (pb[0] - pa[0]) / dt, (pb[1] - pa[1]) / dt, dyaw / dt
+
+    def _run(self):
+        while not self.stop_ev.is_set():
+            m = mono_us()
+            x, y, yaw, vx, vy, w = self.planar(m)
+            ts = int(m + self.off)
+            if self.pub_pose:
+                dx, dy, dth = self.pose_offset
+                self.pub_pose.set([x + dx, y + dy, yaw + dth, vx, vy, w], ts)
+            if self.pub_head:
+                self.pub_head.set([yaw, w], ts)
+            self.nt.inst.flush()
+            time.sleep(0.005)
+
+    def close(self, keep):
+        self.stop_ev.set()
+        self.th.join()
+        # closing a publisher would make ntcore drop the topic for the client; keep the handles alive
+        keep.extend(p for p in (self.pub_pose, self.pub_head) if p)
+
+
+_KEEP_PUBS = []
+
+
+def map_status(d, cam="cam0"):
+    return tracking_status(d, cam)["mapGuided"]
+
+
+def sample_map(d, seconds, cam="cam0"):
+    """Status mapGuided + meanPixelFraction samples every 100 ms."""
+    out = []
+    end = time.time() + seconds
+    while time.time() < end:
+        st = tracking_status(d, cam)
+        out.append((st["mapGuided"], st["meanPixelFraction"], st["trackedFraction"]))
+        time.sleep(0.1)
+    return out
+
+
+def hints_stub_marker():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../detector/src/tracking.cpp")
+    try:
+        return "STUB (map-guided hints not implemented yet)" in open(path).read()
+    except OSError:
+        return False
+
+
+def map_guided_robot_pose(d, nt):
+    t = d.truth("cam0")
+    st = tracking_status(d, "cam0")
+    check(st["mapGuided"]["enabled"], f"mapGuided on by default: {st['mapGuided']}")
+    cfg = d.get("/cameras/cam0").json()["config"]["tracking"]
+    check(cfg.get("mapGuided") is True, "config tracking.mapGuided default true")
+    # No /orion/robot/pose published yet: never robot_pose (vision_gyro only if a heading is around).
+    check(map_status(d)["source"] in ("none", "vision_gyro"), f"no robot pose -> {map_status(d)}")
+    set_tracking(d, "cam0", mapGuided=False)
+    time.sleep(1.0)
+    off = sample_map(d, 3.0)
+    check(all(m["source"] == "none" and m["hints"] == 0 and not m["enabled"] for m, _, _ in off), "mapGuided off: no hints")
+    set_tracking(d, "cam0", mapGuided=True)
+    pub = RobotStatePublisher(nt, t, pose=True, heading=True)
+    sse = Sse(d.base + "/events")
+    try:
+        wait_for(lambda: map_status(d)["source"] == "robot_pose", 5, 0.05, what="source robot_pose")
+        time.sleep(1.0)
+        on = sample_map(d, 3.0)
+        srcs = [m["source"] for m, _, _ in on]
+        check(srcs.count("robot_pose") >= 0.9 * len(srcs), f"source robot_pose on {srcs.count('robot_pose')}/{len(srcs)}")
+        check(all(m["hints"] > 0 for m, _, _ in on if m["source"] == "robot_pose"), "hints > 0 with a robot pose")
+        hf = on[-1][0]["hintedFraction"]
+        check(hf is not None and hf > 0.9, f"hinted fraction {hf}")
+        # Hints must be where the tags are: frame events carry them; compare with the detections.
+        frames = [f for f in sse.of("frame") if f["camera"] == "cam0" and f.get("mapGuided")]
+        check(frames, "frame events with mapGuided")
+        hint_err = []
+        for f in frames:
+            mg = f["mapGuided"]
+            check(set(mg) >= {"source", "hints", "hintUs", "hintsAccepted", "hintedTracks", "hintRois", "hintNewTags",
+                              "residualPx", "confirmed", "suspended"}, f"frame mapGuided keys {sorted(mg)}")
+            if mg["source"] != "robot_pose":
+                continue
+            hints = {h["id"]: h for h in mg["hints"]}
+            for tg in f["tags"]:
+                h = hints.get(tg["id"])
+                if h:
+                    hint_err.append(max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(h["corners"], tg["corners"])))
+        check(len(hint_err) > 20, f"{len(hint_err)} detections with a hint")
+        # Ground-truth pose, interpolated in time: hints should land within a few px of the detections
+        # (the robot pose and the frame's capture time are both exact in the synthetic scene).
+        med_hint_err = quantile(hint_err, 0.5)
+        check(med_hint_err < 5.0, f"median hint-to-detection corner distance {med_hint_err:.2f} px")
+        accepted = sum(m["hintsAccepted"] for m, _, _ in on)
+        hinted_tracks = sum(m["hintedTracks"] for m, _, _ in on)
+        stub = accepted == 0
+        # Observations: tracking on (with hints) vs off must still be bit-identical, poses unchanged.
+        eq = tracking_equivalence(d, nt, "cam0", "front", label="map_guided_robot_pose")
+        pf_on = [p for _, p, _ in on if p is not None]
+        pf_off = [p for _, p, _ in off if p is not None]
+        mean_on, mean_off = sum(pf_on) / len(pf_on), sum(pf_off) / len(pf_off)
+        METRICS.setdefault("map_guided", {})["robot_pose"] = {
+            "hints_per_frame": round(sum(m["hints"] for m, _, _ in on) / len(on), 2), "hints_accepted_sum": accepted,
+            "hinted_tracks_sum": hinted_tracks, "mean_pixel_fraction_hints": round(mean_on, 4),
+            "mean_pixel_fraction_no_hints": round(mean_off, 4), "detector_hints": "stub" if stub else "implemented",
+            "stub_marker_in_source": hints_stub_marker(), "hint_corner_err_px_med": round(med_hint_err, 3),
+            "hint_corner_err_px_p95": round(quantile(hint_err, 0.95), 3)}
+        msg = (f"robot_pose on {srcs.count('robot_pose')}/{len(srcs)} samples, ~{METRICS['map_guided']['robot_pose']['hints_per_frame']} "
+               f"hints/frame, hint-to-detection corner distance median {med_hint_err:.2f} px; pixel fraction {mean_on:.3f} with hints vs {mean_off:.3f} without; {eq}")
+        if stub:
+            raise NotTestable("detector ignores hints (stub: hintsAccepted stays 0; source marker "
+                              f"{'present' if hints_stub_marker() else 'absent'}): hint generation, status and exact "
+                              "observations verified, hinted-track and pixel-fraction assertions skipped; " + msg)
+        check(hinted_tracks > 0, f"hinted tracks {hinted_tracks}")
+        check(mean_on <= mean_off + 0.02, f"pixel fraction with hints {mean_on:.3f} worse than without {mean_off:.3f}")
+        return msg
+    finally:
+        sse.stop_flag = True
+        pub.close(_KEEP_PUBS)
+
+
+def map_guided_fallbacks(d, nt):
+    t = d.truth("cam0")
+    out = []
+    # vision_gyro: only the heading is published; the camera's own last pose is turned by the gyro.
+    pub = RobotStatePublisher(nt, t, pose=False, heading=True)
+    try:
+        time.sleep(1.5)   # the robot_pose samples of the previous case age out of the 1 s buffer
+        wait_for(lambda: map_status(d)["source"] == "vision_gyro", 5, 0.05, what="source vision_gyro")
+        s = sample_map(d, 2.0)
+        srcs = [m["source"] for m, _, _ in s]
+        check(srcs.count("vision_gyro") >= 0.8 * len(srcs), f"vision_gyro on {srcs.count('vision_gyro')}/{len(srcs)}: {srcs}")
+        check(all(m["hints"] > 0 for m, _, _ in s if m["source"] == "vision_gyro"), "hints > 0 (vision_gyro)")
+        out.append(f"vision_gyro on {srcs.count('vision_gyro')}/{len(srcs)} samples, "
+                   f"~{sum(m['hints'] for m, _, _ in s) / len(s):.1f} hints/frame")
+    finally:
+        pub.close(_KEEP_PUBS)
+    # Wrong pose: 2 m and 30 deg off. Hints go to the wrong places; observations must not change.
+    pub = RobotStatePublisher(nt, t, pose=True, heading=True, pose_offset=(2.0, 0.0, math.radians(30)))
+    try:
+        wait_for(lambda: map_status(d)["source"] == "robot_pose", 5, 0.05, what="source robot_pose (wrong pose)")
+        time.sleep(0.5)
+        s = sample_map(d, 2.0)
+        eq = tracking_equivalence(d, nt, "cam0", "front", label="map_guided_wrong_pose")
+        sus = max(m["suspended"] for m, _, _ in s)
+        out.append(f"wrong pose: {eq}; max hints suspended {sus}")
+    finally:
+        pub.close(_KEEP_PUBS)
+    time.sleep(1.2)
+    return "; ".join(out)
+
+
+def pose_covariance(d, nt):
+    sub = nt.raw_sub("/orion/front/observation")
+    sse = Sse(d.base + "/events")
+    try:
+        sub.readQueue()
+        raw = []
+        end = time.time() + 2.0
+        while time.time() < end:
+            raw += [bytes(v.value) for v in sub.readQueue()]
+            time.sleep(0.05)
+        obs = [decode_obs(b) for b in raw]
+        valid = [o for o in obs if o.pose_valid]
+        check(len(valid) > 50, f"{len(valid)} valid poses")
+        cov = [o for o in valid if o.flags & 32]
+        check(len(cov) > 0.9 * len(valid), f"COVARIANCE on {len(cov)}/{len(valid)} valid poses")
+        bad = [o.std for o in cov if not all(0.005 * (1 - 1e-6) <= sd <= 1000 * (1 + 1e-6) for sd in o.std)]   # f32 on the wire
+        check(not bad, f"std devs outside [0.005, 1000]: {bad[:3]}")
+        corr_seen = 0
+        for b in raw:
+            flags = b[1]
+            cxy, cxt, cyt, res = struct.unpack_from("<hhhH", b, 32)   # the header's former reserved bytes
+            check(res == 0, "reserved u16 = 0")
+            if not flags & 32:
+                check((cxy, cxt, cyt) == (0, 0, 0), "corr_* = 0 without COVARIANCE")
+                continue
+            check(-32767 <= min(cxy, cxt, cyt) and max(cxy, cxt, cyt) <= 32767, "corr range")
+            corr_seen += (cxy != 0)
+            if flags & 8:
+                check(cxt == 0 and cyt == 0, "heading-constrained: yaw correlations 0")
+        frames = [f for f in sse.of("frame") if f["camera"] == "cam0" and f.get("robotPose")]
+        check(frames, "frame events with a robot pose")
+        for f in frames:
+            rp = f["robotPose"]
+            c, sd = rp["covariance"], rp["stdDevs"]
+            check(rp["covarianceValid"] is True and len(c) == 3 and all(len(row) == 3 for row in c), f"JSON covariance {rp}")
+            for i in range(3):
+                check(abs(c[i][i] - sd[i] ** 2) <= 1e-9 * max(1.0, sd[i] ** 2), "covariance diagonal = stdDevs^2")
+                for k in range(3):
+                    check(c[i][k] == c[k][i] and abs(c[i][k]) <= sd[i] * sd[k] * (1 + 1e-12), "covariance symmetric, |corr|<=1")
+        sds = [x for f in frames for tg in f["tags"] for x in tg["cornerSd"]]
+        check(sds and all(0 < x < 10 for x in sds), f"cornerSd {sds[:8]}")
+        med_sd = quantile([o.std[0] for o in cov], 0.5)
+        # weightedSolve off: no COVARIANCE, corr = 0, covarianceValid false.
+        r = d.put("/cameras/cam0/config", {"pose": {"weightedSolve": False}})
+        check(r.status_code == 200, r.text)
+        try:
+            time.sleep(0.5)
+            n0 = len(sse.events)
+            sub.readQueue()
+            raw_off = []
+            end = time.time() + 1.5
+            while time.time() < end:
+                raw_off += [bytes(v.value) for v in sub.readQueue()]
+                time.sleep(0.05)
+            off = [decode_obs(b) for b in raw_off]
+            check(any(o.pose_valid for o in off), "poses with weightedSolve off")
+            check(all(not (o.flags & 32) and struct.unpack_from("<hhh", b, 32) == (0, 0, 0) for o, b in zip(off, raw_off)),
+                  "weightedSolve off: COVARIANCE clear, corr 0")
+            with sse.lock:
+                fr_off = [e[2] for e in sse.events[n0:] if e[1] == "frame" and e[2]["camera"] == "cam0" and e[2]["robotPose"]]
+            check(fr_off and all(not f["robotPose"]["covarianceValid"] for f in fr_off), "covarianceValid false when off")
+        finally:
+            d.put("/cameras/cam0/config", {"pose": {"weightedSolve": True}})
+        METRICS["pose_covariance"] = {"covariance_fraction": round(len(cov) / len(valid), 3),
+                                      "median_std_x_m": round(med_sd, 5), "packets_with_corr_xy": corr_seen,
+                                      "corner_sd_px": [round(min(sds), 3), round(quantile(sds, 0.5), 3), round(max(sds), 3)]}
+        return (f"COVARIANCE on {len(cov)}/{len(valid)} valid poses, median std_x {med_sd * 1000:.1f} mm, corr_xy "
+                f"non-zero on {corr_seen}/{len(raw)} packets; JSON cornerSd {min(sds):.3f}..{max(sds):.3f} px; "
+                f"weightedSolve off -> flag clear, corr 0, covarianceValid false ({len(off)} packets)")
+    finally:
+        sse.stop_flag = True
+
+
 def check_sse(sse):
     names = {}
     for _, n, _ in sse.events:
@@ -875,7 +1144,7 @@ def check_sse(sse):
               "tracked frames carry their search windows")
     for k in ("camera", "frameSeq", "captureTimeUs", "width", "height", "tags", "robotPose", "timingsUs", "trackingMode",
               "pixelFraction", "trackingRois", "trackingBand", "trackingTracks", "trackingNumRois", "trackingBandIndex",
-              "trackingLostTags", "trackingResearchRois"):
+              "trackingLostTags", "trackingResearchRois", "mapGuided"):
         check(k in fr, f"FrameResult.{k}")
     check(fr["trackingResearchRois"] <= fr["trackingNumRois"], "re-search windows are among trackingRois")
     # frame events are decimated to <= Settings.network.sseFrameHz (default 10) per camera

@@ -146,7 +146,7 @@ json frame_result(const FrameResultData& r) {
     json cov = json::array();
     for (int i = 0; i < 3; ++i) {
       json row = json::array();
-      for (int k = 0; k < 3; ++k) row.push_back(corr[i][k] * sd[i] * sd[k]);
+      for (int k = 0; k < 3; ++k) row.push_back(corr[i][k] * (sd[i] * sd[k]));   // exactly symmetric
       cov.push_back(row);
     }
     pose["covariance"] = cov;
