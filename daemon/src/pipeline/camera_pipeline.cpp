@@ -85,7 +85,10 @@ void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const Fi
   {
     std::lock_guard lk(cfg_mu_);
     const bool first = cap_th_.get_id() == std::thread::id() && stop_.load();
-    const bool synthetic = cfg.source.rfind("synthetic:", 0) == 0;
+    // A synthetic camera renders the configured world (layout + mounting), so it restarts when
+    // either changes — unless "pin=1" is in its query: then it keeps rendering the world it was
+    // opened with (fault suite: a mis-measured layout or robot-to-camera transform).
+    const bool synthetic = cfg.source.rfind("synthetic:", 0) == 0 && cfg.source.find("pin=1") == std::string::npos;
     Pose3 new_r2c = pose_from_transform_cfg(cfg.robot_to_camera.x, cfg.robot_to_camera.y, cfg.robot_to_camera.z,
                                             cfg.robot_to_camera.roll_deg, cfg.robot_to_camera.pitch_deg,
                                             cfg.robot_to_camera.yaw_deg);
@@ -234,7 +237,8 @@ void CameraPipeline::rebuild_params() {
                                    std::to_string(p->height) + " (calibrations exist for " + have +
                                    "); poses are disabled until this mode is calibrated");
   } else {
-    clear_warning("calibration");
+    add_warning("calibration", "NOT CALIBRATED: no calibration for this camera; tags are detected but poses are "
+                               "disabled until it is calibrated");
   }
   calibrated_ = p->model.has_value();
   {

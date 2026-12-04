@@ -80,11 +80,13 @@ int Nt4Client::publish(const std::string& name, const std::string& type, const j
       if (pubs_[i].name == name) return int(i) + 1;
     pubs_.push_back({name, type, props});
     id = int(pubs_.size());
-  }
-  if (connected_) {
-    json msg = json::array({{{"method", "publish"},
-                             {"params", {{"name", name}, {"pubuid", id}, {"type", type}, {"properties", props}}}}});
-    ws_.send_text(msg.dump());
+    // Under mu_: announce_all() snapshots pubs_ and sets connected_ under the same lock, so a
+    // publisher is either in that snapshot or sent here — never lost.
+    if (connected_) {
+      json msg = json::array({{{"method", "publish"},
+                               {"params", {{"name", name}, {"pubuid", id}, {"type", type}, {"properties", props}}}}});
+      ws_.send_text(msg.dump());
+    }
   }
   return id;
 }
@@ -95,12 +97,12 @@ void Nt4Client::subscribe(const std::vector<std::string>& topics, bool prefix, b
     std::lock_guard lk(mu_);
     subs_.push_back({topics, prefix, all, std::move(cb)});
     subuid = int(subs_.size());
-  }
-  if (connected_) {
-    json msg = json::array({{{"method", "subscribe"},
-                             {"params", {{"topics", topics}, {"subuid", subuid},
-                                         {"options", {{"prefix", prefix}, {"all", all}, {"periodic", 0.005}}}}}}});
-    ws_.send_text(msg.dump());
+    if (connected_) {
+      json msg = json::array({{{"method", "subscribe"},
+                               {"params", {{"topics", topics}, {"subuid", subuid},
+                                           {"options", {{"prefix", prefix}, {"all", all}, {"periodic", 0.005}}}}}}});
+      ws_.send_text(msg.dump());
+    }
   }
 }
 
@@ -121,8 +123,10 @@ NtStatus Nt4Client::status() const {
 }
 
 void Nt4Client::announce_all() {
+  // NT4: a client must not send values before the publish message for that pubuid. Values are
+  // gated on connected_, which therefore only becomes true once the announcements are queued
+  // (the WebSocket send queue preserves order).
   json msgs = json::array();
-  std::vector<Sub> subs;
   {
     std::lock_guard lk(mu_);
     for (size_t i = 0; i < pubs_.size(); ++i)
@@ -133,8 +137,9 @@ void Nt4Client::announce_all() {
       msgs.push_back({{"method", "subscribe"},
                       {"params", {{"topics", subs_[i].topics}, {"subuid", int(i) + 1},
                                   {"options", {{"prefix", subs_[i].prefix}, {"all", subs_[i].all}, {"periodic", 0.005}}}}}});
+    if (!msgs.empty()) ws_.send_text(msgs.dump());
+    connected_ = true;
   }
-  if (!msgs.empty()) ws_.send_text(msgs.dump());
 }
 
 void Nt4Client::send_time_ping() {
@@ -296,10 +301,9 @@ void Nt4Client::session(const std::string& host, int port) {
     ++status_.connects;
   }
   clock_.on_nt_connected();
-  connected_ = true;
-  log::info("nt: connected to {}:{} ({})", host, port, chosen == "networktables.first.wpi.edu" ? "NT4.0" : "NT4.1");
   send_time_ping();
-  announce_all();
+  announce_all();   // sets connected_
+  log::info("nt: connected to {}:{} ({})", host, port, chosen == "networktables.first.wpi.edu" ? "NT4.0" : "NT4.1");
   if (on_connect_) on_connect_();
   last_ws_ping_ = mono_us();
   uint64_t gen;

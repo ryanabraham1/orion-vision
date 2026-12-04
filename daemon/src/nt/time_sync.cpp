@@ -45,7 +45,17 @@ int64_t TimeSyncFilter::estimate(int64_t now, int64_t* best_rtt) const {
   return best_off;
 }
 
+void TimeSyncFilter::rebaseline(size_t keep) {
+  keep = std::min(keep, n_);
+  std::array<Entry, kWindow> recent{};
+  for (size_t k = 0; k < keep; ++k) recent[k] = win_[(head_ + kWindow - keep + k) % kWindow];
+  win_ = recent;
+  n_ = keep;
+  head_ = keep % kWindow;
+}
+
 void TimeSyncFilter::clear() {
+  reject_streak_ = 0;
   n_ = head_ = 0;
   has_ = false;
   disagree_ = 0;
@@ -72,11 +82,23 @@ TimeSyncFilter::Result TimeSyncFilter::add(const SyncSample& s) {
   size_t idx = head_;
   head_ = (head_ + 1) % kWindow;
   n_ = std::min(n_ + 1, kWindow);
-  const int64_t min_rtt = min_rtt_us();
+  int64_t min_rtt = min_rtt_us();
   if (rtt > min_rtt + kRttGateUs) {
     ++rejected_;
-    return Result::Rejected;
+    if (reject_streak_++ == 0) reject_since_ = s.t_recv_local;
+    if (reject_streak_ < kRebaselineSamples || s.t_recv_local - reject_since_ < kRebaselineUs) return Result::Rejected;
+    // Every sample for kRebaselineUs was slower than the old minimum: the path delay itself
+    // changed (radio congestion, rerouting), it is not transient queueing. Re-baseline on the
+    // recent samples only, otherwise the stale minimum would reject everything until the
+    // estimate goes stale. The offset then follows through the normal slew / step logic.
+    rebaseline(size_t(kRebaselineSamples));
+    idx = (head_ + kWindow - 1) % kWindow;
+    min_rtt = min_rtt_us();
+    for (size_t i = 0; i < n_; ++i) win_[i].gated = win_[i].s.rtt() <= min_rtt + kRttGateUs;
+    --rejected_;
+    ++rebaselines_;
   }
+  reject_streak_ = 0;
   win_[idx].gated = true;
   ++accepted_;
   last_good_ = s.t_recv_local;

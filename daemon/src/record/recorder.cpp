@@ -197,6 +197,9 @@ void Recorder::writer_loop(Track* t) {
     }
     std::fprintf(t->csv, "%u,%lld,%lld,%d,%d,%d,%llu\n", f.frame_index, (long long)f.capture_mono_us,
                  (long long)f.capture_server_us, f.synced ? 1 : 0, f.exposure_us, f.num_tags, (unsigned long long)off);
+    // Hand the index line to the kernel per frame (one small write) so a crash / kill -9 never
+    // leaves the CSV behind the MKV; fdatasync (power loss) stays at once per second below.
+    std::fflush(t->csv);
     t->frames++;
     t->bytes = t->mkv.bytes();
     f = RecFrame{};   // release buffers before syncing

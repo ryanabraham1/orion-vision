@@ -16,7 +16,7 @@ class LatestSlot {
   /// Store `v`, replacing any untaken value. Returns true if a value was dropped.
   bool put(T&& v) {
     bool dropped;
-    T old;
+    [[maybe_unused]] T old;   // holds a dropped value so it is destroyed outside the lock
     {
       std::lock_guard lk(mu_);
       dropped = full_;

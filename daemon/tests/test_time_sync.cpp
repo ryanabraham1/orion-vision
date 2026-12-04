@@ -25,15 +25,46 @@ TEST_CASE("time sync: min-RTT sample wins, RTT gate rejects slow samples") {
   int64_t t = 1'000'000;
   CHECK(f.add(sample(t, off, 300, 300)) == TimeSyncFilter::Result::Initial);
   CHECK(f.offset_us() == off);
-  // Asymmetric slow samples (queueing on the way back) must not move the estimate.
-  for (int i = 0; i < 20; ++i) {
+  // Asymmetric slow samples (a 2.5 s queueing burst on the way back) must not move the estimate.
+  for (int i = 0; i < 10; ++i) {
     t += 250'000;
     f.add(sample(t, off, 300, 9000));
   }
   CHECK(std::llabs(f.offset_us() - off) <= 5);
-  CHECK(f.rejected() >= 19);
+  CHECK(f.rejected() == 10);
+  CHECK(f.rebaselines() == 0);
   CHECK(f.min_rtt_us() == 600);
   CHECK(f.trusted());
+}
+
+TEST_CASE("time sync: a persistent path-delay increase re-baselines instead of rejecting forever") {
+  TimeSyncFilter f;
+  const int64_t off = -987'654'321;
+  int64_t t = 5'000'000;
+  for (int i = 0; i < 30; ++i, t += 100'000) f.add(sample(t, off, 100, 100));
+  REQUIRE(f.trusted());
+  // Radio congestion: +50 ms each way from now on. Rejected at first (could be queueing)...
+  int rejected_first = 0;
+  for (int i = 0; i < 10; ++i, t += 250'000)   // 2.5 s: still looks like queueing
+    rejected_first += f.add(sample(t, off, 50'100, 50'100)) == TimeSyncFilter::Result::Rejected;
+  CHECK(rejected_first == 10);
+  CHECK(f.degraded());
+  // ...then re-based after 3 s: samples are accepted again and the (symmetric) offset is unchanged.
+  int accepted = 0;
+  for (int i = 0; i < 30; ++i, t += 250'000) {
+    auto r = f.add(sample(t, off, 50'100, 50'100));
+    accepted += r == TimeSyncFilter::Result::Accepted;
+  }
+  CHECK(f.rebaselines() == 1);
+  CHECK(accepted >= 25);
+  CHECK(!f.degraded());
+  CHECK(f.trusted());
+  CHECK(std::llabs(f.offset_us() - off) <= 5);
+  CHECK(f.last_good_local_us() > t - 400'000);
+  // Back to the fast path: the low-RTT samples win again immediately (no re-baseline needed).
+  for (int i = 0; i < 5; ++i, t += 100'000) f.add(sample(t, off, 100, 100));
+  CHECK(f.min_rtt_us() == 200);
+  CHECK(std::llabs(f.offset_us() - off) <= 5);
 }
 
 TEST_CASE("time sync: jitter is averaged out by min-RTT selection") {

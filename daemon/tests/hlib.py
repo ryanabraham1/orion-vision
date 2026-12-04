@@ -58,7 +58,7 @@ class Daemon:
         self.binary = binary
         self.data_dir = data_dir or tempfile.mkdtemp(prefix="hyperion-e2e-")
         self.port = port or free_port()
-        self.fault = fault
+        self.fault_injection = fault
         self.env = dict(os.environ, **(env or {}))
         self.log_level = log_level
         self.extra = list(extra)
@@ -70,7 +70,7 @@ class Daemon:
     def start(self, wait=True):
         args = [self.binary, "--data-dir", self.data_dir, "--http-port", str(self.port), "--log-level", self.log_level,
                 "--bind", "127.0.0.1"] + self.extra
-        if self.fault:
+        if self.fault_injection:
             args.append("--enable-fault-injection")
         self._log = open(self.log_path, "ab")
         self.proc = subprocess.Popen(args, stdout=self._log, stderr=subprocess.STDOUT, env=self.env)
@@ -306,7 +306,7 @@ class NtServer:
     def raw_sub(self, topic, typestr="hyperion.obs.v1"):
         t = self.inst.getRawTopic(topic)
         sub = t.subscribe(typestr, b"", self.ntcore.PubSubOptions(sendAll=True, keepDuplicates=True, pollStorage=2000))
-        self._subs[topic] = sub
+        self._subs[f"{topic}#{len(self._subs)}"] = sub
         return sub
 
     def generic_sub(self, topic, typestr):
@@ -318,11 +318,11 @@ class NtServer:
                  "string": lambda: self.inst.getStringTopic(topic).subscribe("", opts)}
         if typestr in typed:
             sub = typed[typestr]()
-            self._subs[topic] = sub
+            self._subs[f"{topic}#{len(self._subs)}"] = sub
             return sub
         t = self.inst.getTopic(topic)
         sub = t.genericSubscribe(typestr, opts)
-        self._subs[topic] = sub
+        self._subs[f"{topic}#{len(self._subs)}"] = sub
         return sub
 
     def publisher(self, topic, typestr, **opts):
@@ -330,6 +330,12 @@ class NtServer:
         return t.genericPublish(typestr, self.ntcore.PubSubOptions(**opts))
 
     def close(self):
+        # Close every handle before destroying the instance: ntcore reuses handle values for the
+        # next instance, and a stale Python subscriber released later would silently unsubscribe
+        # the new instance's subscriber that got the same handle.
+        for sub in self._subs.values():
+            sub.close()
+        self._subs.clear()
         self.inst.stopServer()
         self.ntcore.NetworkTableInstance.destroy(self.inst)
         try:

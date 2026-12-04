@@ -4,7 +4,8 @@
 //   (the server stamps when the ping arrives, i.e. at local time t_send + rtt/2)
 //
 // * sliding window of the last 30 exchanges; samples with rtt > min_rtt(window) + 2 ms are
-//   rejected (RTT gate);
+//   rejected (RTT gate); if every sample fails the gate for 3 s (>= 5 samples) the path delay
+//   changed: the window is re-based on the recent samples;
 // * the estimate comes from the minimum-RTT accepted sample, with an NTP-style age penalty
 //   (rtt/2 + age·50 ppm) so a very old sample cannot win forever against clock drift;
 // * the applied offset slews (≤ 1 ms/s) for changes < 1 ms and steps otherwise (counted);
@@ -38,6 +39,10 @@ class TimeSyncFilter {
   static constexpr double kMaxSlewPerSec = 1000e-6;   // 1 ms of correction per second
   static constexpr double kDriftBound = 50e-6;        // 50 ppm age penalty
   static constexpr int kStepConfirm = 3;
+  // Path-delay change: re-baseline the RTT minimum once every sample for this long (and at
+  // least this many) failed the gate. Shorter bursts are treated as queueing and ignored.
+  static constexpr int kRebaselineSamples = 5;
+  static constexpr int64_t kRebaselineUs = 3'000'000;
 
   enum class Result { Initial, Accepted, Rejected, Stepped, Invalid };
 
@@ -51,6 +56,9 @@ class TimeSyncFilter {
   /// A good-RTT sample disagreed with the estimate: a clock step is suspected and being
   /// confirmed (the caller should ping fast and must treat the offset as untrusted meanwhile).
   bool suspect() const { return disagree_ > 0; }
+  /// Recent samples keep failing the RTT gate (path delay may have changed): ping fast.
+  bool degraded() const { return reject_streak_ >= 2; }
+  uint32_t rebaselines() const { return rebaselines_; }
   /// Usable for stamping observations (TIME_SYNCED).
   bool trusted() const { return has_ && disagree_ == 0; }
   /// Applied offset (server − local), µs.
@@ -73,6 +81,7 @@ class TimeSyncFilter {
     bool gated = false;
   };
   int64_t estimate(int64_t now_local, int64_t* best_rtt) const;
+  void rebaseline(size_t keep);
 
   std::array<Entry, kWindow> win_{};
   size_t n_ = 0, head_ = 0;
@@ -84,6 +93,9 @@ class TimeSyncFilter {
   int64_t last_server_ = 0;
   uint32_t steps_ = 0, accepted_ = 0, rejected_ = 0, good_since_reset_ = 0;
   int disagree_ = 0;
+  int reject_streak_ = 0;
+  int64_t reject_since_ = 0;
+  uint32_t rebaselines_ = 0;
   std::array<SyncSample, kStepConfirm> disagree_samples_{};
   bool pending_step_ = false;   // window was reset because of a detected step
 };

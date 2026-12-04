@@ -1,4 +1,5 @@
-// synthetic:<scene>[?frames=N&noise=σ&transfer_ms=T&latency_ms=L&seed=S]
+// synthetic:<scene>[?frames=N&noise=σ&transfer_ms=T&latency_ms=L&seed=S&pin=1]
+// (pin=1: keep rendering the layout / mounting seen at open even after the config changes)
 //
 // Pre-renders a loop of frames of FRC tags at known poses (camera on a robot following a known
 // path), then delivers them from a producer thread at a real frame rate with V4L2-like semantics:

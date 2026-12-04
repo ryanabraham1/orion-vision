@@ -119,7 +119,7 @@ ClockState ClockSync::state() const {
 int64_t ClockSync::udp_interval_us() const {
   std::lock_guard lk(mu_);
   const int64_t now = mono_us();
-  if (!udp_.trusted() || udp_.suspect() || udp_.good_since_reset() < 10) return 20'000;
+  if (!udp_.trusted() || udp_.suspect() || udp_.degraded() || udp_.good_since_reset() < 10) return 20'000;
   if (now - udp_acquired_at_ < 5'000'000) return 250'000;
   return 1'000'000;
 }
@@ -127,7 +127,7 @@ int64_t ClockSync::udp_interval_us() const {
 int64_t ClockSync::nt_interval_us() const {
   std::lock_guard lk(mu_);
   const int64_t now = mono_us();
-  if (!nt_.trusted() || nt_.suspect() || nt_.good_since_reset() < 10) return 20'000;
+  if (!nt_.trusted() || nt_.suspect() || nt_.degraded() || nt_.good_since_reset() < 10) return 20'000;
   if (now - nt_acquired_at_ < 5'000'000) return 250'000;
   return 2'000'000;
 }
