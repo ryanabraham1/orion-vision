@@ -1,0 +1,148 @@
+// Temporal tag tracking: field specs (ranges from docs/API.md CameraConfig.tracking), plain-words labels for
+// every mode / fallback / reset string the daemon can send, and the one-line summaries shown in the UI.
+// Unknown strings (a newer daemon) are shown as they arrive.
+
+import type { TrackingConfig, TrackingMode, TrackingStatus } from '../api/types';
+import { fmtNum } from './format';
+
+export const TRACKING_DEFAULTS: TrackingConfig = {
+  enabled: true,
+  fullScanInterval: 0,
+  scanBands: 4,
+  bandOverlapPx: 192,
+  roiMargin: 0.5,
+  velocityMargin: 1.5,
+  minRoiPx: 64,
+  maxRois: 32,
+  maxRoiAreaFraction: 0.6,
+  maxFrameGapUs: 100_000,
+  maxMissedFrames: 3,
+};
+
+export type TrackingTuningKey = Exclude<keyof TrackingConfig, 'enabled'>;
+
+export type TrackingField = {
+  key: TrackingTuningKey;
+  label: string;
+  /** Appended to the label, e.g. "(px)". */
+  unit?: string;
+  min: number;
+  max: number;
+  integer?: boolean;
+  decimals?: number;
+  hint: string;
+};
+
+/** Ranges are the daemon's (docs/API.md); the daemon answers 400 naming the field when one is out of range. */
+export const TRACKING_FIELDS: readonly TrackingField[] = [
+  { key: 'fullScanInterval', label: 'Full scan every', unit: 'frames', min: 0, max: 10000, integer: true, hint: 'Force a full scan this often. 0 = never.' },
+  { key: 'scanBands', label: 'Background sweep bands', unit: 'bands', min: 0, max: 64, integer: true, hint: 'Bands swept in turn, one per tracked frame, to find new tags. 0 = no sweep.' },
+  { key: 'bandOverlapPx', label: 'Band overlap', unit: 'px', min: 0, max: 4096, integer: true, hint: 'Overlap between neighbouring bands, so a tag on a seam is found.' },
+  { key: 'roiMargin', label: 'Window margin', unit: 'tag sides', min: 0, max: 10, decimals: 2, hint: 'Space around a followed tag, in tag sides.' },
+  { key: 'velocityMargin', label: 'Motion margin', unit: '× motion', min: 0, max: 10, decimals: 2, hint: 'Extra space along a tag’s motion, in multiples of the predicted motion.' },
+  { key: 'minRoiPx', label: 'Smallest window', unit: 'px', min: 8, max: 4096, integer: true, hint: 'Narrowest search window.' },
+  { key: 'maxRois', label: 'Most windows', min: 1, max: 256, integer: true, hint: 'With more windows than this, a full scan runs instead.' },
+  { key: 'maxRoiAreaFraction', label: 'Largest window area', unit: 'fraction', min: 0.01, max: 1, decimals: 2, hint: 'If the windows cover more of the frame than this, a full scan runs instead.' },
+  { key: 'maxFrameGapUs', label: 'Longest frame gap', unit: 'µs', min: 1000, max: 10_000_000, integer: true, hint: 'A longer gap between frames forces a full scan.' },
+  { key: 'maxMissedFrames', label: 'Keep a lost tag', unit: 'frames', min: 0, max: 1000, integer: true, hint: 'Frames a vanished tag keeps its window.' },
+];
+
+/** The tracking config with defaults for anything an older daemon did not send. */
+export function trackingOf(cfg: { tracking?: Partial<TrackingConfig> } | undefined): TrackingConfig {
+  return { ...TRACKING_DEFAULTS, ...(cfg?.tracking ?? {}) };
+}
+
+// ---------- labels ----------
+
+const MODE_LABEL: Record<string, string> = {
+  tracked: 'Tracked',
+  full: 'Full scan',
+  fallback_full: 'Fallback full scan',
+};
+
+export function modeLabel(mode: TrackingMode | string | null | undefined): string {
+  if (!mode) return 'Not running';
+  return MODE_LABEL[mode] ?? mode;
+}
+
+const FALLBACK_LABEL: Record<string, string> = {
+  disabled: 'Tag tracking is off',
+  unsupported: 'Not available with the current detector settings',
+  first_frame: 'First frame after a start',
+  size_changed: 'The image size changed',
+  time_gap: 'Too long a gap between frames',
+  time_backwards: 'Frame timestamps went backwards',
+  no_tracks: 'No tags were being followed',
+  interval: 'Scheduled full scan',
+  too_many_rois: 'Too many search windows',
+  roi_area: 'Search windows covered too much of the frame',
+  tag_lost: 'A followed tag was lost',
+  not_provable: 'Could not confirm the same result as a full scan',
+};
+
+/** Why the most recent full scan ran, in words. `none` / null / "" -> null (nothing to say). */
+export function fallbackLabel(reason: string | null | undefined): string | null {
+  if (!reason || reason === 'none') return null;
+  return FALLBACK_LABEL[reason] ?? reason;
+}
+
+const RESET_LABEL: Record<string, string> = {
+  stream_start: 'Stream started',
+  reconnect: 'Camera reconnected',
+  mode_change: 'Video mode changed',
+  controls: 'Camera controls changed',
+  frame_gap: 'Frames were missing',
+  clock_step: 'The clock jumped',
+  calibration: 'Calibration changed',
+  allowed_ids: 'Tag ID filter changed',
+  detector_config: 'Detector settings changed',
+  tracking_config: 'Tracking settings changed',
+};
+
+export function resetLabel(reason: string | null | undefined): string | null {
+  if (!reason || reason === 'none') return null;
+  return RESET_LABEL[reason] ?? reason;
+}
+
+// ---------- summaries ----------
+
+/** `0.123` -> "12%" (no space, like the CPU load; `1.4` -> "140%"). */
+export function fmtPct(fraction: number | null | undefined, digits = 0): string {
+  if (fraction === null || fraction === undefined || !Number.isFinite(fraction)) return '—';
+  return `${fmtNum(fraction * 100, digits)}%`;
+}
+
+export type TrackingSummary =
+  | { kind: 'off' }
+  | { kind: 'idle' }
+  | { kind: 'tracking'; tags: number; pixels: number | null }
+  | { kind: 'full' }
+  | { kind: 'fallback' };
+
+/**
+ * One state for the whole last second (not the single latest frame, which flips between "tracked" and the
+ * occasional full scan). null = the daemon does not report tracking.
+ */
+export function summarize(t: TrackingStatus | undefined): TrackingSummary | null {
+  if (!t) return null;
+  if (!t.enabled) return { kind: 'off' };
+  const frac = t.trackedFraction ?? (t.mode ? (t.mode === 'tracked' ? 1 : 0) : null);
+  if (frac === null) return { kind: 'idle' };
+  if (frac >= 0.5) return { kind: 'tracking', tags: t.numTracks, pixels: t.meanPixelFraction ?? null };
+  return t.mode === 'fallback_full' ? { kind: 'fallback' } : { kind: 'full' };
+}
+
+/** The Overview card line: "Tracking 3 tags · 12 % of frame". null = say nothing. */
+export function summaryText(s: TrackingSummary | null): string | null {
+  if (!s || s.kind === 'idle') return null;
+  switch (s.kind) {
+    case 'off':
+      return 'Tracking off';
+    case 'full':
+      return 'Full scan';
+    case 'fallback':
+      return 'Full scan (fallback)';
+    case 'tracking':
+      return `Tracking ${s.tags} ${s.tags === 1 ? 'tag' : 'tags'}${s.pixels != null ? ` · ${fmtPct(s.pixels)} of frame` : ''}`;
+  }
+}

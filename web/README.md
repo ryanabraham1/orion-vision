@@ -22,8 +22,8 @@ npm run build     # tsc --noEmit && vite build  ->  web/dist/
 time**, so re-run `cmake` (or touch the build dir) after rebuilding the dashboard, then rebuild
 `oriond`. The build uses relative asset paths (`base: './'`), hash routing (`#/`, `#/cameras/<id>`,
 `#/calibration/<id>`, `#/recordings`, `#/settings`) and has no network dependencies, so it works when
-served from any path and on a robot network with no internet. Output is about 470 KB in 13 files
-(main JS 281 kB / 88 kB gzip; Calibration, Recordings and Settings are lazy chunks).
+served from any path and on a robot network with no internet. Output is about 490 KB in 13 files
+(main JS 304 kB / 95 kB gzip; Calibration, Recordings and Settings are lazy chunks).
 
 ## Develop
 
@@ -41,6 +41,10 @@ served from any path and on a robot network with no internet. Output is about 47
 The mock (`mock/daemon.ts`) implements the whole API in memory, including calibration sessions,
 recordings, settings, SSE and a synthetic MJPEG stream whose tags line up with the `frame` events.
 `GET /mock/offline?ms=6000` simulates the daemon going away (used to test the disconnected banner).
+Temporal tag tracking in the mock: a 20 s cycle (full scan after a start, tracked frames, one fallback full scan),
+the `tracking.enabled` switch is honoured (off = full scans only), out-of-range `tracking.*` values get a 400 naming
+the field. `daemon.trackingPin = 'tracked' | 'full' | 'fallback_full'` holds one mode (tests, screenshots) and
+`daemon.trackingSupported = false` imitates an older daemon that sends no tracking fields.
 The same mock core backs the unit tests (`src/test/harness.tsx`).
 
 ### Against a real daemon
@@ -81,6 +85,13 @@ design/              the approved mockups (reference only; not part of the build
 - **Previews** only open an MJPEG connection while the element is on screen, the tab is visible and the
   camera is streaming; otherwise the `<img>` is pointed at a 1x1 gif so the browser cancels the request.
   Tag and calibration overlays are drawn by the dashboard on canvases (`overlay=0` on the stream).
+- **Tag tracking** (`lib/tracking.ts`, `ui/TrackingReadout.tsx`): Camera setup has a per-camera "Tag tracking" switch in the
+  Detection card (saved with the rest through the unsaved-changes bar; the daemon's 400 text shows in that bar), the ten tuning
+  values in Advanced detection (greyed while off), a live "Tracking" card (mode, frames tracked, pixels processed, tags
+  followed, last full-scan reason, detect p50/p99 tracked vs full) and Overview cards carry one line ("Tracking 3 tags · 12% of
+  frame" / "Full scan" / "Tracking off"). Every mode, fallback and reset string has a plain-words label; unknown strings are
+  shown raw. A daemon that sends no `tracking` object gets none of this (a one-line note instead of the switch).
+  The API does not expose the search windows, so the preview has no window overlay.
 - **Unsaved changes**: Cameras, Settings and the recording settings share one bar (`ui/DirtyBar.tsx`) that is sticky at
   the bottom of the viewport. While anything is unsaved, closing the tab asks first (`beforeunload`) and in-app
   navigation (sidebar, camera tiles, links, back/forward) shows "Leave without saving?" (`lib/guard.ts`).

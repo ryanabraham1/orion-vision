@@ -70,6 +70,7 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await sleep(settle);
   };
 
+  daemon.trackingPin = 'tracked'; // a steady state for the shots; the mock cycles through the modes when unpinned
   console.log(`[${theme}]`);
 
   // ---- desktop 1360 ----
@@ -99,8 +100,27 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     const adv = page.getByRole('button', { name: /Advanced detection/ });
     await adv.scrollIntoViewIfNeeded();
     await adv.click();
-    await page.getByLabel('Detector threads').scrollIntoViewIfNeeded();
+    await page.getByLabel(/Keep a lost tag/).scrollIntoViewIfNeeded();
     await shot(page, 'cameras-advanced', theme, false);
+    // tag tracking switched off: the readout says so and the advanced values are greyed but readable
+    const trackSwitch = page.getByRole('switch', { name: 'Tag tracking' });
+    await trackSwitch.scrollIntoViewIfNeeded();
+    await trackSwitch.click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForSelector('text=Off — scanning the whole frame.');
+    await sleep(500);
+    await page.getByLabel(/Keep a lost tag/).scrollIntoViewIfNeeded();
+    await shot(page, 'cameras-tracking-off-advanced', theme, false);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shot(page, 'cameras-tracking-off', theme, false);
+    await trackSwitch.click();
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForSelector('text=Frames tracked, last second');
+    // a fallback full scan, with its reason in words
+    daemon.trackingPin = 'fallback_full';
+    await sleep(900);
+    await shot(page, 'cameras-tracking-fallback', theme, false);
+    daemon.trackingPin = 'tracked';
 
     await visit(page, `#/calibration/${enc}`, 'text=Calibration board', 800);
     await shot(page, 'calibration-setup', theme);
@@ -197,6 +217,8 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.keyboard.press('Escape');
     await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1500);
     await shot(page, 'phone-cameras', theme);
+    await page.getByRole('switch', { name: 'Tag tracking' }).scrollIntoViewIfNeeded();
+    await shot(page, 'phone-cameras-tracking', theme, false);
     await page.getByLabel('Max tag distance (m)').fill('7.5');
     await page.evaluate(() => window.scrollTo(0, 700));
     await shot(page, 'phone-cameras-dirty', theme, false);

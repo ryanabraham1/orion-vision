@@ -1030,6 +1030,151 @@ input[type='checkbox'] {
   margin: 0;
   flex: none;
 }
+/* Tag tracking: the on/off switch row and the advanced sub-group */
+input[type='checkbox'].switch {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  border: 2px solid var(--text-2);
+  background: var(--fill);
+  position: relative;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+input[type='checkbox'].switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition:
+    transform 0.15s,
+    background 0.15s;
+}
+input[type='checkbox'].switch:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+input[type='checkbox'].switch:checked::before {
+  transform: translateX(16px);
+  background: var(--on-primary);
+}
+input[type='checkbox'].switch:disabled {
+  opacity: 0.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  input[type='checkbox'].switch,
+  input[type='checkbox'].switch::before {
+    transition: none;
+  }
+}
+.switch-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.switch-state {
+  min-width: 24px;
+  text-align: right;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.hit.switch-hit {
+  margin-right: -2px;
+}
+.kv.edit:has(.track-switch) {
+  border-top: 0;
+  padding-top: 0;
+}
+.kv.edit:has(.track-switch) > .row-note {
+  padding-top: 4px;
+}
+.kv.edit:has(.track-switch) > label {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 14px;
+}
+.row-note-block {
+  padding: 8px 0;
+  border-top: 1px solid var(--hairline);
+}
+.subgroup {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+}
+.subhead {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--text);
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--hairline);
+}
+.range {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kv.edit input:disabled {
+  opacity: 0.6;
+}
+
+/* Tracking readout card */
+.track-off {
+  font-size: 14px;
+  line-height: 22px;
+}
+.track-times {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 20px;
+  table-layout: fixed;
+}
+.track-times caption {
+  caption-side: top;
+  text-align: left;
+  color: var(--text-2);
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--hairline);
+}
+.track-times th,
+.track-times td {
+  padding: 4px 0;
+  text-align: right;
+  font-weight: 400;
+  min-width: 0;
+}
+.track-times thead th {
+  color: var(--text-2);
+  font-size: 12px;
+}
+.track-times tbody th {
+  text-align: left;
+  color: var(--text-2);
+  width: 30%;
+}
+.track-times td {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.track-card .small {
+  margin-top: 8px;
+}
+.cam-track {
+  font-size: 13px;
+  line-height: 20px;
+}
+
 /* 44 px hit area around a checkbox in a row (the whole label row is also clickable) */
 .hit {
   display: inline-grid;

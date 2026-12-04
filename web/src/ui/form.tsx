@@ -172,6 +172,30 @@ export function RowCheck({ label, checked, onChange, disabled }: { label: ReactN
   );
 }
 
+/**
+ * An on/off switch row (role="switch") for a setting that deserves more weight than a checkbox. The state is
+ * also spelled out ("On" / "Off") beside the control, so it never relies on position or colour alone.
+ */
+export function RowSwitch({ label, checked, onChange, disabled, hint, className = '' }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; hint?: ReactNode; className?: string }) {
+  const hid = useId();
+  return (
+    <RowField label={label} hint={hint ? <span id={hid}>{hint}</span> : undefined}>
+      {({ id }) => (
+        <span className={`switch-ctl ${className}`}>
+          <span className="switch-state" aria-hidden="true">
+            {checked ? 'On' : 'Off'}
+          </span>
+          {/* The visible label is the row's <label htmlFor>; this one only enlarges the tap area to 44 px and adds no text. */}
+          {/* eslint-disable-next-line jsx-a11y/label-has-associated-control */}
+          <label className="hit switch-hit">
+            <input id={id} className="switch" type="checkbox" role="switch" checked={checked} disabled={disabled} aria-describedby={hint ? hid : undefined} onChange={(e) => onChange(e.target.checked)} />
+          </label>
+        </span>
+      )}
+    </RowField>
+  );
+}
+
 export function RowText({ label, value, onChange, placeholder, error, hint }: { label: ReactNode; value: string; onChange: (v: string) => void; placeholder?: string; error?: string; hint?: ReactNode }) {
   return (
     <RowField label={label} error={error} hint={hint} stacked>

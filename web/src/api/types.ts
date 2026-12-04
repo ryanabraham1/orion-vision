@@ -51,6 +51,27 @@ export type CameraStatus = {
     published: number;
   };
   decoder?: string;
+  /** Temporal tag tracking (additive; absent on a daemon without it). */
+  tracking?: TrackingStatus;
+};
+
+export type TrackingMode = 'full' | 'tracked' | 'fallback_full';
+
+export type DetectTimes = { p50: number; p99: number; n: number };
+
+/** Rates / fractions over the last 1 s, detectUs over the last 5 s; null when there were no frames. Reason strings may be new ones: show them raw. */
+export type TrackingStatus = {
+  enabled: boolean;
+  mode: TrackingMode | null;
+  lastFallbackReason: string | null;
+  trackedFraction: number | null;
+  meanPixelFraction: number | null;
+  numTracks: number;
+  fullScansPerS: number | null;
+  newTags: number;
+  resets: number;
+  lastResetReason: string | null;
+  detectUs: { full: DetectTimes | null; tracked: DetectTimes | null; fallbackFull: DetectTimes | null };
 };
 
 export type Control = {
@@ -89,6 +110,20 @@ export type PoseConfig = {
   maxTagDistanceM: number;
 };
 
+export type TrackingConfig = {
+  enabled: boolean;
+  fullScanInterval: number;
+  scanBands: number;
+  bandOverlapPx: number;
+  roiMargin: number;
+  velocityMargin: number;
+  minRoiPx: number;
+  maxRois: number;
+  maxRoiAreaFraction: number;
+  maxFrameGapUs: number;
+  maxMissedFrames: number;
+};
+
 export type StreamConfig = { maxFps: number; scale: number; quality: number; overlay: boolean };
 
 export type CameraConfig = {
@@ -105,6 +140,8 @@ export type CameraConfig = {
   stream: StreamConfig;
   transferTimeMs?: number; // daemon extra
   lastDevice?: { name: string; usbPath: string }; // daemon extra
+  /** Temporal tag tracking (additive; absent on a daemon without it). */
+  tracking?: TrackingConfig;
 };
 
 export type Camera = {
@@ -151,6 +188,8 @@ export type FrameResult = {
   timingsUs: { decode: number; detect: number; pose: number; total: number };
   captureServerTimeUs?: number; // daemon extra
   timeSynced?: boolean; // daemon extra
+  trackingMode?: TrackingMode; // additive: how this frame was detected
+  pixelFraction?: number; // additive: detector pixels / image pixels
 };
 
 export type RecordingState = {

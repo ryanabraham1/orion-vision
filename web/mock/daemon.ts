@@ -15,6 +15,8 @@ import type {
   LogLine,
   Recording,
   RecordingMeta,
+  TrackingMode,
+  TrackingStatus,
   RecordingState,
   ServerEvent,
   Settings,
@@ -45,6 +47,20 @@ const MODES: VideoMode[] = [
   { width: 1280, height: 800, fps: 120, format: 'MJPG' },
 ];
 
+/** Allowed ranges of CameraConfig.tracking (docs/API.md): [min, max, integer]. Out of range -> 400 naming the field. */
+const TRACKING_RANGES: Record<string, [number, number, boolean]> = {
+  fullScanInterval: [0, 10000, true],
+  scanBands: [0, 64, true],
+  bandOverlapPx: [0, 4096, true],
+  roiMargin: [0, 10, false],
+  velocityMargin: [0, 10, false],
+  minRoiPx: [8, 4096, true],
+  maxRois: [1, 256, true],
+  maxRoiAreaFraction: [0.01, 1, false],
+  maxFrameGapUs: [1000, 10_000_000, true],
+  maxMissedFrames: [0, 1000, true],
+};
+
 function defaultConfig(nick: string, source: string, enabled: boolean): CameraConfig {
   return {
     nickname: nick,
@@ -71,6 +87,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
     },
     pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6 },
     stream: { maxFps: 30, scale: 2, quality: 70, overlay: false },
+    tracking: { enabled: true, fullScanInterval: 0, scanBands: 4, bandOverlapPx: 192, roiMargin: 0.5, velocityMargin: 1.5, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.6, maxFrameGapUs: 100000, maxMissedFrames: 3 },
   };
 }
 
@@ -113,6 +130,9 @@ type Cam = {
   /** Internal: when a solve finishes. */
   solveAt: number | null;
   tagOffset: number;
+  /** Tracking resets since the stream started and the last reason (the daemon's `resets` / `lastResetReason`). */
+  trackResets?: number;
+  trackResetReason?: string;
 };
 
 type FieldStore = FieldLayout & { raw?: unknown };
@@ -141,6 +161,10 @@ export class MockDaemon {
   root: boolean;
   /** When set, the "daemon" is down until this time (ms). */
   downUntil = 0;
+  /** Tests / screenshots: hold every camera in one tracking mode instead of the built-in 20 s cycle. */
+  trackingPin: TrackingMode | null = null;
+  /** Mock only: `false` makes the daemon behave like one without temporal tag tracking (no `tracking` anywhere). */
+  trackingSupported = true;
   restarts = 0;
   /** Requests received, for assertions. */
   calls: { method: string; path: string; body?: unknown }[] = [];
@@ -273,10 +297,61 @@ export class MockDaemon {
     return c.calibrations.find((x) => x.width === m.width && x.height === m.height);
   }
 
+  /**
+   * What temporal tracking is doing right now. A 20 s cycle (shifted per camera): a full scan right after the
+   * stream starts, tracked frames, one fallback full scan when a tag is "lost". No tags in view = full scans
+   * (nothing to follow). `trackingPin` overrides the cycle.
+   */
+  private trackNow(c: Cam, tags: number): { mode: TrackingMode; reason: string | null; tracked: number; pixels: number } {
+    const t = c.config.tracking!;
+    const full = { mode: 'full' as TrackingMode, tracked: 0, pixels: 1 };
+    if (!t.enabled) return { ...full, reason: 'disabled' };
+    const s = (this.now / 1000 + c.phase * 0.5) % 20;
+    const pin = this.trackingPin;
+    const mode: TrackingMode = pin ?? (tags === 0 ? 'full' : s < 1.5 ? 'full' : s >= 15 && s < 16 ? 'fallback_full' : 'tracked');
+    const perFrame = Math.min(0.9, (t.scanBands > 0 ? 1 / t.scanBands : 0) + 0.02 * tags);
+    if (mode === 'tracked') return { mode, reason: null, tracked: 0.94 - 0.02 * Math.sin(this.now / 900), pixels: 0.94 * perFrame + 0.06 };
+    if (mode === 'fallback_full') return { mode, reason: 'tag_lost', tracked: 0.7, pixels: 0.7 * perFrame + 0.3 * 1.15 };
+    return { mode, reason: tags === 0 ? 'no_tracks' : 'first_frame', tracked: tags === 0 ? 0 : 0.3, pixels: 1 };
+  }
+
+  private trackingStatus(c: Cam, live: boolean, tags: number, fps: number): TrackingStatus {
+    const t = c.config.tracking!;
+    const resets = (c.trackResets ?? 1) + Math.floor(this.now / 60000);
+    const resetReason = c.trackResetReason ?? 'stream_start';
+    if (!live) {
+      return { enabled: t.enabled, mode: null, lastFallbackReason: null, trackedFraction: null, meanPixelFraction: null, numTracks: 0, fullScansPerS: null, newTags: 0, resets: 0, lastResetReason: null, detectUs: { full: null, tracked: null, fallbackFull: null } };
+    }
+    const n = this.trackNow(c, tags);
+    const frames5 = Math.round(fps * 5);
+    const split = (share: number) => Math.max(1, Math.round(frames5 * share));
+    return {
+      enabled: t.enabled,
+      mode: n.mode,
+      lastFallbackReason: n.reason,
+      trackedFraction: n.tracked,
+      meanPixelFraction: n.pixels,
+      numTracks: t.enabled ? tags : 0,
+      fullScansPerS: fps * (1 - n.tracked),
+      newTags: Math.floor(this.now / 3000) % 40,
+      resets,
+      lastResetReason: resetReason,
+      detectUs: {
+        full: { p50: 2400, p99: 3150, n: split(t.enabled ? 0.05 : 1) },
+        tracked: t.enabled && n.tracked > 0 ? { p50: 780, p99: 1650, n: split(n.tracked) } : null,
+        fallbackFull: t.enabled && n.mode === 'fallback_full' ? { p50: 3350, p99: 4300, n: split(0.02) } : null,
+      },
+    };
+  }
+
   private camStatus(c: Cam): Camera['status'] {
     const live = c.streaming && c.config.enabled;
     const jitter = (k: number) => Math.sin(this.now / 700 + c.phase + k) * 0.15;
     const tags = live ? sceneTags((Math.floor(this.now / 66) + c.phase) % LOOP_FRAMES, c.tagOffset).length : 0;
+    const fps = live ? 60 - Math.abs(jitter(1)) * 0.5 : 0;
+    const tracking = this.trackingSupported && c.config.tracking ? this.trackingStatus(c, live, tags, fps) : undefined;
+    // tracked frames detect faster than full ones, and the latency breakdown follows
+    const detect = tracking?.mode === 'tracked' ? 0.8 : 2.4;
     return {
       id: c.id,
       nickname: c.config.nickname,
@@ -284,23 +359,26 @@ export class MockDaemon {
       streaming: live,
       error: null,
       mode: live ? c.config.mode : null,
-      fps: live ? 60 - Math.abs(jitter(1)) * 0.5 : 0,
+      fps,
       captureFps: live ? 60 : 0,
       droppedFrames: live ? c.dropped : 0,
       tagsSeen: tags,
       poseValid: live && tags > 0 && !!this.currentCal(c),
       calibrated: !!this.currentCal(c),
       timestampSource: 'kernel',
-      latencyMs: live ? { exposure: 0.4, transfer: 15.5 + jitter(2), decode: 2.9 + jitter(3), detect: 2.4 + jitter(4), pose: 0.15, publish: 0.05, total: 21.4 + jitter(5) } : { exposure: 0, transfer: 0, decode: 0, detect: 0, pose: 0, publish: 0, total: 0 },
+      latencyMs: live ? { exposure: 0.4, transfer: 15.5 + jitter(2), decode: 2.9 + jitter(3), detect: detect + jitter(4), pose: 0.15, publish: 0.05, total: 21.4 - (2.4 - detect) + jitter(5) } : { exposure: 0, transfer: 0, decode: 0, detect: 0, pose: 0, publish: 0, total: 0 },
       latencyP99Ms: live ? 23.8 : 0,
       warnings: [],
       counters: { framesCaptured: Math.floor(this.now / 16), framesProcessed: Math.floor(this.now / 16), corruptFrames: 0, badTimestamps: 0, reconnects: 0, stalls: 0, published: Math.floor(this.now / 16) },
       decoder: 'libjpeg-turbo',
+      ...(tracking ? { tracking } : {}),
     };
   }
 
   private cameraJson(c: Cam): Camera {
-    return { id: c.id, status: this.camStatus(c), config: c.config, configured: c.configured, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
+    const config = structuredClone(c.config);
+    if (!this.trackingSupported) delete config.tracking;
+    return { id: c.id, status: this.camStatus(c), config, configured: c.configured, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
   }
 
   statusJson(): Status {
@@ -418,8 +496,12 @@ export class MockDaemon {
         inLayout: true,
       })),
       robotPose: calibrated && tags.length > 0 && !session ? { x: 5.214 + Math.sin(this.now / 3000) * 0.4, y: 3.087 + Math.cos(this.now / 4000) * 0.3, z: 0, rollDeg: 0, pitchDeg: 0, yawDeg: -24.3 + Math.sin(this.now / 2500) * 6, reprojErrorPx: 0.21, tagsUsed: tags.length, multiTag: tags.length > 1 } : null,
-      timingsUs: { decode: 2900, detect: 2400, pose: 150, total: 5500 },
+      timingsUs: { decode: 2900, detect: this.trackingSupported && this.trackNow(c, tags.length).mode === 'tracked' ? 800 : 2400, pose: 150, total: 5500 },
       timeSynced: true,
+      ...(this.trackingSupported && c.config.tracking ? (() => {
+        const n = this.trackNow(c, tags.length);
+        return { trackingMode: n.mode, pixelFraction: n.mode === 'tracked' ? n.pixels : n.mode === 'full' ? 1 : 1.15 };
+      })() : {}),
     };
   }
 
@@ -738,7 +820,28 @@ export class MockDaemon {
     for (const o of this.cams) if (o !== c && o.config.enabled && o.config.nickname === next.nickname) return err(409, 'conflict', `nickname '${next.nickname}' is already used by camera ${o.id}`);
     if (next.detector.quadDecimate < 1 || next.detector.quadDecimate > 8) return err(400, 'invalid', 'detector.quadDecimate: must be in [1, 8]');
     if (next.pose.tagSizeM < 0.01 || next.pose.tagSizeM > 2) return err(400, 'invalid', 'pose.tagSizeM: must be in [0.01, 2]');
+    if ('tracking' in patch) {
+      const tp = patch.tracking;
+      if (!tp || typeof tp !== 'object' || Array.isArray(tp)) return err(400, 'invalid', 'tracking: must be an object');
+      const raw = tp as Record<string, unknown>;
+      for (const k of Object.keys(raw)) {
+        if (k === 'enabled') {
+          if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.enabled: must be true or false');
+        } else if (TRACKING_RANGES[k]) {
+          const [lo, hi, int] = TRACKING_RANGES[k]!;
+          const v = raw[k];
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi || (int && !Number.isInteger(v))) return err(400, 'invalid', `tracking.${k}: must be ${int ? 'an integer ' : ''}in [${lo}, ${hi}]`);
+        } else {
+          return err(400, 'invalid', `tracking.${k}: unknown field`);
+        }
+      }
+    }
     const wasEnabled = c.config.enabled;
+    if (JSON.stringify(next.tracking) !== JSON.stringify(c.config.tracking)) {
+      // tracking applies live and restarts with a full scan
+      c.trackResets = (c.trackResets ?? 1) + 1;
+      c.trackResetReason = 'tracking_config';
+    }
     c.config = next;
     c.configured = true;
     if (next.enabled && !wasEnabled) {

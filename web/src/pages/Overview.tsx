@@ -10,6 +10,7 @@ import { RecordingBanner } from '../ui/RecordingBanner';
 import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status as StatusLabel } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { href } from '../lib/route';
+import { TrackingLine } from '../ui/TrackingReadout';
 
 const STAGE_NAMES = ['Exposure', 'Transfer', 'Decode', 'Detect', 'Pose + publish'] as const;
 
@@ -71,6 +72,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             {recordingThis && <StatusLabel tone={tone('rec')}>Recording</StatusLabel>}
             {s.timestampSource === 'dequeue' && <StatusLabel tone={tone('warn')}>Timestamps from dequeue</StatusLabel>}
           </div>
+          <TrackingLine tracking={s.tracking} />
           {notes.length > 0 && !offline && (
             <ul className="cam-notes">
               {notes.map((w) => (

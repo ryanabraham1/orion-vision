@@ -8,12 +8,14 @@ import { href, navigate } from '../lib/route';
 import { useUnsavedGuard } from '../lib/guard';
 import { useLive, useOffline } from '../state/context';
 import { useCameras } from '../state/data';
-import { FormScope, NumInput, RowCheck, RowNum, RowSelect, RowText } from '../ui/form';
+import { FormScope, NumInput, RowCheck, RowNum, RowSelect, RowSwitch, RowText } from '../ui/form';
 import { ConfirmDialog } from '../ui/Modal';
 import { Preview } from '../ui/Preview';
 import { DirtyBar } from '../ui/DirtyBar';
 import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
+import { TrackingReadout } from '../ui/TrackingReadout';
+import { TRACKING_FIELDS, trackingOf } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -211,6 +213,8 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const t = draft.robotToCamera;
   const d = draft.detector;
   const p = draft.pose;
+  const supportsTracking = draft.tracking !== undefined; // an older daemon does not send it
+  const tr = trackingOf(draft);
 
   const forget = async () => {
     try {
@@ -247,7 +251,20 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
             </div>
           </Preview>
 
+          <TrackingReadout tracking={status.tracking} streaming={status.streaming} />
+
           <Card title="Detection">
+            {supportsTracking ? (
+              <RowSwitch
+                className="track-switch"
+                label="Tag tracking"
+                checked={tr.enabled}
+                onChange={(v) => set(['tracking', 'enabled'], v)}
+                hint="When on, Orion searches only around tags it already sees and sweeps the rest of the frame in the background. Tags it is following are detected exactly as before; a newly appearing tag can be seen a few frames later. Turn off to scan the whole frame every time."
+              />
+            ) : (
+              <div className="row-note-block small muted">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
+            )}
             <RowSelect
               label="Tag family"
               value={d.family}
@@ -282,6 +299,32 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
               <RowNum label="Sharpening" hint="Decode sharpening." value={d.decodeSharpening} min={0} max={5} decimals={2} onChange={(v) => set(['detector', 'decodeSharpening'], v)} />
               <RowNum label="Blur sigma" value={d.quadSigma} min={-5} max={5} decimals={2} onChange={(v) => set(['detector', 'quadSigma'], v)} />
               <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />
+              {supportsTracking && (
+                <div className="subgroup" role="group" aria-labelledby="track-adv-h">
+                  <h3 id="track-adv-h" className="subhead">
+                    Tag tracking
+                  </h3>
+                  {!tr.enabled && <div className="row-note-block small muted">Tag tracking is switched off, so these values are not used. They are kept.</div>}
+                  {TRACKING_FIELDS.map((f) => (
+                    <RowNum
+                      key={f.key}
+                      label={f.unit ? `${f.label} (${f.unit})` : f.label}
+                      hint={
+                        <>
+                          {f.hint} <span className="range">Range {f.min}–{f.max}.</span>
+                        </>
+                      }
+                      value={tr[f.key]}
+                      min={f.min}
+                      max={f.max}
+                      integer={f.integer}
+                      decimals={f.decimals}
+                      disabled={!tr.enabled}
+                      onChange={(v) => set(['tracking', f.key], v)}
+                    />
+                  ))}
+                </div>
+              )}
             </Disclosure>
           </Card>
           <Card title="Pose">
