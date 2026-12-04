@@ -132,7 +132,7 @@ struct LineFitPt {
 struct QuadScratch {
   Buf<Pt> pts, tmp;
   Buf<float> slope, slope_tmp;
-  Buf<uint32_t> idx, idx_tmp;
+  Buf<uint32_t> idx, idx_tmp, ord, ord_tmp, blk;
   Buf<LineFitPt> lfps;
   Buf<double> errs, errs_tmp;
   Buf<int> maxima;

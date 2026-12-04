@@ -166,17 +166,19 @@ bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, St
           em.emit(c, 2 * lo, 2 * y + 1, hi - lo, 0, g);
         }
         // (-1, 1): x in a, x-1 in b. Upstream skips it when (1, 1) was emitted at x-1
-        // ("connected_last"), which for x-1 in a and x in b is always the case; so only
-        // x == a.x0 and x == b.x1 can survive, and need an explicit check.
+        // ("connected_last"), which for x-1 in a and x in b is always the case, except at the
+        // first scanned column (x-1 = 0 is never scanned); so only x == a.x0, x == b.x1 and
+        // x == xlo can survive, and need an explicit check.
         {
           const int lo = std::max({ax0, bx0 + 1, xlo}), hi = std::min({ax1, bx1 + 1, xhi + 1});
-          const int cand[2] = {ax0, bx1};
-          for (int ci = 0; ci < 2; ++ci) {
+          const int cand[3] = {ax0, bx1, xlo};
+          for (int ci = 0; ci < 3; ++ci) {
             const int x = cand[ci];
-            if (x < lo || x >= hi || (ci == 1 && cand[1] == cand[0])) continue;
+            if (x < lo || x >= hi) continue;
+            if ((ci >= 1 && x == cand[0]) || (ci == 2 && x == cand[1])) continue;  // duplicate
             const bool xm1_in_a = x - 1 >= ax0;
             const bool x_in_b = x < bx1;
-            if (xm1_in_a && x_in_b) continue;  // (1,1) at x-1 was emitted (same pair)
+            if (xm1_in_a && x_in_b && x - 1 >= xlo) continue;  // (1,1) at x-1 was emitted (same pair)
             // Was (1, 1) emitted at x-1? Needs x-1 >= 1, pixel (x-1, y) big & known and pixel
             // (x, y+1) big & known & of the opposite class.
             bool skip = false;

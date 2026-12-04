@@ -1,6 +1,7 @@
 // Adaptive threshold + run extraction + strip-local union-find, fused per horizontal strip so
 // the strip's pixels, tile statistics and bitmasks stay in L1/L2.
 #include <algorithm>
+#include <cstring>
 
 #include "fast/pipeline.h"
 
@@ -78,18 +79,35 @@ int extract_runs(const uint64_t* bits, int words, int w, Run* out, uint16_t colo
 
 }  // namespace
 
+// Upstream's union-find (do_unionfind_line2) only visits pixels x in [1, w-2], linking each to
+// its left, upper and (white only) upper-left / upper-right neighbours. Consequences at the
+// left and right image columns, which we reproduce exactly (runs are split so that column 0
+// and column w-1 are always single-pixel runs):
+//  * column 0: (0,y) joins (1,y) if equal (left link from x=1); (0,y-1) joins (1,y) if both are
+//    white (upper-left link from x=1). There is no vertical link inside column 0.
+//  * column w-1: (w-1,y) is never linked to its own row or the row below. (w-1,y-1) joins
+//    (w-2,y) only through the white upper-right link, which upstream skips when (w-2,y-1) is
+//    white too (assuming the path through (w-2,y-1) -> (w-1,y-1), which does not exist).
+// Everything between columns 1 and w-2 is plain 4- (black) / 8-connectivity (white); upstream's
+// skipped links there are redundant.
 void union_rows(SegState& seg, int y) {
-  const Run* P = seg.runs.data() + static_cast<size_t>(y - 1) * seg.w;
-  const Run* C = seg.runs.data() + static_cast<size_t>(y) * seg.w;
+  const int w = seg.w;
+  const Run* P = seg.runs.data() + static_cast<size_t>(y - 1) * w;
+  const Run* C = seg.runs.data() + static_cast<size_t>(y) * w;
   const int np = static_cast<int>(seg.row_len[y - 1]), nc = static_cast<int>(seg.row_len[y]);
-  const uint32_t pb = static_cast<uint32_t>(y - 1) * seg.w, cb = static_cast<uint32_t>(y) * seg.w;
+  const uint32_t pb = static_cast<uint32_t>(y - 1) * w, cb = static_cast<uint32_t>(y) * w;
   uint32_t* parent = seg.parent.data();
-  int j0 = 0;
-  for (int i = 0; i < np; ++i) {
+  // Interior run ranges (excluding the column-0 / column-(w-1) single-pixel runs).
+  const int pi0 = (np > 0 && P[0].x1 == 1) ? 1 : 0;
+  const int pi1 = (np > pi0 && P[np - 1].x0() == w - 1) ? np - 1 : np;
+  const int ci0 = (nc > 0 && C[0].x1 == 1) ? 1 : 0;
+  const int ci1 = (nc > ci0 && C[nc - 1].x0() == w - 1) ? nc - 1 : nc;
+  int j0 = ci0;
+  for (int i = pi0; i < pi1; ++i) {
     const Run a = P[i];
     const int ax0 = a.x0(), ax1 = a.x1;
-    while (j0 < nc && C[j0].x1 < ax0) ++j0;
-    for (int j = j0; j < nc; ++j) {
+    while (j0 < ci1 && C[j0].x1 < ax0) ++j0;
+    for (int j = j0; j < ci1; ++j) {
       const Run c = C[j];
       const int cx0 = c.x0();
       if (cx0 > ax1) break;
@@ -99,6 +117,12 @@ void union_rows(SegState& seg, int y) {
       unite(parent, pb + i, cb + j);
     }
   }
+  // (0,y-1) white -- (1,y) white.
+  if (pi0 == 1 && P[0].white() && ci0 < ci1 && C[ci0].x0() == 1 && C[ci0].white()) unite(parent, pb, cb + ci0);
+  // (w-1,y-1) white -- (w-2,y) white, unless (w-2,y-1) is white.
+  if (pi1 == np - 1 && P[np - 1].white() && ci1 > ci0 && C[ci1 - 1].x1 == w - 1 && C[ci1 - 1].white() &&
+      !(pi1 > pi0 && P[pi1 - 1].x1 == w - 1 && P[pi1 - 1].white()))
+    unite(parent, pb + np - 1, cb + ci1 - 1);
 }
 
 void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff, int y0, int y1, SegState& seg,
@@ -165,6 +189,19 @@ void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff,
     while (i < nw && j < nb) out[n++] = (W[i].x0() < B[j].x0()) ? W[i++] : B[j++];
     while (i < nw) out[n++] = W[i++];
     while (j < nb) out[n++] = B[j++];
+    // Columns 0 and w-1 become single-pixel runs (upstream border connectivity, see union_rows).
+    // Splitting a run longer than one pixel never exceeds the w-entry row capacity.
+    if (n > 0 && out[n - 1].x1 == w && out[n - 1].x0() < w - 1) {
+      out[n] = Run{static_cast<uint16_t>((w - 1) | (out[n - 1].x0c & 0x8000)), static_cast<uint16_t>(w)};
+      out[n - 1].x1 = static_cast<uint16_t>(w - 1);
+      ++n;
+    }
+    if (n > 0 && out[0].x0() == 0 && out[0].x1 > 1) {
+      std::memmove(out + 1, out, static_cast<size_t>(n) * sizeof(Run));
+      out[0] = Run{out[1].x0c, 1};
+      out[1].x0c = static_cast<uint16_t>(1 | (out[1].x0c & 0x8000));
+      ++n;
+    }
     seg.row_len[y] = static_cast<uint32_t>(n);
     const uint32_t base = static_cast<uint32_t>(y) * w;
     uint32_t* parent = seg.parent.data() + base;
@@ -173,6 +210,8 @@ void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff,
       parent[r] = base + r;
       size[r] = 0;
     }
+    // (0,y) -- (1,y): the only link of column 0 within a row.
+    if (n > 1 && out[0].x1 == 1 && out[1].x0() == 1 && out[0].white() == out[1].white()) parent[1] = base;
     if (y > y0) union_rows(seg, y);
   }
   // Compress so every run points directly at its strip-local root.
