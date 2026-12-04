@@ -96,7 +96,16 @@ class FastBackend final : public Backend {
   void detect(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
               DetectorTimings& t) override {
     if (num_rois == 0) {
-      run(img, 0, 0, img.width, img.height, out, t);
+      run(img, 0, 0, img.width, img.height, out, t, nullptr);
+      return;
+    }
+    if (exact_supported()) {
+      // Windows run in full-frame coordinates: tags far enough inside a window come out
+      // bit-identical to the full-frame result; the rest are reported too (public ROI API).
+      unprov_.clear();
+      detect_exact(img, rois, num_rois, out, unprov_, t);
+      for (const Detection& d : unprov_) out.push_back(d);
+      dedup_detections(out);
       return;
     }
     const int align = 4 * std::max(1, static_cast<int>(std::ceil(decimate_)));
@@ -108,7 +117,7 @@ class FastBackend final : public Backend {
       y0 -= y0 % align;
       if (x1 - x0 < 10 || y1 - y0 < 10) continue;
       DetectorTimings ti{};
-      run(img, x0, y0, x1 - x0, y1 - y0, out, ti);
+      run(img, x0, y0, x1 - x0, y1 - y0, out, ti, nullptr);
       acc.preprocess_us += ti.preprocess_us;
       acc.threshold_us += ti.threshold_us;
       acc.segment_us += ti.segment_us;
@@ -124,7 +133,69 @@ class FastBackend final : public Backend {
     dedup_detections(out);
   }
 
+  bool exact_supported() const override { return decimate_ == 1.0f && cfg_.quad_sigma == 0.0f; }
+
+  void detect_exact(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
+                    std::vector<Detection>& unprovable, DetectorTimings& t) override {
+    DetectorTimings acc{};
+    for (size_t i = 0; i < num_rois; ++i) {
+      // Outwards to the 4-px tile grid so every full tile of the window is a full-frame tile.
+      int x0 = std::clamp(rois[i].x0, 0, img.width), x1 = std::clamp(rois[i].x1, 0, img.width);
+      int y0 = std::clamp(rois[i].y0, 0, img.height), y1 = std::clamp(rois[i].y1, 0, img.height);
+      x0 -= x0 % 4;
+      y0 -= y0 % 4;
+      x1 = std::min(img.width, (x1 + 3) / 4 * 4);
+      y1 = std::min(img.height, (y1 + 3) / 4 * 4);
+      if (x1 - x0 < 10 || y1 - y0 < 10) continue;
+      DetectorTimings ti{};
+      run(img, x0, y0, x1 - x0, y1 - y0, out, ti, &unprovable);
+      acc.preprocess_us += ti.preprocess_us;
+      acc.threshold_us += ti.threshold_us;
+      acc.segment_us += ti.segment_us;
+      acc.quads_us += ti.quads_us;
+      acc.refine_us += ti.refine_us;
+      acc.decode_us += ti.decode_us;
+      acc.num_clusters += ti.num_clusters;
+      acc.num_quads += ti.num_quads;
+      acc.num_points += ti.num_points;
+      acc.capped |= ti.capped;
+    }
+    t = acc;
+  }
+
  private:
+  // Exact window mode: is the cluster with this key provably identical to its full-frame
+  // counterpart? Window border bands (seg_.band_*) are "unknown" pixels, so a component that
+  // stays >= 5 px from a band side ("closed") is the same set of pixels as in the full frame.
+  // For a cluster (A, B): A must be closed and deep (>= kDeep px from band sides), so every
+  // opposite-class component adjacent to A that reaches a band is large (> 25 px, upstream's
+  // minimum) and therefore appears as a cluster key (A, X). If B is closed, (A, B) is exact. If B
+  // is open it may be larger in the full frame, but its pixels next to A are the same as long as
+  // no other open component X touches A (in the full frame X could be part of B). See DESIGN §10.
+  bool provable_cluster(uint64_t key, int w, int h) const {
+    constexpr int kClosed = 5, kDeep = 32;
+    const SegState& g = seg_;
+    auto inside = [&](uint32_t r, int m) {
+      return (!g.band_l || g.bx0[r] >= m) && (!g.band_r || g.bx1[r] <= w - 1 - m) && (!g.band_t || g.by0[r] >= m) &&
+             (!g.band_b || g.by1[r] <= h - 1 - m);
+    };
+    const uint32_t a = static_cast<uint32_t>(key), b = static_cast<uint32_t>(key >> 32);
+    const bool ca = inside(a, kClosed), cb = inside(b, kClosed);
+    if (ca && cb) return true;
+    auto ok = [&](uint32_t A, uint32_t B, bool cB) {
+      if (!inside(A, kDeep)) return false;
+      if (cB) return true;
+      for (size_t i = 0; i < clusters_.size(); ++i) {
+        const uint64_t k = clusters_[i].key;
+        const uint32_t p = static_cast<uint32_t>(k), q = static_cast<uint32_t>(k >> 32);
+        const uint32_t other = p == A ? q : (q == A ? p : ~0u);
+        if (other != ~0u && other != B && !inside(other, kClosed)) return false;
+      }
+      return true;
+    };
+    return ok(a, b, cb) || ok(b, a, ca);
+  }
+
   struct Worker {
     ThreshScratch ts;
     PairMap map;
@@ -222,11 +293,18 @@ class FastBackend final : public Backend {
   }
 
   // ---- main pipeline -------------------------------------------------------------------------
+  // `unprov` != nullptr: exact window mode (see detect_exact); requires exact_supported().
   void run(const ImageU8& img, int ox, int oy, int width, int height, std::vector<Detection>& out,
-           DetectorTimings& t) {
+           DetectorTimings& t, std::vector<Detection>* unprov) {
     t = DetectorTimings{};
     if (width < 10 || height < 10 || !img.data) return;
+    const bool exact = unprov != nullptr;
     const Img full{img.data + static_cast<ptrdiff_t>(oy) * img.stride + ox, width, height, img.stride};
+    const Img G{img.data, img.width, img.height, img.stride};  // full frame (exact mode coordinates)
+    seg_.band_l = exact && ox > 0 ? 4 : 0;
+    seg_.band_t = exact && oy > 0 ? 4 : 0;
+    seg_.band_r = exact && ox + width < img.width ? 4 : 0;
+    seg_.band_b = exact && oy + height < img.height ? 4 : 0;
     auto t0 = Clock::now();
     const Img im = preprocess(full);
     t.preprocess_us = us_since(t0);
@@ -251,6 +329,10 @@ class FastBackend final : public Backend {
     pool_.run(nstrips, [&](int s, int) {
       resolve_strip(seg_, s * kStripRows, std::min(h, (s + 1) * kStripRows));
     });
+    if (exact) {
+      seg_.ensure_bbox();
+      component_bboxes(seg_);
+    }
     const size_t per_strip_cap = std::max<size_t>(65536, 4 * kMaxPointsPerFrame * kStripRows / h);
     pool_.run(nstrips, [&](int s, int wi) {
       const int y0 = s * kStripRows, y1 = std::min(h, y0 + kStripRows);
@@ -328,9 +410,17 @@ class FastBackend final : public Backend {
       uint32_t* cur = sp.cursor.data();
       const EPt* p = sp.pts.data();
       Pt* dst = points_.data();
+      // Exact mode: full-frame coordinates (half-pixel units), so every later float operation
+      // sees the same numbers as in a full-frame run.
+      const uint16_t dx = static_cast<uint16_t>(exact ? 2 * ox : 0), dy = static_cast<uint16_t>(exact ? 2 * oy : 0);
       for (size_t i = 0, n = sp.pts.size(); i < n; ++i) {
         const uint32_t c = p[i].cluster;
-        if (cur[c] != ~0u) dst[cur[c]++] = p[i].p;
+        if (cur[c] != ~0u) {
+          Pt q = p[i].p;
+          q.x = static_cast<uint16_t>(q.x + dx);
+          q.y = static_cast<uint16_t>(q.y + dy);
+          dst[cur[c]++] = q;
+        }
       }
     });
     t.segment_us = us_since(t0);
@@ -350,7 +440,7 @@ class FastBackend final : public Backend {
       for (int i = i0; i < i1; ++i) {
         const Cluster& c = clusters_[valid_[i]];
         QuadSlot& qs = quads_[i];
-        qs.ok = fit_quad(im, points_.data() + c.offset, static_cast<int>(c.count), qp_, workers_[wi].qs, qs.q);
+        qs.ok = fit_quad(exact ? G : im, points_.data() + c.offset, static_cast<int>(c.count), qp_, workers_[wi].qs, qs.q);
       }
     });
     qidx_.clear();
@@ -381,18 +471,35 @@ class FastBackend final : public Backend {
           }
         }
         DetSlot& ds = dets_[i];
-        ds.ok = refine_and_decode(full, *fam_, table_, dp_, q, ds.d);
+        ds.ok = refine_and_decode(exact ? G : full, *fam_, table_, dp_, q, ds.d);
         if (!ds.ok) continue;
         // Upstream (+0.5) -> OpenCV convention, then into full-image coordinates.
-        to_opencv(ds.d, ox, oy);
+        if (exact) to_opencv(ds.d, 0, 0);
+        else to_opencv(ds.d, ox, oy);
       }
     });
     t.decode_us = us_since(t0);
 
     // 9. collect (cluster order) + de-duplicate
     const size_t first = out.size();
-    for (int i = 0; i < nq; ++i)
-      if (dets_[i].ok) out.push_back(dets_[i].d);
+    if (exact) {
+      // Provable detections go to `out`; a provable one that overlaps another detection of the
+      // same id in this window is demoted (the full frame's dedup could pick the other one).
+      tmp_.clear();
+      prov_.clear();
+      for (int i = 0; i < nq; ++i) {
+        if (!dets_[i].ok) continue;
+        tmp_.push_back(dets_[i].d);
+        prov_.push(!t.capped && provable_cluster(clusters_[valid_[qidx_[i]]].key, w, h) ? 1 : 0);
+      }
+      for (size_t i = 0; i < tmp_.size(); ++i)
+        for (size_t j = 0; j < tmp_.size() && prov_[i]; ++j)
+          if (j != i && tmp_[j].id == tmp_[i].id && quads_overlap(tmp_[i].corners, tmp_[j].corners)) prov_[i] = 0;
+      for (size_t i = 0; i < tmp_.size(); ++i) (prov_[i] ? out : *unprov).push_back(tmp_[i]);
+    } else {
+      for (int i = 0; i < nq; ++i)
+        if (dets_[i].ok) out.push_back(dets_[i].d);
+    }
     if (out.size() - first > 1) {
       // Dedup only among this run's detections (ROI runs are reconciled by the caller).
       tmp_.assign(out.begin() + static_cast<long>(first), out.end());
@@ -452,7 +559,8 @@ class FastBackend final : public Backend {
   Buf<QuadSlot> quads_;
   Buf<DetSlot> dets_;
   Buf<uint8_t> dec_, blur_, line_;
-  std::vector<Detection> tmp_;
+  std::vector<Detection> tmp_, unprov_;
+  Vec<uint8_t> prov_;
 };
 
 }  // namespace

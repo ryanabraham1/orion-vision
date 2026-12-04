@@ -7,6 +7,7 @@
 #include <string>
 
 #include "orion/detector.h"
+#include "orion/tracking.h"
 
 namespace orion::tools {
 
@@ -42,6 +43,34 @@ inline bool apply_opt(DetectorConfig& c, const std::string& list) {
   while (pos <= list.size()) {
     const size_t comma = std::min(list.find(',', pos), list.size());
     if (!apply_one_opt(c, list.substr(pos, comma - pos))) return false;
+    pos = comma + 1;
+  }
+  return true;
+}
+
+/// Tracking options: enabled interval bands overlap roi_margin vel_margin min_roi max_rois
+/// max_area max_gap_us max_missed (comma-separated key=value).
+inline bool apply_tracking_opt(TrackingConfig& c, const std::string& list) {
+  size_t pos = 0;
+  while (pos <= list.size()) {
+    const size_t comma = std::min(list.find(',', pos), list.size());
+    const std::string kv = list.substr(pos, comma - pos);
+    const auto eq = kv.find('=');
+    if (eq == std::string::npos) return false;
+    const std::string k = kv.substr(0, eq);
+    const double d = std::atof(kv.c_str() + eq + 1);
+    if (k == "enabled") c.enabled = d != 0;
+    else if (k == "interval") c.full_scan_interval = static_cast<int>(d);
+    else if (k == "bands") c.scan_bands = static_cast<int>(d);
+    else if (k == "overlap") c.band_overlap_px = static_cast<int>(d);
+    else if (k == "roi_margin") c.roi_margin = static_cast<float>(d);
+    else if (k == "vel_margin") c.velocity_margin = static_cast<float>(d);
+    else if (k == "min_roi") c.min_roi_px = static_cast<float>(d);
+    else if (k == "max_rois") c.max_rois = static_cast<int>(d);
+    else if (k == "max_area") c.max_roi_area_fraction = static_cast<float>(d);
+    else if (k == "max_gap_us") c.max_frame_gap_us = static_cast<int64_t>(d);
+    else if (k == "max_missed") c.max_missed_frames = static_cast<int>(d);
+    else return false;
     pos = comma + 1;
   }
   return true;

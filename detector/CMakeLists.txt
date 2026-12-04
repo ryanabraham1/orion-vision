@@ -126,6 +126,7 @@ target_link_libraries(orion_apriltag_upstream PUBLIC Threads::Threads m)
 # ---------------------------------------------------------------------------------------------
 set(_hd_src
   src/detector.cpp
+  src/tracking.cpp
   src/reference_backend.cpp
   src/tag_family.cpp
   src/common.cpp)

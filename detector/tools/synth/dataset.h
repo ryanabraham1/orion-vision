@@ -48,6 +48,11 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out);
 /// 6-8 tags), "far" (8 small tags), "empty" (FRC-like background, no tags).
 bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, int width, int height, Frame& out);
 
+/// FRC-like background with clutter on an image of any size (used for sequence panoramas):
+/// the bench scenes' background; clutter density per 1600x1200 area: light (15-30 shapes) or
+/// heavy (120-200 shapes, as the "clutter" bench scene).
+void render_background(ImageF& img, const Camera& cam, std::mt19937_64& r, bool heavy);
+
 /// Text GT file I/O (one header line + one line per tag).
 bool write_gt(const char* path, const Frame& f);
 bool read_gt(const char* path, Frame& f);

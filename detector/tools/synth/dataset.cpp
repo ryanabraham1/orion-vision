@@ -390,6 +390,13 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out) {
   degrade_and_quantize(f, m, r, out.img, out.gt);
 }
 
+void render_background(ImageF& img, const Camera& cam, Rng& r, bool heavy) {
+  background(img, r);
+  const double scale = static_cast<double>(img.width) * img.height / (1600.0 * 1200.0);
+  const int n = heavy ? uint_(r, 120, 200) : uint_(r, 15, 30);
+  add_clutter(img, cam, r, static_cast<int>(n * scale + 0.5), heavy);
+}
+
 bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, int width, int height, Frame& out) {
   Rng r(seed * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(index) * 0xD1B54A32D192ED03ull + 777);
   FrameMeta& m = out.meta;

@@ -1,6 +1,7 @@
 // Internal backend interface shared by the reference (upstream wrapper) and fast detectors.
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "orion/detector.h"
@@ -17,9 +18,24 @@ class Backend {
   /// Filtering (margin / ids / min side) and final sorting are done by the caller.
   virtual void detect(const ImageU8& img, const Roi* rois, size_t num_rois,
                       std::vector<Detection>& out, DetectorTimings& t) = 0;
+
+  /// Exact window mode (temporal tracking). True if supported for the current configuration
+  /// (fast backend, no decimation, no blur).
+  virtual bool exact_supported() const { return false; }
+  /// Run inside each window (rounded outwards to the 4-px threshold tile grid, clamped to the
+  /// image) in full-frame coordinates. Detections that are provably bit-identical to the
+  /// full-frame result are appended to `out` (sub-pixel refined, not filtered / sorted); the
+  /// others (whose clusters may differ from the full frame near the window border) go to
+  /// `unprovable` without sub-pixel refinement, as hints only. Timings are summed over windows.
+  virtual void detect_exact(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
+                            std::vector<Detection>& unprovable, DetectorTimings& t) {
+    (void)img, (void)rois, (void)num_rois, (void)out, (void)unprovable, (void)t;
+  }
 };
 
 std::unique_ptr<Backend> make_reference_backend();
+/// Create / reconfigure the backend for `cfg` (resolves Default and ORION_DETECTOR_BACKEND).
+void apply_backend_config(const DetectorConfig& cfg, std::unique_ptr<Backend>& backend, DetectorBackend& kind);
 std::unique_ptr<Backend> make_fast_backend();  // nullptr if not compiled in
 
 // ---- helpers shared by backends (common.cpp) -------------------------------------------------

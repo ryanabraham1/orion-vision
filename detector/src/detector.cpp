@@ -45,6 +45,23 @@ DetectorBackend resolve_backend(DetectorBackend requested) {
 
 }  // namespace
 
+namespace detail {
+void apply_backend_config(const DetectorConfig& c, std::unique_ptr<Backend>& backend, DetectorBackend& kind) {
+  const DetectorBackend want = resolve_backend(c.backend);
+  if (!backend || want != kind) {
+    backend.reset();
+    if (want == DetectorBackend::Fast) backend = make_fast_backend();
+    if (!backend) {
+      backend = make_reference_backend();
+      kind = DetectorBackend::Reference;
+    } else {
+      kind = DetectorBackend::Fast;
+    }
+  }
+  backend->configure(c);
+}
+}  // namespace detail
+
 struct Detector::Impl {
   DetectorConfig cfg;
   DetectorBackend kind = DetectorBackend::Reference;
@@ -53,18 +70,7 @@ struct Detector::Impl {
 
   void apply(const DetectorConfig& c) {
     cfg = c;
-    const DetectorBackend want = resolve_backend(c.backend);
-    if (!backend || want != kind) {
-      backend.reset();
-      if (want == DetectorBackend::Fast) backend = detail::make_fast_backend();
-      if (!backend) {
-        backend = detail::make_reference_backend();
-        kind = DetectorBackend::Reference;
-      } else {
-        kind = DetectorBackend::Fast;
-      }
-    }
-    backend->configure(cfg);
+    detail::apply_backend_config(c, backend, kind);
   }
 };
 

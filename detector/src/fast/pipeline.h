@@ -18,8 +18,18 @@ struct SegState {
   Buf<uint32_t> root;          // flattened root (same indexing)
   Buf<uint32_t> size;          // component pixel count (valid at root indices)
   Buf<uint32_t> row_len;       // runs per row
+  // Exact window mode (tracking): pixels within band_* of these window sides are forced to
+  // "unknown" after classification, because their threshold (tile dilation) or connectivity
+  // (image-border rules) would differ from the full frame. 0 = side is an image edge / normal run.
+  int band_l = 0, band_r = 0, band_t = 0, band_b = 0;
+  // Component bounding boxes (inclusive, window-local), valid at root indices; exact mode only.
+  Buf<uint16_t> bx0, bx1, by0, by1;
   void ensure(int w_, int h_);
+  void ensure_bbox();
 };
+
+/// Exact mode: bounding box of every component (serial; windows are small).
+void component_bboxes(SegState& seg);
 
 /// Scratch for one strip's thresholding.
 struct ThreshScratch {

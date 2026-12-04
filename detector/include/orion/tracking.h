@@ -54,19 +54,22 @@ struct TrackingConfig {
   /// sees them partially (which seeds a window for the next frame) or by the next full scan.
   int band_overlap_px = 192;
 
-  /// Window around each predicted tag: the predicted quad's bounding box grown by
-  /// roi_margin * (tag side) + velocity_margin * (predicted motion since the last detection, px)
-  /// + an exactness pad the library adds internally (pixels the detector needs around a tag to
-  /// prove identity with the full frame).
-  float roi_margin = 0.5f;
-  float velocity_margin = 1.5f;
+  /// Window around each predicted tag (constant-velocity prediction of its corners): the union of
+  /// the last and the predicted quad's bounding boxes, grown by
+  ///   roi_margin * (tag side) + velocity_margin * (predicted motion, px)
+  ///   + 4 * (displacement of the last observed acceleration over the interval)
+  ///   + an exactness pad the library adds internally (40 px the detector needs around a tag to
+  ///     prove identity with the full frame).
+  /// A window too small only costs a same-frame full re-run (TagLost), never a lost tag.
+  float roi_margin = 0.25f;
+  float velocity_margin = 0.25f;
   /// Windows smaller than this (per side, px) are grown to it.
   float min_roi_px = 64.0f;
   /// More windows than this (after merging overlaps) => full scan.
   int max_rois = 32;
-  /// If the windows (plus the band) cover more than this fraction of the image, a full scan is
-  /// cheaper and is used instead.
-  float max_roi_area_fraction = 0.6f;
+  /// If the windows (not counting the band) cover more than this fraction of the image, a full
+  /// scan is used instead.
+  float max_roi_area_fraction = 0.5f;
 
   /// Timestamp gap (current - previous) above which predictions are not trusted and a full scan
   /// runs. Timestamps going backwards also force a full scan.
@@ -150,6 +153,16 @@ class TrackingDetector {
   /// Detector timings of the most recent call, summed over everything it ran.
   const DetectorTimings& last_timings() const;
   const TrackingFrameInfo& last_frame_info() const;
+
+  /// Search geometry of the most recent call, for display (e.g. drawn on the dashboard preview):
+  /// the windows actually searched (after merging and clamping; full-resolution pixels, half-open
+  /// [x0,x1) x [y0,y1), before the internal outward rounding to the 4-px tile grid), excluding the
+  /// scan band. Empty on Full frames; on FallbackFull frames, the windows that were tried before
+  /// the full re-run. Valid until the next detect() / set_*() / reset(); no allocation.
+  const std::vector<Roi>& last_rois() const;
+  /// The rotating scan band searched on the most recent call (full image width); false if none
+  /// (Full frames, scan_bands == 0, or a fallback decided before any window ran).
+  bool last_band(Roi& band) const;
 
   DetectorBackend backend() const;
   const char* backend_name() const;

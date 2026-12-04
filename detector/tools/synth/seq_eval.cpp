@@ -1,0 +1,128 @@
+#include "seq_eval.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <map>
+
+namespace orion::synth {
+
+bool same_detection(const Detection& a, const Detection& b) {
+  return a.id == b.id && a.hamming == b.hamming && a.decision_margin == b.decision_margin &&
+         std::memcmp(a.corners, b.corners, sizeof a.corners) == 0 &&
+         std::memcmp(a.center, b.center, sizeof a.center) == 0 &&
+         std::memcmp(a.homography, b.homography, sizeof a.homography) == 0;
+}
+
+void SeqStats::add(const SeqStats& o) {
+  frames += o.frames;
+  for (int i = 0; i < 3; ++i) mode_count[i] += o.mode_count[i];
+  for (int i = 0; i < 13; ++i) reason_count[i] += o.reason_count[i];
+  tracked_lost += o.tracked_lost;
+  lost_genuine += o.lost_genuine;
+  lost_window += o.lost_window;
+  not_identical += o.not_identical;
+  full_tags += o.full_tags;
+  both_tags += o.both_tags;
+  delays.insert(delays.end(), o.delays.begin(), o.delays.end());
+  never_found += o.never_found;
+  never_found_len.insert(never_found_len.end(), o.never_found_len.begin(), o.never_found_len.end());
+  pixel_fraction_sum += o.pixel_fraction_sum;
+  rois_sum += o.rois_sum;
+  full_us.insert(full_us.end(), o.full_us.begin(), o.full_us.end());
+  track_us.insert(track_us.end(), o.track_us.begin(), o.track_us.end());
+  modes.insert(modes.end(), o.modes.begin(), o.modes.end());
+  for (const auto& n : o.notes)
+    if (notes.size() < 20) notes.push_back(n);
+}
+
+void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const TrackingConfig& tc, SeqStats& st) {
+  SequenceRenderer seq(spec);
+  Detector full(cfg);
+  TrackingDetector trk(cfg, tc);
+  Gray8 img;
+  std::vector<Detection> fd, td, prev_td;
+  struct Episode {
+    int start = -1;
+    bool done = false;
+  };
+  std::map<int, Episode> ep;  // by id (ids are unique within a sequence)
+  using Clock = std::chrono::steady_clock;
+  for (int i = 0; i < seq.frames(); ++i) {
+    seq.render(i, img);
+    auto t0 = Clock::now();
+    full.detect(img.view(), fd);
+    auto t1 = Clock::now();
+    trk.detect(img.view(), seq.timestamp_us(i), td);
+    auto t2 = Clock::now();
+    st.full_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
+    st.track_us.push_back(std::chrono::duration<double, std::micro>(t2 - t1).count());
+    const TrackingFrameInfo& fi = trk.last_frame_info();
+    ++st.frames;
+    ++st.mode_count[static_cast<int>(fi.mode)];
+    ++st.reason_count[static_cast<int>(fi.reason)];
+    st.modes.push_back(static_cast<uint8_t>(fi.mode));
+    st.pixel_fraction_sum += fi.pixel_fraction;
+    st.rois_sum += fi.num_rois;
+    char note[256];
+    // (b) identity of everything the tracker reports.
+    for (const Detection& d : td) {
+      bool ok = false;
+      for (const Detection& f : fd) ok = ok || same_detection(d, f);
+      if (!ok) {
+        ++st.not_identical;
+        std::snprintf(note, sizeof note, "%s/%s seed %llu frame %d: tag %d not identical to full frame (mode %s)",
+                      spec.scene.c_str(), spec.motion.c_str(), (unsigned long long)spec.seed, i, d.id,
+                      tracking_mode_name(fi.mode));
+        if (st.notes.size() < 20) st.notes.push_back(note);
+      }
+    }
+    // (a) and new-tag delays.
+    auto has = [](const std::vector<Detection>& v, int id) {
+      for (const Detection& d : v)
+        if (d.id == id) return true;
+      return false;
+    };
+    for (const Detection& f : fd) {
+      ++st.full_tags;
+      const bool in_t = has(td, f.id);
+      st.both_tags += in_t;
+      Episode& e = ep[f.id];
+      if (e.start < 0) e = Episode{i, false};
+      if (!e.done && in_t) {
+        st.delays.push_back(i - e.start);
+        e.done = true;
+      }
+      if (!in_t && has(prev_td, f.id)) {
+        ++st.tracked_lost;
+        std::snprintf(note, sizeof note, "%s/%s seed %llu frame %d: tracked tag %d lost (mode %s, reason %s)",
+                      spec.scene.c_str(), spec.motion.c_str(), (unsigned long long)spec.seed, i, f.id,
+                      tracking_mode_name(fi.mode), tracking_fallback_name(fi.reason));
+        if (st.notes.size() < 20) st.notes.push_back(note);
+      }
+    }
+    for (auto& [id, e] : ep) {
+      if (e.start >= 0 && !has(fd, id)) {
+        if (!e.done) {
+          ++st.never_found;
+          st.never_found_len.push_back(i - e.start);
+        }
+        e = Episode{};
+      }
+    }
+    if (fi.mode == TrackingMode::FallbackFull &&
+        (fi.reason == TrackingFallback::TagLost || fi.reason == TrackingFallback::NotProvable)) {
+      bool gone = false;
+      for (const Detection& p : prev_td) gone = gone || !has(fd, p.id);
+      ++(gone ? st.lost_genuine : st.lost_window);
+    }
+    prev_td = td;
+  }
+  for (auto& [id, e] : ep)
+    if (e.start >= 0 && !e.done) {
+      ++st.never_found;
+      st.never_found_len.push_back(seq.frames() - e.start);
+    }
+}
+
+}  // namespace orion::synth

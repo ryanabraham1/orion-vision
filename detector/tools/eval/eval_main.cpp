@@ -16,6 +16,7 @@
 
 #include "config_opts.h"
 #include "eval.h"
+#include "seq_eval.h"
 
 using namespace orion;
 using namespace orion::synth;
@@ -46,7 +47,126 @@ void usage(const char* argv0) {
 }
 }  // namespace
 
+// ---- --sequence: temporal tracking vs per-frame full detection --------------------------------
+double pct(std::vector<int> v, double p) {
+  if (v.empty()) return 0;
+  std::sort(v.begin(), v.end());
+  return v[std::min(v.size() - 1, static_cast<size_t>(p * (v.size() - 1) + 0.5))];
+}
+double pctd(std::vector<double> v, double p) {
+  if (v.empty()) return 0;
+  std::sort(v.begin(), v.end());
+  return v[std::min(v.size() - 1, static_cast<size_t>(p * (v.size() - 1) + 0.5))];
+}
+
+void print_seq_stats(const char* name, const SeqStats& s, double fps) {
+  std::printf("%-16s frames %5d | modes full %4d tracked %4d fallback %4d | px %.3f rois %.1f | tags %6d both %6d | "
+              "LOST %d NOT-IDENTICAL %d | new-tag delay (frames) n %d p50 %.0f p95 %.0f max %.0f (max %.0f ms) never %d\n",
+              name, s.frames, s.mode_count[0], s.mode_count[1], s.mode_count[2],
+              s.frames ? s.pixel_fraction_sum / s.frames : 0.0, s.frames ? s.rois_sum / s.frames : 0.0, s.full_tags,
+              s.both_tags, s.tracked_lost, s.not_identical, static_cast<int>(s.delays.size()), pct(s.delays, 0.5),
+              pct(s.delays, 0.95), pct(s.delays, 1.0), pct(s.delays, 1.0) * 1000.0 / fps, s.never_found);
+}
+
+int run_sequences(int argc, char** argv) {
+  int count = 4, frames = 120, jobs = static_cast<int>(std::thread::hardware_concurrency());
+  uint64_t seed = 1;
+  bool gate = false;
+  std::vector<std::string> scenes{"typical", "clutter"}, motions{"drive", "spin", "mixed"};
+  DetectorConfig cfg;
+  cfg.backend = DetectorBackend::Fast;
+  TrackingConfig tc;
+  auto split = [](const std::string& s) {
+    std::vector<std::string> v;
+    size_t p = 0;
+    while (p <= s.size()) {
+      const size_t c = std::min(s.find(',', p), s.size());
+      v.push_back(s.substr(p, c - p));
+      p = c + 1;
+    }
+    return v;
+  };
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
+    if (a == "--sequence") continue;
+    else if (a == "--seq-count") count = std::atoi(next().c_str());
+    else if (a == "--seq-frames") frames = std::atoi(next().c_str());
+    else if (a == "--seq-scenes") scenes = split(next());
+    else if (a == "--seq-motions") motions = split(next());
+    else if (a == "--seed") seed = std::strtoull(next().c_str(), nullptr, 10);
+    else if (a == "--jobs") jobs = std::max(1, std::atoi(next().c_str()));
+    else if (a == "--gate") gate = true;
+    else if (a == "--a") { if (!tools::apply_opt(cfg, next())) return 2; }
+    else if (a == "--t") { if (!tools::apply_tracking_opt(tc, next())) return 2; }
+    else {
+      std::fprintf(stderr,
+                   "usage: %s --sequence [--seq-count N] [--seq-frames F] [--seq-scenes typical,clutter]\n"
+                   "          [--seq-motions drive,spin,mixed,static] [--seed S] [--jobs J] [--gate]\n"
+                   "          [--a key=val] (detector) [--t key=val] (tracking: enabled interval bands overlap\n"
+                   "          roi_margin vel_margin min_roi max_rois max_area max_gap_us max_missed)\n",
+                   argv[0]);
+      return 2;
+    }
+  }
+  struct Job {
+    SequenceSpec spec;
+    SeqStats st;
+  };
+  std::vector<Job> jobs_v;
+  for (const auto& sc : scenes)
+    for (const auto& mo : motions)
+      for (int k = 0; k < count; ++k) {
+        Job j;
+        j.spec.scene = sc;
+        j.spec.motion = mo;
+        j.spec.seed = seed * 1000 + static_cast<uint64_t>(k);
+        j.spec.frames = frames;
+        jobs_v.push_back(j);
+      }
+  std::atomic<int> nxt{0};
+  std::vector<std::thread> th;
+  for (int j = 0; j < jobs; ++j)
+    th.emplace_back([&]() {
+      for (int i; (i = nxt++) < static_cast<int>(jobs_v.size());)
+        eval_sequence(jobs_v[i].spec, cfg, tc, jobs_v[i].st);
+    });
+  for (auto& t : th) t.join();
+  std::printf("tracking: enabled %d interval %d bands %d overlap %d roi_margin %.2f vel_margin %.2f max_missed %d | "
+              "%d sequences x %d frames @60 fps, 1600x1200\n",
+              tc.enabled, tc.full_scan_interval, tc.scan_bands, tc.band_overlap_px, tc.roi_margin, tc.velocity_margin,
+              tc.max_missed_frames, static_cast<int>(jobs_v.size()), frames);
+  SeqStats total;
+  for (const auto& sc : scenes)
+    for (const auto& mo : motions) {
+      SeqStats s;
+      for (const auto& j : jobs_v)
+        if (j.spec.scene == sc && j.spec.motion == mo) s.add(j.st);
+      print_seq_stats((sc + "/" + mo).c_str(), s, 60.0);
+      total.add(s);
+    }
+  print_seq_stats("ALL", total, 60.0);
+  std::printf("tag_lost/not_provable re-runs: tag really gone %d, window too small / unprovable %d\n", total.lost_genuine,
+              total.lost_window);
+  std::printf("fallback reasons:");
+  for (int r = 1; r < 13; ++r)
+    if (total.reason_count[r]) std::printf(" %s %d", tracking_fallback_name(static_cast<TrackingFallback>(r)), total.reason_count[r]);
+  std::printf("\n");
+  std::vector<double> tf, tt;
+  for (size_t i = 0; i < total.modes.size(); ++i) (total.modes[i] == 1 ? tt : tf).push_back(total.track_us[i]);
+  std::printf("time per frame (us, %d parallel jobs: relative only): full-frame detector p50 %.0f p99 %.0f | tracker "
+              "all p50 %.0f p99 %.0f max %.0f | tracked frames p50 %.0f, full/fallback frames p50 %.0f\n",
+              jobs, pctd(total.full_us, 0.5), pctd(total.full_us, 0.99), pctd(total.track_us, 0.5),
+              pctd(total.track_us, 0.99), pctd(total.track_us, 1.0), pctd(tt, 0.5), pctd(tf, 0.5));
+  for (const auto& n : total.notes) std::printf("  %s\n", n.c_str());
+  const bool pass = total.tracked_lost == 0 && total.not_identical == 0;
+  std::printf("TRACKING CHECK: %s\n", pass ? "PASS (0 tracked tags lost, all reported tags bit-identical)" : "FAIL");
+  return gate && !pass ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i)
+    if (std::strcmp(argv[i], "--sequence") == 0) return run_sequences(argc, argv);
   Opts o;
   o.a.backend = DetectorBackend::Fast;
   o.b.backend = DetectorBackend::Reference;

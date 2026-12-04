@@ -12,7 +12,7 @@ if(TARGET libjpeg-turbo::turbojpeg-static)
 else()
   message(STATUS "orion_synth: no libjpeg-turbo, JPEG degradation disabled")
 endif()
-target_sources(orion_synth PRIVATE synth/dataset.cpp synth/eval.cpp)
+target_sources(orion_synth PRIVATE synth/dataset.cpp synth/eval.cpp synth/sequence.cpp synth/seq_eval.cpp)
 
 add_executable(orion-dataset eval/dataset_main.cpp)
 target_link_libraries(orion-dataset PRIVATE orion_synth)

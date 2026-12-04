@@ -21,6 +21,50 @@ void SegState::ensure(int w_, int h_) {
   row_len.reserve_discard(static_cast<size_t>(h));
 }
 
+void SegState::ensure_bbox() {
+  const size_t nruns = static_cast<size_t>(w) * h;
+  bx0.reserve_discard(nruns);
+  bx1.reserve_discard(nruns);
+  by0.reserve_discard(nruns);
+  by1.reserve_discard(nruns);
+}
+
+void component_bboxes(SegState& seg) {
+  const uint32_t* root = seg.root.data();
+  uint16_t *X0 = seg.bx0.data(), *X1 = seg.bx1.data(), *Y0 = seg.by0.data(), *Y1 = seg.by1.data();
+  for (int y = 0; y < seg.h; ++y) {
+    const uint32_t base = static_cast<uint32_t>(y) * seg.w;
+    for (uint32_t r = 0; r < seg.row_len[y]; ++r) {
+      const uint32_t c = root[base + r];
+      X0[c] = Y0[c] = 0xFFFF;
+      X1[c] = Y1[c] = 0;
+    }
+  }
+  for (int y = 0; y < seg.h; ++y) {
+    const uint32_t base = static_cast<uint32_t>(y) * seg.w;
+    const Run* R = seg.runs.data() + base;
+    for (uint32_t r = 0; r < seg.row_len[y]; ++r) {
+      const uint32_t c = root[base + r];
+      X0[c] = std::min<uint16_t>(X0[c], static_cast<uint16_t>(R[r].x0()));
+      X1[c] = std::max<uint16_t>(X1[c], static_cast<uint16_t>(R[r].x1 - 1));
+      Y0[c] = std::min<uint16_t>(Y0[c], static_cast<uint16_t>(y));
+      Y1[c] = std::max<uint16_t>(Y1[c], static_cast<uint16_t>(y));
+    }
+  }
+}
+
+namespace {
+// Clear bits [a, b) of a row mask.
+inline void clear_bits(uint64_t* m, int a, int b) {
+  for (int x = a; x < b;) {
+    const int wi = x >> 6, bi = x & 63, n = std::min(64 - bi, b - x);
+    const uint64_t mask = (n == 64) ? ~uint64_t{0} : (((uint64_t{1} << n) - 1) << bi);
+    m[wi] &= ~mask;
+    x += n;
+  }
+}
+}  // namespace
+
 void ThreshScratch::ensure(int w) {
   const size_t tw = static_cast<size_t>(w / 4 + 1);
   for (int i = 0; i < 3; ++i) {
@@ -178,6 +222,17 @@ void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff,
     uint64_t* wb = seg.wbits.data() + static_cast<size_t>(y) * seg.words;
     uint64_t* bb = seg.bbits.data() + static_cast<size_t>(y) * seg.words;
     k.classify(im.buf + static_cast<ptrdiff_t>(y) * im.stride, thr, valid, w, wb, bb);
+    if (seg.band_t | seg.band_b | seg.band_l | seg.band_r) {  // exact window mode
+      if (y < seg.band_t || y >= h - seg.band_b) {
+        std::memset(wb, 0, sizeof(uint64_t) * static_cast<size_t>(seg.words));
+        std::memset(bb, 0, sizeof(uint64_t) * static_cast<size_t>(seg.words));
+      } else {
+        clear_bits(wb, 0, seg.band_l);
+        clear_bits(bb, 0, seg.band_l);
+        clear_bits(wb, w - seg.band_r, w);
+        clear_bits(bb, w - seg.band_r, w);
+      }
+    }
 
     // Runs of both classes, merged in x order.
     const int nw = extract_runs(wb, seg.words, w, ts.wr.data(), 0x8000);
