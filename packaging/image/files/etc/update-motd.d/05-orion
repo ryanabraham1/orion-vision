@@ -1,0 +1,7 @@
+#!/bin/sh
+# Orion Vision login banner
+ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+echo
+echo "  Orion Vision  -  dashboard: http://$(hostname).local:5800/  ${ip:+(or http://$ip:5800/)}"
+[ -r /etc/orion-image-release ] && echo "  image: $(sed -n 's/^ORION_IMAGE_VERSION=//p' /etc/orion-image-release)   set team IP: sudo orion-set-ip <team>   (change the default password: passwd)"
+echo

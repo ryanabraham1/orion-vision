@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# orion-set-ip: set the Ethernet address of this Orion Vision coprocessor.
+#
+#   sudo orion-set-ip 1234        static 10.12.34.11/24, gateway 10.12.34.1 (FRC convention)
+#   sudo orion-set-ip dhcp        DHCP (the image default)
+#   orion-set-ip show             print the current setting
+#
+# Options: --dry-run (print the config, change nothing), --no-apply (write the file,
+# do not run `netplan apply`), --match PATTERN (interface name pattern, default "e*").
+#
+# Both modes also keep an IPv4 link-local (169.254.x.x) address so the device stays
+# reachable by cable or via orion.local even when no DHCP server answers.
+set -euo pipefail
+
+NETPLAN_FILE="${ORION_NETPLAN_FILE:-/etc/netplan/50-orion.yaml}"
+MATCH="e*"
+DRY=0
+APPLY=1
+MODE=""
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage 0 ;;
+    --dry-run) DRY=1 ;;
+    --no-apply) APPLY=0 ;;
+    --match) shift; MATCH="${1:?--match needs a value}" ;;
+    show|dhcp) MODE="$1" ;;
+    *[!0-9]*|"") echo "orion-set-ip: unknown argument '$1'" >&2; usage 2 ;;
+    *) MODE="team:$1" ;;
+  esac
+  shift
+done
+[ -n "$MODE" ] || usage 2
+
+if [ "$MODE" = show ]; then
+  if [ -f "$NETPLAN_FILE" ]; then cat "$NETPLAN_FILE"; else echo "(no $NETPLAN_FILE; using the base image's network config)"; fi
+  command -v ip >/dev/null && ip -br -4 addr show 2>/dev/null || true
+  exit 0
+fi
+
+render() {
+  cat <<Y
+# Written by orion-set-ip. Edit with care; re-run orion-set-ip to change it.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    orion-eth:
+      match:
+        name: "$MATCH"
+      optional: true
+      link-local: [ ipv4 ]
+Y
+  if [ "$MODE" = dhcp ]; then
+    cat <<Y
+      dhcp4: true
+      dhcp6: false
+Y
+  else
+    cat <<Y
+      dhcp4: false
+      dhcp6: false
+      addresses: [ $ADDR/24 ]
+      routes:
+        - to: default
+          via: $GW
+Y
+  fi
+}
+
+if [ "$MODE" != dhcp ]; then
+  TEAM="${MODE#team:}"
+  # FRC convention: team TEAM -> 10.TE.AM.x with TE = TEAM / 100, AM = TEAM % 100
+  if [ "$TEAM" -lt 1 ] || [ "$TEAM" -gt 25599 ]; then
+    echo "orion-set-ip: team number must be 1..25599" >&2; exit 2
+  fi
+  TE=$((10#$TEAM / 100)); AM=$((10#$TEAM % 100))
+  ADDR="10.$TE.$AM.11"; GW="10.$TE.$AM.1"
+fi
+
+if [ "$DRY" = 1 ]; then render; exit 0; fi
+[ "$(id -u)" = 0 ] || { echo "orion-set-ip: run with sudo" >&2; exit 1; }
+
+install -d "$(dirname "$NETPLAN_FILE")"
+tmp="$(mktemp "${NETPLAN_FILE}.XXXXXX")"
+render > "$tmp"
+chmod 600 "$tmp"
+mv -f "$tmp" "$NETPLAN_FILE"
+
+if [ "$MODE" = dhcp ]; then echo "Set: DHCP (plus link-local fallback)."
+else echo "Set: static $ADDR/24, gateway $GW (plus link-local fallback)."; fi
+
+if [ "$APPLY" = 1 ] && [ -d /run/systemd/system ]; then
+  echo "Applying with netplan. An SSH session over Ethernet will drop; reconnect at the new address."
+  netplan apply
+else
+  echo "Written to $NETPLAN_FILE. It takes effect at the next boot (or run: sudo netplan apply)."
+fi

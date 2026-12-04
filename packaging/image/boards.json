@@ -1,0 +1,41 @@
+{
+  "_comment": "Pinned base images. All come from PhotonVision/opi-image-generator release v2027.0.1 (Armbian build framework, Debian 13 trixie, vendor kernel 6.1.172, 'minimal' = CLI only, bootloader from Joshua Riek's ubuntu-rockchip). SHA-256 values are the ones published next to each asset in that release. Never change a url without changing its sha256.",
+  "base_release_url": "https://github.com/PhotonVision/opi-image-generator/releases/download/v2027.0.1",
+  "boards": [
+    {
+      "id": "orangepi5",
+      "name": "Orange Pi 5",
+      "default": true,
+      "file": "Armbian-unofficial_26.8.8_Orangepi5_trixie_vendor_6.1.172_minimal.img.xz",
+      "sha256": "51d7bdfac123d214e6570f8074ac46b05503442cd145664bcd789fe93d31b21e"
+    },
+    {
+      "id": "orangepi5b",
+      "name": "Orange Pi 5B",
+      "default": true,
+      "file": "Armbian-unofficial_26.8.8_Orangepi5b_trixie_vendor_6.1.172_minimal.img.xz",
+      "sha256": "f52ecc80b0b6226b4a2507b9a9813f7e8b3b7506ebc77a6ee686a83164e0a889"
+    },
+    {
+      "id": "orangepi5plus",
+      "name": "Orange Pi 5 Plus",
+      "default": false,
+      "file": "Armbian-unofficial_26.8.8_Orangepi5-plus_trixie_vendor_6.1.172_minimal.img.xz",
+      "sha256": "387f4d8bb5993d410bfc14cd57786e5b9a7fe2ce33ce42e93178a6a92f2e7e3c"
+    },
+    {
+      "id": "orangepi5pro",
+      "name": "Orange Pi 5 Pro",
+      "default": false,
+      "file": "Armbian-unofficial_26.8.8_Orangepi5pro_trixie_vendor_6.1.172_minimal.img.xz",
+      "sha256": "0f7e3dc2693f2a4c386d512566bbc89af6a6bb9a4d620ec2a6acdfd33ca9bdca"
+    },
+    {
+      "id": "orangepi5max",
+      "name": "Orange Pi 5 Max",
+      "default": false,
+      "file": "Armbian-unofficial_26.8.8_Orangepi5-max_trixie_vendor_6.1.172_minimal.img.xz",
+      "sha256": "f1c9ba08b6cf613d3971874690e32afaa53d552fa8a4330f7979747b61383324"
+    }
+  ]
+}
