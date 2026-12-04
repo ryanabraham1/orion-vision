@@ -18,6 +18,14 @@ import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
 
+/**
+ * A device the daemon found but nobody has set up. The daemon's `configured` flag says so; on an older daemon
+ * that does not send it, fall back to "not enabled".
+ */
+export function isNewCamera(c: Camera): boolean {
+  return c.configured === undefined ? !c.config.enabled : !c.configured;
+}
+
 function modeKey(m: VideoMode): string {
   return `${m.width}x${m.height}@${m.fps}:${m.format}`;
 }
@@ -210,7 +218,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
       setConfirmForget(false);
       notify('success', `Forgot ${base.nickname}`);
       navigate('cameras');
-      onSaved({ ...cam, config: { ...base, enabled: false } });
+      onSaved({ ...cam, configured: false, config: { ...base, enabled: false } });
     } catch (e) {
       setForgetError(errorMessage(e));
     }
@@ -446,7 +454,7 @@ export default function Cameras({ routeId }: { routeId?: string }) {
   useDocumentTitle('Cameras');
   const { cameras, loading, error, reload, setData } = useCameras();
   const liveStatus = useLive((s) => s.status);
-  const sel = cameras?.find((c) => c.id === routeId) ?? (routeId ? undefined : cameras?.find((c) => c.config.enabled) ?? cameras?.[0]);
+  const sel = cameras?.find((c) => c.id === routeId) ?? (routeId ? undefined : cameras?.find((c) => c.config.enabled) ?? cameras?.find((c) => !isNewCamera(c)) ?? cameras?.[0]);
 
   const replace = useCallback(
     (updated: Camera) => {
@@ -462,7 +470,7 @@ export default function Cameras({ routeId }: { routeId?: string }) {
         sub="Video, exposure and mounting for each camera"
         primary={
           sel && sel.config.enabled ? (
-            <LinkButton variant="primary" href={href('calibration', sel.id)}>
+            <LinkButton variant="primary" href={href('calibration', sel.id)} needsDaemon>
               Calibrate
             </LinkButton>
           ) : undefined
@@ -492,15 +500,17 @@ export default function Cameras({ routeId }: { routeId?: string }) {
           <div className="tiles" role="group" aria-label="Cameras">
             {cameras.map((c) => {
               const live = liveStatus?.cameras.find((x) => x.id === c.id) ?? c.status;
-              const configured = c.config.enabled;
+              const isNew = isNewCamera(c);
               return (
-                <button key={c.id} type="button" className={`tile ${configured ? '' : 'dashed'}`} aria-pressed={sel?.id === c.id} onClick={() => navigate('cameras', c.id)}>
+                <button key={c.id} type="button" className={`tile ${isNew ? 'dashed' : ''}`} aria-pressed={sel?.id === c.id} onClick={() => navigate('cameras', c.id)}>
                   <span className="t1">
-                    <span>{configured ? c.config.nickname : 'New camera found'}</span>
-                    {configured ? (
+                    <span>{isNew ? 'New camera found' : c.config.nickname}</span>
+                    {isNew ? (
+                      <span className="warn small">Not set up</span>
+                    ) : c.config.enabled ? (
                       <span className="num live-dim">{fmtNum(live.fps, 1)} fps</span>
                     ) : (
-                      <span className="warn small">Not set up</span>
+                      <span className="muted small">Disabled</span>
                     )}
                   </span>
                   <span className="t2">{[c.device.name || null, shortPath(c.device.usbPath)].filter(Boolean).join(' · ') || c.id}</span>
@@ -512,10 +522,10 @@ export default function Cameras({ routeId }: { routeId?: string }) {
             Cameras are remembered by the USB port they are plugged into. Moving a cable to another port shows up here as a new camera.
           </div>
           {sel ? (
-            sel.config.enabled ? (
-              <CameraEditor key={sel.id} cam={sel} onSaved={replace} />
-            ) : (
+            isNewCamera(sel) ? (
               <SetupCard key={sel.id} cam={sel} onSaved={replace} />
+            ) : (
+              <CameraEditor key={sel.id} cam={sel} onSaved={replace} />
             )
           ) : (
             <div className="after-tiles">

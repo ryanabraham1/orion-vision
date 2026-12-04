@@ -402,10 +402,13 @@ p {
 }
 
 /* bottom slot for the unsaved-changes bar: sticky at the viewport edge */
-.dirty-slot {
+.dock {
   position: sticky;
   bottom: 0;
   z-index: 30;
+  pointer-events: none;
+}
+.dirty-slot {
   padding: 0 clamp(16px, 3vw, 40px);
   pointer-events: none;
 }
@@ -932,10 +935,13 @@ p {
   border-color: var(--bad);
 }
 ::placeholder {
-  /* >= 4.5:1 on the input background in both themes; italic tells it apart from a typed value */
+  /* >= 4.5:1 on the input background in both themes. One style everywhere: italic Inter, so it never looks like
+     a typed value, whether the field itself is set in Inter or in the mono font. */
   color: var(--placeholder);
   opacity: 1;
   font-style: italic;
+  font-family: var(--font-ui);
+  font-variant-numeric: normal;
 }
 .input:disabled,
 .select:disabled {
@@ -1166,9 +1172,21 @@ input:disabled {
 
 /* ---------- disconnected: nothing that was live may still look live ---------- */
 
+/* Values are still read while stale, so text keeps its contrast: it turns neutral grey (>= 4.5:1 on the card in both
+   themes) and only fills, bars, swatches and the map shapes fade. */
 .shell[data-stale] .live-dim,
 .shell[data-stale] .card.live > :not(.card-head):not(.stale-tag) {
-  opacity: 0.55;
+  color: var(--text-2);
+}
+.shell[data-stale] .live-dim :where(.big, .num, .mono, .val, .legend span, .kv > span, .cap),
+.shell[data-stale] .card.live :where(.big, .num, .mono, .val, .kv > span, .cap, .views-line span, .vrow, .status) {
+  color: var(--text-2);
+}
+.shell[data-stale] :is(.bar, .stagebar, .core-strip, .progress, .sw, .errbars, .coverage-grid) {
+  opacity: 0.45;
+}
+.shell[data-stale] .fieldmap svg :is(path, circle, rect, polygon) {
+  opacity: 0.45;
 }
 .stale-tag {
   font-weight: 500;
@@ -1314,7 +1332,8 @@ input:disabled {
   white-space: nowrap;
 }
 .cam-card .video {
-  height: 300px;
+  aspect-ratio: 4 / 3;
+  max-height: 420px;
 }
 .cam-body {
   padding: 20px;
@@ -1428,7 +1447,7 @@ input:disabled {
   grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   margin-top: 24px;
-  align-items: stretch;
+  align-items: start;
 }
 .ov-grid > .card {
   display: flex;
@@ -1439,13 +1458,12 @@ input:disabled {
 }
 .ov-grid > .card > .kv,
 .ov-grid .kv-block > .kv {
-  flex: 1 1 auto;
-  min-height: 40px;
+  flex: none;
+  min-height: var(--row-h);
 }
 .ov-grid .kv-block {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
   margin-top: 4px;
 }
 .ov-pose {
@@ -1654,6 +1672,15 @@ input:disabled {
   gap: 8px;
   font-weight: 500;
 }
+.tile .t1 > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tile .t1 .num,
+.tile .t1 .small {
+  flex: none;
+  white-space: nowrap;
+}
 .tile .t1 .num {
   font-weight: 400;
 }
@@ -1854,8 +1881,8 @@ input:disabled {
 }
 .vgrid {
   display: grid;
-  grid-template-columns: 36px 56px minmax(0, 1fr) 44px;
-  gap: 8px;
+  grid-template-columns: 30px 54px minmax(0, 1fr) 44px;
+  gap: 6px;
   align-items: center;
 }
 .vrow {
@@ -1863,11 +1890,23 @@ input:disabled {
   border-top: 1px solid var(--hairline);
   font-size: 13px;
 }
+/* A highlighted row gets 10 px of inline padding and the same negative margin: its text stays on the card's text
+   edge while the background has room around it. The list pads itself by 10 px so the scroll box does not clip it. */
 .vrow[data-rejected='true'] {
   background: var(--fill);
+  margin: 0 -10px;
+  padding: 0 10px;
+}
+.verr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
 }
 .vgroup {
   display: flex;
+  padding-right: 0;
   align-items: center;
   min-height: 28px;
   border-top: 1px solid var(--hairline);
@@ -1876,15 +1915,10 @@ input:disabled {
   color: var(--text-2);
 }
 .vtag {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-bottom: 8px;
-  font-size: 13px;
-}
-.vrow[data-rejected='true'] {
-  align-content: center;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--warn);
 }
 .vhead {
   height: 28px;
@@ -1893,8 +1927,8 @@ input:disabled {
 }
 .vlist {
   list-style: none;
-  margin: 0;
-  padding: 0;
+  margin: 0 -10px;
+  padding: 0 10px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -1937,8 +1971,19 @@ table.t td {
   white-space: nowrap;
   height: 52px;
 }
-table.t tr[data-selected='true'] {
+/* the selected row's highlight reaches 10 px past the text on both sides; the wrapper pads itself so the scroll box keeps it */
+.table-wrap {
+  margin: 0 -10px;
+  padding: 0 10px;
+}
+table.t tr[data-selected='true'] td {
   background: var(--fill);
+}
+table.t tr[data-selected='true'] td:first-child {
+  box-shadow: -10px 0 0 var(--fill);
+}
+table.t tr[data-selected='true'] td:last-child {
+  box-shadow: 10px 0 0 var(--fill);
 }
 table.t td.actions {
   text-align: right;
@@ -1971,9 +2016,9 @@ table.t td:last-child {
 }
 .rec-item[data-selected='true'] {
   background: var(--fill);
-  margin: 0 -20px;
-  padding-left: 20px;
-  padding-right: 20px;
+  margin: 0 -10px;
+  padding-left: 10px;
+  padding-right: 10px;
 }
 .ri-l1,
 .ri-l2,
@@ -2220,8 +2265,17 @@ body:has(.dirty-bar) .toasts {
 
 .cards-cam {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
+}
+@media (min-width: 740px) {
+  .cards-cam {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* a lone camera does not stretch over the whole row: its picture would be mostly bars */
+  .cards-cam > :only-child {
+    max-width: 560px;
+  }
 }
 
 /* ---------- touch and small screens: 44 px targets ---------- */
@@ -2273,9 +2327,6 @@ body:has(.dirty-bar) .toasts {
   .metric .big {
     font-size: 26px;
   }
-  .cam-card .video {
-    height: 220px;
-  }
   .cam-edit-video {
     height: 300px;
   }
@@ -2299,5 +2350,123 @@ body:has(.dirty-bar) .toasts {
   }
   .dirty-bar .grow {
     grid-column: 1 / -1;
+  }
+}
+
+/* ---------- phones: the disconnected banner is one compact line docked above the bottom edge ----------
+   It sits in the bottom dock (just above the unsaved-changes bar when there is one), so it never covers the page title
+   or the primary action at the top, and it takes no layout space, so nothing moves when it appears. */
+@media (max-width: 899px) {
+  .banner-slot {
+    position: relative;
+    top: auto;
+    z-index: auto;
+    height: 0;
+  }
+  .banner {
+    top: auto;
+    bottom: 8px;
+    left: 12px;
+    right: 12px;
+    flex-wrap: nowrap;
+    gap: 8px;
+    height: 40px;
+    padding: 0 0 0 12px;
+    border-radius: 8px;
+    white-space: nowrap;
+    pointer-events: auto;
+  }
+  .banner .banner-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .banner .b-long {
+    display: none;
+  }
+  /* a plain "Retry" with a real 44 px hit area that overflows the 40 px bar by 2 px on each side */
+  .banner .btn {
+    flex: none;
+    min-height: 44px;
+    margin: -2px 0;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 8px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+/* robot connection: every address the daemon tries, one compact row each */
+.cand-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.cand-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 0;
+  border-top: 1px solid var(--hairline);
+  font-size: 13px;
+  line-height: 20px;
+}
+.cand:first-child {
+  border-top: 0;
+}
+.cand-host {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cand-state {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0 10px;
+  text-align: right;
+}
+@media (max-width: 479px) {
+  .cand {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cand-state {
+    justify-content: flex-start;
+    text-align: left;
+  }
+}
+
+.stale-tag {
+  --st-fs: 13px;
+  --st-lh: 20px;
+}
+.cam-state .stale-tag {
+  --st-fs: 15px;
+  --st-lh: 22px;
+}
+@media (max-width: 479px) {
+  /* the short form is drawn from data-short with the same font and line height, so the label is exactly as tall as
+     the long one; the full text stays in the DOM for assistive technology */
+  .stale-tag .st-full[data-short] {
+    font-size: 0;
+    line-height: 0;
+  }
+  .stale-tag .st-full[data-short]::after {
+    content: attr(data-short);
+    display: block;
+    font-size: var(--st-fs);
+    line-height: var(--st-lh);
   }
 }

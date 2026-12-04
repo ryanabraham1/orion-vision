@@ -159,6 +159,8 @@ export const api = {
   startCalibration: (id: string, board: CalibrationBoard, autoCapture: boolean) =>
     request<CalibrationSession>(`/cameras/${enc(id)}/calibration/session`, { method: 'POST', body: { board, autoCapture } }),
   calibrationSession: (id: string, o?: Sig) => request<CalibrationSession>(`/cameras/${enc(id)}/calibration/session`, o),
+  setAutoCapture: (id: string, autoCapture: boolean) =>
+    request<CalibrationSession>(`/cameras/${enc(id)}/calibration/session`, { method: 'PUT', body: { autoCapture } }),
   captureCalibration: (id: string) =>
     request<CalibrationSession>(`/cameras/${enc(id)}/calibration/session/capture`, { method: 'POST' }),
   removeCapture: (id: string, captureId: number) =>

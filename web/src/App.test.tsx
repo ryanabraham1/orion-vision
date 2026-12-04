@@ -176,9 +176,9 @@ describe('recordings', () => {
     expect(daemon.recordings.find((r) => r.id === '20261122-153000')).toBeUndefined();
   });
 
-  it('shows the log sync offset from the sidecar of the selected recording', async () => {
+  it('shows the log sync offset (video start in robot time) of the selected recording', async () => {
     await setup({ hash: '#/recordings' });
-    expect(await screen.findByLabelText('Offset 31.184 s')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Offset 31.201 s')).toBeInTheDocument();
     expect(screen.getByText(/6 recordings/)).toBeInTheDocument();
   });
 
@@ -317,7 +317,7 @@ describe('calibration flow', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove view 2' })).not.toBeInTheDocument());
     expect(front(daemon).session!.captures.map((c) => c.id)).toEqual([1, 3]);
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel calibration' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Discard views' }));
     expect(await screen.findByRole('button', { name: 'Start calibration' })).toBeInTheDocument();
     expect(front(daemon).session).toBeNull();
   });

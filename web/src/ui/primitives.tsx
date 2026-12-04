@@ -19,13 +19,20 @@ export function Status({ tone, children }: { tone: Tone; children: ReactNode }) 
   );
 }
 
-/** Neutral "Stale · last update 12 s ago" label that replaces status chips while the connection is down. */
+/**
+ * Neutral "Stale · last update 12 s ago" label that replaces status chips while the connection is down.
+ * On very narrow phones CSS shows the shorter "Stale · 12 s ago" (data-short) instead, so the label never wraps onto a second line
+ * (which would make the card taller the moment the connection drops).
+ */
 export function StaleTag() {
-  const { text } = useStale();
+  const { text, agoS } = useStale();
+  const short = agoS != null && agoS < 3600 ? text.replace('last update ', '') : undefined;
   return (
     <span className="status neutral stale-tag" role="status">
       <StatusDot tone="neutral" />
-      <span>{text}</span>
+      <span className="st-full" data-short={short}>
+        {text}
+      </span>
     </span>
   );
 }

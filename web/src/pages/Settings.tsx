@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, errorMessage, urls } from '../api/client';
-import type { FieldLayout, LogLevel, LogLine, Settings } from '../api/types';
+import { ApiError, api, errorMessage, urls } from '../api/client';
+import type { FieldLayout, LogLevel, LogLine, NetworkInterface, NtCandidate, Settings, Status as StatusT } from '../api/types';
 import { fmtUptime } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { useLive, useLiveStore } from '../state/context';
@@ -11,8 +11,71 @@ import { Button, Card, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHe
 import { useToast } from '../ui/Toasts';
 import { TimeSyncRows } from './Overview';
 
+/** WPILib's 10.TE.AM.2 for a team number: no leading zeros (254 -> 10.2.54.2, 5 -> 10.0.5.2). */
 export function ntAddressForTeam(team: number): string {
   return `10.${Math.floor(team / 100)}.${team % 100}.2`;
+}
+
+export function validTeam(text: string): number | null {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= 25599 ? n : null;
+}
+
+const isNumericHost = (h: string) => /^[\d.]+$/.test(h) || h.includes(':');
+
+/** The daemon refused the robot address: that message belongs under the field, not in the unsaved bar. */
+const isNtError = (e: unknown) => e instanceof ApiError && e.status === 400 && /ntServer/i.test(e.message);
+
+function fmtLink(n: NetworkInterface): string {
+  const state = n.operstate === 'up' ? 'Up' : n.operstate === 'down' ? 'Down' : 'Unknown';
+  if (n.operstate !== 'up' || n.speedMbps == null) return state;
+  return `${state}, ${n.speedMbps >= 1000 ? `${n.speedMbps / 1000} Gbit/s` : `${n.speedMbps} Mbit/s`}`;
+}
+
+/** Every robot address the daemon tries, with a text state (and the last error) per candidate: never colour alone. */
+export function CandidateList({ candidates }: { candidates: NtCandidate[] }) {
+  return (
+    <ul className="cand-list" aria-label="Robot addresses tried">
+      {candidates.map((c) => (
+        <li key={`${c.host}:${c.port}`} className="cand" data-connected={c.connected || undefined}>
+          <span className={`cand-host ${isNumericHost(c.host) ? 'mono' : ''}`}>
+            {c.host}
+            {c.port !== 5810 && <span className="mono">:{c.port}</span>}
+            {c.address && c.address !== c.host && <span className="small muted mono"> {c.address}</span>}
+          </span>
+          <span className="cand-state">
+            {c.connected ? (
+              <Status tone="ok">Connected</Status>
+            ) : (
+              <>
+                <Status tone="neutral">Not connected</Status>
+                {c.lastError && <span className="small muted">{c.lastError}</span>}
+              </>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function NetworkRows({ status }: { status: StatusT }) {
+  const nics = status.system.network ?? [];
+  return (
+    <>
+      {nics.map((n) => (
+        <div key={n.name} className="nic">
+          <Kv k={`${n.name} address`}>{n.ipv4.length + n.ipv6.length === 0 ? '—' : [...n.ipv4, ...n.ipv6].map((a) => <div key={a}>{a}</div>)}</Kv>
+          <Kv k={`${n.name} link`} ui>
+            {fmtLink(n)}
+          </Kv>
+          <Kv k={`${n.name} MAC`}>{n.mac || '—'}</Kv>
+        </div>
+      ))}
+    </>
+  );
 }
 
 export type SettingsForm = { team: string; ntServer: string; hostname: string; fieldLayout: string };
@@ -150,17 +213,28 @@ export default function SettingsPage() {
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [confirmError, setConfirmError] = useState<string | undefined>(undefined);
   const [pendingImport, setPendingImport] = useState<File | null>(null);
+  // The daemon validates the robot address too: its 400 message is shown under the field until the text changes.
+  const [ntRejected, setNtRejected] = useState<{ value: string; message: string } | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const layoutRef = useRef<HTMLInputElement>(null);
 
   const errors = form ? validateSettings(form) : {};
+  const serverNtError = form && ntRejected && ntRejected.value === form.ntServer ? ntRejected.message : undefined;
+  if (serverNtError && !errors.ntServer) errors.ntServer = serverNtError;
   const dirty = !!(base && form && JSON.stringify(toForm(base)) !== JSON.stringify(form));
   const valid = Object.keys(errors).length === 0;
   useUnsavedGuard(dirty);
 
   const [save, saving] = useAction(async () => {
     if (!form) return;
-    const s = await api.saveSettings(settingsPatch(form));
+    let s: Settings;
+    try {
+      s = await api.saveSettings(settingsPatch(form));
+    } catch (e) {
+      if (isNtError(e)) setNtRejected({ value: form.ntServer, message: (e as ApiError).message });
+      throw e;
+    }
+    setNtRejected(null);
     settings.setData(s);
     notify('success', 'Settings saved');
   });
@@ -211,8 +285,10 @@ export default function SettingsPage() {
 
   const selectedLayout = fields.data?.find((l) => l.name === form?.fieldLayout);
   const canDeleteLayout = !!selectedLayout && !selectedLayout.builtin && selectedLayout.name !== base?.fieldLayout;
-  const derived = form && /^\d+$/.test(form.team) && Number(form.team) >= 1 && Number(form.team) <= 25599 ? ntAddressForTeam(Number(form.team)) : '10.TE.AM.2';
+  const teamN = form ? validTeam(form.team) : null;
+  const derived = teamN != null ? ntAddressForTeam(teamN) : '10.TE.AM.2';
   const nt = status?.nt;
+  const candidates = nt?.candidates ?? [];
 
   const confirmText: Record<Exclude<Confirm, null>, { title: string; body: string; label: string }> = {
     restart: { title: 'Restart the vision software?', body: 'Detection and any recording stop while it restarts, usually for a few seconds.', label: 'Restart software' },
@@ -234,9 +310,44 @@ export default function SettingsPage() {
           <div className="stack-24" style={{ flex: '3 1 480px' }}>
             <Card title="Robot" stack>
               <div className="form-grid">
-                <TextField label="Team number" inputMode="numeric" autoComplete="off" value={form.team} error={errors.team} onChange={(e) => setForm({ ...form, team: e.target.value })} placeholder="e.g. 3256" />
-                <TextField label="Robot address" hint={`Leave empty to use ${derived}`} autoComplete="off" spellCheck={false} value={form.ntServer} error={errors.ntServer} onChange={(e) => setForm({ ...form, ntServer: e.target.value })} placeholder={derived} />
+                <TextField
+                  label="Team number"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={form.team}
+                  error={errors.team}
+                  hint={teamN != null ? `Robot address: ${derived}` : 'Enter 1 to 25599 to find the robot (10.TE.AM.2)'}
+                  onChange={(e) => setForm({ ...form, team: e.target.value })}
+                  placeholder="e.g. 3256"
+                />
+                <TextField
+                  label="Robot address"
+                  hint="Optional. Overrides the team number: the dashboard then talks only to this host or address (host, a.b.c.d or [v6], each with an optional :port)."
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={form.ntServer}
+                  error={errors.ntServer}
+                  onChange={(e) => setForm({ ...form, ntServer: e.target.value })}
+                  placeholder={derived}
+                />
               </div>
+            </Card>
+            <Card title="Robot connection" live>
+              <Kv k="Status" ui>
+                {nt ? nt.connected ? <Status tone="ok">Connected</Status> : <Status tone="warn">Not connected</Status> : '—'}
+              </Kv>
+              <Kv k="Connected address">{nt?.connected ? (nt.connectedAddress ?? nt.server ?? '—') : '—'}</Kv>
+              <Kv k="Found by" ui>
+                {nt?.discovery === 'explicit' ? 'Robot address' : nt?.discovery === 'team' ? `Team number${nt.teamNumber ? ` ${nt.teamNumber}` : ''}` : nt?.discovery === 'none' ? 'Nothing set: enter a team number' : '—'}
+              </Kv>
+              {nt?.protocol && <Kv k="Protocol" ui>{nt.protocol}</Kv>}
+              {nt?.lastError && !nt.connected && <Kv k="Last error" ui>{nt.lastError}</Kv>}
+              {candidates.length > 0 && (
+                <div className="cand-block">
+                  <div className="small muted">{nt?.discovery === 'explicit' ? 'The address in use' : `Every address is tried on each reconnect; the first to answer is kept (${candidates.length} tried)`}</div>
+                  <CandidateList candidates={candidates} />
+                </div>
+              )}
             </Card>
             <Card title="Device" stack>
               <div className="form-grid">
@@ -281,14 +392,11 @@ export default function SettingsPage() {
               />
             </Card>
             <Card title="Network" live>
-              <Kv k="Hostname">{status ? `${status.hostname}.local` : '—'}</Kv>
-              <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
-              <Kv k="Robot address">{nt?.server || '—'}</Kv>
-              <Kv k="Robot connection" ui>
-                {nt ? nt.connected ? <Status tone="ok">Connected</Status> : <Status tone="warn">Not connected</Status> : '—'}
+              <Kv k="Hostname" ui>
+                {status ? `${status.hostname}.local` : '—'}
               </Kv>
-              {nt?.protocol && <Kv k="Protocol">{nt.protocol}</Kv>}
-              {nt?.lastError && <Kv k="Last error" ui>{nt.lastError}</Kv>}
+              <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
+              {status && <NetworkRows status={status} />}
             </Card>
             <LogViewer />
           </div>
@@ -335,9 +443,16 @@ export default function SettingsPage() {
             <Card title="Software" live>
               {status ? (
                 <>
+                  {status.system.deviceModel && (
+                    <Kv k="Device" ui>
+                      {status.system.deviceModel}
+                    </Kv>
+                  )}
                   <Kv k="Version">{status.version}</Kv>
                   <Kv k="Build">{status.gitSha}</Kv>
-                  <Kv k="Detector">{status.simdBackend}</Kv>
+                  <Kv k="Detector" ui>
+                    {status.simdBackend}
+                  </Kv>
                   <Kv k="Uptime">{fmtUptime(status.uptimeS)}</Kv>
                 </>
               ) : (
@@ -367,7 +482,7 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
-      <DirtyBar dirty={dirty} saving={saving.pending} error={dirty && saving.error ? errorMessage(saving.error) : undefined} problem={valid ? undefined : 'Fix the highlighted fields to save.'} onSave={() => save()} onDiscard={() => {
+      <DirtyBar dirty={dirty} saving={saving.pending} error={dirty && saving.error && !isNtError(saving.error) ? errorMessage(saving.error) : undefined} problem={valid ? undefined : 'Fix the highlighted fields to save.'} onSave={() => save()} onDiscard={() => {
           saving.clear();
           if (base) setForm(toForm(base));
         }} label="Unsaved settings" />

@@ -20,6 +20,7 @@ const NAV: { page: Page; label: string; icon: ReactNode }[] = [
 ];
 
 export function ConnectionBanner() {
+  const phone = useMedia('(max-width: 899px)');
   const conn = useLive((s) => s.connection);
   const store = useLiveStore();
   const now = useNow(500, conn.state === 'reconnecting');
@@ -29,16 +30,18 @@ export function ConnectionBanner() {
     <div className="banner-slot">
       {shown && (
         <div className="banner" role="alert">
-          <strong>Disconnected from coprocessor.</strong>
+          <strong>
+            Disconnected<span className="b-long"> from coprocessor</span>.
+          </strong>
           <span className="banner-text">
             {conn.state === 'connecting'
               ? 'Reconnecting…'
               : conn.retryAt != null && Math.ceil((conn.retryAt - now) / 1000) > 0
-                ? `Live data is paused. Retrying in ${Math.ceil((conn.retryAt - now) / 1000)} s.`
-                : 'Live data is paused. Retrying…'}
+                ? `${phone ? '' : 'Live data is paused. '}Retrying in ${Math.ceil((conn.retryAt - now) / 1000)} s.`
+                : `${phone ? '' : 'Live data is paused. '}Retrying…`}
           </span>
-          <button type="button" className="btn" onClick={() => store.reconnectNow()}>
-            Retry now
+          <button type="button" className="btn" aria-label="Retry now" onClick={() => store.reconnectNow()}>
+            Retry<span className="b-long"> now</span>
           </button>
         </div>
       )}
@@ -86,7 +89,7 @@ function SideStatus() {
         {offline ? (
           <div className="sub">{agoS == null ? 'No data received' : `Last update ${agoS} s ago`}</div>
         ) : status && nt ? (
-          <div className="sub mono">{nt.server || (nt.teamNumber ? `Team ${nt.teamNumber}` : 'No robot address')}</div>
+          <div className="sub mono">{(nt.connected && nt.connectedAddress) || nt.server || (nt.teamNumber ? `Team ${nt.teamNumber}` : 'No robot address')}</div>
         ) : (
           <div className="sub">{'\u00a0'}</div>
         )}

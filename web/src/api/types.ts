@@ -111,6 +111,8 @@ export type Camera = {
   id: string;
   status: CameraStatus;
   config: CameraConfig;
+  /** false = detected device with no saved config (config is a proposal). Absent on older daemons. */
+  configured?: boolean;
   modes: VideoMode[];
   controls: Control[];
   device: { name: string; usbPath: string; driver: string };
@@ -178,6 +180,30 @@ export type NtStatus = {
   connects?: number; // daemon extra
   malformed?: number; // daemon extra
   udpAlive?: boolean; // daemon extra
+  // robot discovery (additive)
+  discovery?: 'explicit' | 'team' | 'none' | (string & {});
+  candidates?: NtCandidate[];
+  connectedHost?: string | null;
+  connectedAddress?: string | null;
+  udpTarget?: string | null;
+};
+
+export type NtCandidate = {
+  host: string;
+  port: number;
+  address: string | null;
+  connected: boolean;
+  lastError: string | null;
+  lastAttemptAgeMs: number | null;
+};
+
+export type NetworkInterface = {
+  name: string;
+  mac: string;
+  operstate: 'up' | 'down' | 'unknown' | (string & {});
+  speedMbps: number | null;
+  ipv4: string[];
+  ipv6: string[];
 };
 
 export type SystemStatus = {
@@ -191,6 +217,11 @@ export type SystemStatus = {
   throttled: boolean;
   rssKb?: number; // daemon extra
   openFds?: number; // daemon extra
+  deviceModel?: string | null;
+  throttleTempC?: number | null;
+  criticalTempC?: number | null;
+  throttledAboveC?: number;
+  network?: NetworkInterface[];
 };
 
 export type Status = {
@@ -237,6 +268,10 @@ export type Recording = {
     height: number;
     complete?: boolean; // daemon extra
     interrupted?: boolean; // daemon extra
+    startMonoUs?: number | null;
+    startServerUs?: number | null;
+    startSynced?: boolean;
+    videoStartServerUs?: number | null;
   }[];
 };
 

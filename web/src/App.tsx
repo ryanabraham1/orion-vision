@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import { ConnectionBanner, LeaveGuard, Sidebar } from './Layout';
 import { useRoute } from './lib/route';
+import { useMedia } from './lib/hooks';
 import { LiveProvider, useOffline } from './state/context';
 import type { LiveStore } from './state/live';
 import { ErrorBoundary } from './ui/ErrorBoundary';
@@ -16,17 +17,19 @@ const SettingsPage = lazy(() => import('./pages/Settings'));
 function Shell() {
   const route = useRoute();
   const mainRef = useRef<HTMLElement>(null);
-  const first = useRef(true);
+  const key = `${route.page}/${route.id ?? ''}`;
+  const shownKey = useRef(key);
   const offline = useOffline();
+  const phone = useMedia('(max-width: 899px)');
   useEffect(() => {
-    // Move focus to the page on navigation so keyboard and screen reader users land on the new content.
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+    // Move focus to the page on route changes so keyboard and screen reader users land on the new content.
+    // The first render keeps focus on <body>, so the first Tab reaches the skip link (comparing keys, not a
+    // "first run" flag, also survives React StrictMode running effects twice in development).
+    if (shownKey.current === key) return;
+    shownKey.current = key;
     mainRef.current?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
-  }, [route.page, route.id]);
+  }, [key]);
   return (
     <>
       <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>
@@ -36,7 +39,7 @@ function Shell() {
       <div className="shell" data-stale={offline || undefined}>
         <Sidebar page={route.page} />
         <div className="content">
-          <ConnectionBanner />
+          {!phone && <ConnectionBanner />}
           <main id="main" ref={mainRef} tabIndex={-1} className="main" style={{ outline: 'none' }}>
             <div className="main-inner">
               <ErrorBoundary key={route.page + (route.id ?? '')}>
@@ -50,7 +53,11 @@ function Shell() {
               </ErrorBoundary>
             </div>
           </main>
-          <div id="dirty-slot" className="dirty-slot" />
+          {/* bottom dock: on phones the disconnected banner sits just above the unsaved-changes bar, never over the page heading */}
+          <div className="dock">
+            {phone && <ConnectionBanner />}
+            <div id="dirty-slot" className="dirty-slot" />
+          </div>
         </div>
       </div>
     </>

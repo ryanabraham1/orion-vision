@@ -228,7 +228,8 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
   const store = useLiveStore();
   const [capture, cap] = useAction(async () => store.setCalibrationSession(camera.id, await api.captureCalibration(camera.id)));
   const [remove, rem] = useAction(async (id: number) => store.setCalibrationSession(camera.id, await api.removeCapture(camera.id, id)));
-  const err = cap.error ?? rem.error;
+  const [setAuto, auto] = useAction(async (v: boolean) => store.setCalibrationSession(camera.id, await api.setAutoCapture(camera.id, v)));
+  const err = cap.error ?? rem.error ?? auto.error;
   useEffect(() => onError(err ? errorMessage(err) : undefined), [err, onError]);
   const usable = usableViews(session);
   const pct = coveragePercent(session.coverage);
@@ -254,15 +255,15 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
               Capture now
             </Button>
             <label className="check left">
-              <input type="checkbox" checked={session.autoCapture} disabled readOnly aria-describedby="auto-hint" />
+              <input type="checkbox" checked={session.autoCapture} disabled={auto.pending || offline || session.state !== 'collecting'} aria-describedby="auto-hint" onChange={(e) => setAuto(e.target.checked)} />
               Capture automatically when steady
             </label>
-            <div id="auto-hint" className="small muted capture-hint">
-              {session.autoCapture ? 'On for this session.' : 'Off for this session.'} Set when the session starts.
+            <div id="auto-hint" className="small muted capture-hint" aria-live="polite">
+              Automatic capture is {session.autoCapture ? 'on' : 'off'} for this session.
             </div>
           </div>
         </div>
-        <InlineError error={cap.error} />
+        <InlineError error={cap.error ?? auto.error} />
       </section>
       <aside className="stack-24 calib-side">
         <Card title="Coverage" stack live>
@@ -323,15 +324,17 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
                     <li className="vgrid vrow" data-rejected={c.rejected ? 'true' : undefined}>
                       <span className="mono">{c.id}</span>
                       <span className="mono">{c.corners}</span>
-                      <span className="mono">{c.reprojErrorPx == null ? '—' : `${fmtNum(c.reprojErrorPx, 2)} px`}</span>
+                      <span className="verr">
+                        <span className="mono">{c.reprojErrorPx == null ? '—' : `${fmtNum(c.reprojErrorPx, 2)} px`}</span>
+                        {c.rejected && (
+                          <span className="vtag">
+                            Left out<span className="sr-only"> of the solve</span>
+                          </span>
+                        )}
+                      </span>
                       <button type="button" className="icon-btn" aria-label={`Remove view ${c.id}`} disabled={rem.pending || offline} onClick={() => remove(c.id)}>
                         <IconClose />
                       </button>
-                      {c.rejected && (
-                        <span className="vtag">
-                          <Status tone="warn">Left out</Status> <span className="muted">of the solve</span>
-                        </span>
-                      )}
                     </li>
                   </Fragment>
                 ))}
@@ -699,8 +702,9 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
       {confirmCancel && (
         <ConfirmDialog
           title={phase === 'solved' ? 'Discard this calibration?' : 'Cancel calibration?'}
-          body={phase === 'solved' ? 'The result is thrown away and nothing is saved. Your earlier calibration stays active.' : 'The captured views are discarded.'}
-          confirmLabel={phase === 'solved' ? 'Discard result' : 'Cancel calibration'}
+          body={phase === 'solved' ? 'The result is thrown away and nothing is saved. Your earlier calibration stays active.' : 'The captured views are discarded and the session ends.'}
+          cancelLabel={phase === 'solved' ? 'Keep result' : phase === 'collecting' ? 'Keep capturing' : 'Keep views'}
+          confirmLabel={phase === 'solved' ? 'Discard result' : 'Discard views'}
           destructive
           busy={cancelling.pending}
           onCancel={() => setConfirmCancel(false)}

@@ -7,8 +7,12 @@
 //      - at 320 and 390 px EVERY interactive element (a, button, input, select, textarea, [role=button], summary, label-wrapped
 //        checkboxes) has a real clickable box of at least 44 x 44 px (measured on the element or its wrapping label, not on a pseudo-element),
 //      - the unsaved bar sticks to the viewport bottom, the captured-views list is capped,
-//      - while disconnected: the banner floats (nothing moves), live cards are dimmed with a neutral "Stale · last update Ns ago",
-//        nothing is green, previews say "No connection", actions that need the daemon are disabled, the sidebar says "Disconnected".
+//      - while disconnected: the banner floats (nothing moves), live cards carry a neutral "Stale · last update Ns ago", their fills fade
+//        but every text stays >= 4.5:1, nothing is green, previews say "No connection", actions that need the daemon are disabled
+//        (the Calibrate link too), the sidebar says "Disconnected"; on phones the banner is one compact line that never touches the
+//        page heading or the primary action.
+//      - highlighted rows (selected recording, left-out captured view) keep their text on the card's text edge with room around it,
+//        overview rows share one height, camera previews are not letterboxed with wide bars, a long camera name never wraps the fps readout.
 // 2. Colour: contrast of the text tokens, status colours and the placeholder, in both themes.
 // 3. Behaviour: Tab order and visible focus on every page (every control reachable, in DOM order, not hidden under a sticky bar),
 //    every dialog and the phone menu (focus moves in, Tab is trapped, Esc closes, focus returns to the trigger), every destructive
@@ -161,7 +165,7 @@ async function checkPlaceholders(page: Page, theme: string) {
     [...document.querySelectorAll('input[placeholder]')].map((el) => {
       const ph = getComputedStyle(el, '::placeholder');
       const cs = getComputedStyle(el);
-      return { name: el.getAttribute('placeholder'), color: ph.color, opacity: ph.opacity, italic: ph.fontStyle, bg: cs.backgroundColor, text: cs.color, textStyle: cs.fontStyle };
+      return { name: el.getAttribute('placeholder'), color: ph.color, opacity: ph.opacity, italic: ph.fontStyle, family: ph.fontFamily, bg: cs.backgroundColor, text: cs.color, textStyle: cs.fontStyle };
     }),
   );
   expect(list.length > 0, `${theme}: no input with a placeholder found to check`);
@@ -173,6 +177,7 @@ async function checkPlaceholders(page: Page, theme: string) {
     const r = ratio(blended, bg);
     if (r < 4.5) fail(`${theme}: placeholder "${p.name}" is ${r.toFixed(2)}:1 on its input (< 4.5)`);
     if (p.italic !== 'italic' || p.textStyle === 'italic') fail(`${theme}: placeholder "${p.name}" is not set apart from typed text (italic)`);
+    if (!/^"?Inter/.test(p.family)) fail(`${theme}: placeholder "${p.name}" is set in ${p.family}, every placeholder is italic Inter`);
   }
 }
 
@@ -231,11 +236,49 @@ async function checkStale(p: Pg, label: string, before: { h1: number | null; nav
     const live = cards.map((c) => ({
       stale: c.getAttribute('data-stale') === 'true',
       tag: !!c.querySelector('.stale-tag'),
-      dim: (() => {
-        const kid = c.querySelector('.live-dim') ?? c.querySelector(':scope > :not(.card-head):not(.stale-tag)');
-        return kid ? Number(getComputedStyle(kid).opacity) : 1;
-      })(),
     }));
+    // fills (bars, swatches, strips) fade; the text next to them does not
+    const fills = [...document.querySelectorAll('.card.live :is(.bar, .stagebar, .core-strip, .progress, .sw), .cam-card :is(.bar, .stagebar, .sw)')].map((f) => Number(getComputedStyle(f).opacity));
+    // every text in a stale card: effective colour (own alpha x ancestor opacities) over the nearest opaque background, >= 4.5:1
+    const parse = (c: string) => {
+      const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?/.exec(c);
+      return m ? { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], a: m[4] === undefined ? 1 : Number(m[4]) } : { rgb: [0, 0, 0], a: 0 };
+    };
+    const L = (v: number[]) => {
+      const f = (x: number) => ((x /= 255) <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * f(v[0]!) + 0.7152 * f(v[1]!) + 0.0722 * f(v[2]!);
+    };
+    const surface = parse(getComputedStyle(document.body).backgroundColor).rgb;
+    const lows: string[] = [];
+    let worst = 99;
+    for (const card of cards) {
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      const seen = new Set<Element>();
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const el = n.parentElement;
+        if (!el || seen.has(el) || !(n.textContent ?? '').trim() || el.closest('.video, svg, .sr-only, :disabled, [aria-disabled="true"]')) continue; // disabled controls are exempt from contrast rules
+        seen.add(el);
+        const cs = getComputedStyle(el);
+        if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+        let op = 1;
+        for (let e: Element | null = el; e; e = e.parentElement) op *= Number(getComputedStyle(e).opacity);
+        let bg = surface;
+        for (let e: Element | null = el; e; e = e.parentElement) {
+          const b = parse(getComputedStyle(e).backgroundColor);
+          if (b.a > 0.99) {
+            bg = b.rgb;
+            break;
+          }
+        }
+        const fg = parse(cs.color);
+        const a = fg.a * op;
+        const eff = fg.rgb.map((v, i) => v * a + bg[i]! * (1 - a));
+        const [hi, lo] = [L(eff), L(bg)].sort((x, y) => y - x);
+        const r = (hi! + 0.05) / (lo! + 0.05);
+        worst = Math.min(worst, r);
+        if (r < 4.5) lows.push(`"${(n.textContent ?? '').trim().slice(0, 18)}" ${r.toFixed(2)}:1`);
+      }
+    }
     const videos = [...document.querySelectorAll('.video')].map((v) => /No connection/.test(v.textContent ?? ''));
     const h1 = document.querySelector('main h1')?.getBoundingClientRect().top ?? null;
     const nav = document.querySelector('.nav')?.getBoundingClientRect().top ?? null;
@@ -244,7 +287,13 @@ async function checkStale(p: Pg, label: string, before: { h1: number | null; nav
     const primary = [...document.querySelectorAll('.ph-primary button')].map((b) => (b as HTMLButtonElement).disabled);
     const side = document.querySelector('.side-status')?.textContent ?? '';
     const shellStale = document.querySelector('.shell')?.getAttribute('data-stale') === 'true';
-    return { green, live, videos, h1, nav, slot, bannerTop: banner?.top ?? -1, primary, side, shellStale };
+    // phones: the banner is one compact line and never touches the page heading or the primary action
+    const box = (el: Element | null) => (el ? el.getBoundingClientRect() : null);
+    const hit = (a: DOMRect | null, b: DOMRect | null) => !!a && !!b && a.width > 0 && b.width > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const bb = box(document.querySelector('.banner'));
+    const covers = [...document.querySelectorAll('main h1, main .page-head .sub, main .ph-primary button, main .ph-primary a')].filter((e) => hit(bb, box(e))).map((e) => e.tagName.toLowerCase() + '.' + (e.className || ''));
+    const calibrate = [...document.querySelectorAll('a.btn')].filter((a) => a.textContent?.trim() === 'Calibrate').map((a) => ({ href: a.hasAttribute('href'), disabled: a.getAttribute('aria-disabled') === 'true' }));
+    return { green, live, fills, lows, worst, videos, h1, nav, slot, bannerTop: banner?.top ?? -1, bannerH: bb?.height ?? -1, bannerBottom: bb?.bottom ?? -1, vh: innerHeight, covers, calibrate, primary, side, shellStale };
   });
   const L = `${label} @${width} (disconnected)`;
   expect(r.shellStale, `${L}: shell is not marked stale`);
@@ -252,8 +301,15 @@ async function checkStale(p: Pg, label: string, before: { h1: number | null; nav
   expect(r.green.length === 0, `${L}: green/ok tones still shown: ${[...new Set(r.green)].slice(0, 4).join(', ')}`);
   r.live.forEach((c, i) => {
     expect(c.stale && c.tag, `${L}: live card #${i} lacks the stale state/label`);
-    expect(c.dim < 0.7, `${L}: live card #${i} is not dimmed (opacity ${c.dim})`);
   });
+  expect(r.fills.every((o) => o < 0.7), `${L}: bars/swatches are not faded (opacity ${r.fills.filter((o) => o >= 0.7).join(',')})`);
+  expect(r.lows.length === 0, `${L}: stale text below 4.5:1 (worst ${r.worst.toFixed(2)}): ${r.lows.slice(0, 4).join(', ')}`);
+  expect(r.calibrate.every((c) => !c.href && c.disabled), `${L}: the Calibrate link is still a live link`);
+  if (width < 900) {
+    expect(r.bannerH > 0 && r.bannerH <= 48, `${L}: the phone banner is ${Math.round(r.bannerH)}px tall, expected one compact line (<= 48)`);
+    expect(r.covers.length === 0, `${L}: the banner covers the page heading or the primary action: ${r.covers.join(', ')}`);
+    expect(r.bannerBottom <= r.vh && r.bannerBottom > r.vh - 200, `${L}: the phone banner is not docked at the bottom of the viewport (bottom ${Math.round(r.bannerBottom)} of ${r.vh})`);
+  }
   expect(r.videos.every(Boolean), `${L}: a preview has no "No connection" overlay`);
   expect(r.primary.every(Boolean), `${L}: the primary action is still enabled`);
   expect(r.slot === 0, `${L}: the banner slot takes layout space (${r.slot}px)`);
@@ -268,6 +324,7 @@ async function positions(page: Page) {
 
 /** A page visited in its default state, then disconnected, audited and reconnected. */
 async function staleRound(p: Pg, label: string) {
+  await p.page.evaluate(() => window.scrollTo(0, 0)); // measured at the top: text further down may legitimately re-wrap while stale
   const before = await positions(p.page);
   await goOffline(p);
   await checkStale(p, label, before);
@@ -301,10 +358,12 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     await page.getByRole('button', { name: 'Show cores' }).click();
     await A('overview (cores open)');
     await page.getByRole('button', { name: 'Hide cores' }).click();
-    // equal-height bottom cards
+    // the three bottom cards take their height from their content; every row in them has the same height
+    if (width >= 768) {
+      const hs = await page.evaluate(() => [...document.querySelectorAll('.ov-grid .kv')].map((k) => Math.round(k.getBoundingClientRect().height)));
+      expect(hs.length >= 10 && Math.max(...hs) - Math.min(...hs) <= 1, `overview @${width}: Time sync / System rows differ in height (${[...new Set(hs)].join('/')})`);
+    }
     if (width >= 1280) {
-      const hs = await page.evaluate(() => [...document.querySelectorAll('.ov-grid > .card')].map((c) => Math.round(c.getBoundingClientRect().height)));
-      expect(hs.length === 3 && Math.max(...hs) - Math.min(...hs) <= 1, `overview @${width}: bottom cards end at ragged heights ${hs.join('/')}`);
       const strip = await page.evaluate(() => {
         const s = document.querySelector('.core-strip');
         if (!s) return null;
@@ -314,6 +373,10 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
       });
       expect(strip && strip.n > 0 && strip.singleRow, `overview @${width}: per-core load is not a single always-visible row of bars`);
     }
+    // camera previews are 4:3 boxes without wide black bars; from 740 px the cards sit two to a row
+    const cards = await page.evaluate(() => [...document.querySelectorAll('.cam-card')].map((c) => { const v = c.querySelector('.video')!.getBoundingClientRect(); const r = c.getBoundingClientRect(); return { w: Math.round(v.width), h: Math.round(v.height), top: Math.round(r.top) }; }));
+    expect(cards.length >= 2 && cards.every((c) => c.w / c.h <= 1.45), `overview @${width}: a camera preview is letterboxed with wide bars (${cards.map((c) => `${c.w}x${c.h}`).join(', ')})`);
+    if (width >= 768) expect(cards[0]!.top === cards[1]!.top, `overview @${width}: the two camera cards are not side by side`);
     // the cam links are real 44 px targets below 768 px
     if (width < 768) {
       const links = await page.evaluate(() => [...document.querySelectorAll('a.cam-link')].map((a) => { const r = a.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }));
@@ -328,6 +391,20 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     const srcTitle = await page.locator('.src-text').first().getAttribute('title');
     expect(srcText && srcTitle && srcText.includes('…') && srcTitle.length > srcText.length, `cameras @${width}: source is not middle-truncated with the full value in title (${srcText})`);
     expect(await page.getByRole('button', { name: 'Copy source' }).count() === 1, `cameras @${width}: no "Copy source" button`);
+    // a long name wraps or truncates; the fps readout stays on one line
+    await page.evaluate(() => fetch('/api/v1/cameras/usb-0%3A1.3/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nickname: 'rear-left-shooter-camera-long-9' }) }));
+    await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video');
+    const tile = await page.evaluate(() => {
+      const t = [...document.querySelectorAll('.tile')].find((x) => /rear-left/.test(x.textContent ?? ''));
+      const num = t?.querySelector('.num');
+      if (!num || !t) return null;
+      const range = document.createRange(); // the text itself: the flex item may be stretched taller than its line
+      range.selectNodeContents(num);
+      return { lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size, right: num.getBoundingClientRect().right, tileRight: t.getBoundingClientRect().right, txt: num.textContent };
+    });
+    expect(tile && tile.lines === 1 && tile.right <= tile.tileRight, `cameras @${width}: the fps readout wraps or overflows in a tile with a long name (${tile?.lines} lines, "${tile?.txt}")`);
+    await page.evaluate(() => fetch('/api/v1/cameras/usb-0%3A1.3/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nickname: 'rear' }) }));
+    await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video');
     await page.getByRole('button', { name: /Advanced detection/ }).click();
     await A('cameras (advanced open)');
     await page.getByRole('button', { name: /Advanced detection/ }).click();
@@ -369,6 +446,23 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     expect(list && list.h <= 6 * 44 + 1, `calibration @${width}: captured views list is ${list?.h}px tall (cap is ${6 * 44})`);
     expect(list && /Left out/.test(list.firstText), `calibration @${width}: left-out views are not pinned to the top of the list`);
     expect(list && /\d+ captured · \d+ used/.test(list.head), `calibration @${width}: list header is "${list?.head}", expected "N captured · M used"`);
+    // the left-out row: one short inline tag (no second line), text on the same edge as the other rows, background with room around it
+    const lo = await page.evaluate(() => {
+      const rej = document.querySelector('.vrow[data-rejected="true"]');
+      const norm = document.querySelector('.vrow:not([data-rejected])');
+      if (!rej || !norm) return null;
+      const r = rej.getBoundingClientRect();
+      const t = rej.firstElementChild!.getBoundingClientRect();
+      const tn = norm.firstElementChild!.getBoundingClientRect();
+      const title = [...document.querySelectorAll('.card-head h2')].find((h) => h.textContent === 'Captured views')!.getBoundingClientRect();
+      const tag = rej.querySelector('.vtag')?.getBoundingClientRect();
+      const err = rej.querySelector('.verr .mono')!.getBoundingClientRect();
+      return { rowH: r.height, normH: norm.getBoundingClientRect().height, pad: t.left - r.left, textLeft: t.left, normLeft: tn.left, titleLeft: title.left, tagText: rej.querySelector('.vtag')?.textContent ?? '', sameLine: !!tag && Math.abs(tag.top + tag.height / 2 - (err.top + err.height / 2)) < 6, tagRight: tag?.right ?? 0, rowRight: r.right };
+    });
+    expect(lo && lo.rowH <= lo.normH + 1, `calibration @${width}: the left-out row is ${lo?.rowH}px tall vs ${lo?.normH}px (it should not need a second line)`);
+    expect(lo && lo.pad >= 8 && lo.pad <= 12, `calibration @${width}: the left-out row has ${lo?.pad}px of inline padding, expected 8-12`);
+    expect(lo && Math.abs(lo.textLeft - lo.normLeft) < 1.5 && Math.abs(lo.textLeft - lo.titleLeft) < 1.5, `calibration @${width}: left-out row text at x=${lo?.textLeft}, other rows ${lo?.normLeft}, card title ${lo?.titleLeft}`);
+    expect(lo && lo.sameLine && /^Left out/.test(lo.tagText) && lo.tagRight <= lo.rowRight, `calibration @${width}: the "Left out" tag is not inline in the row (${lo?.tagText})`);
     if (width < 640) {
       const row = await page.evaluate(() => {
         const btns = [...document.querySelectorAll('.page-head .btn')].map((e) => e.getBoundingClientRect());
@@ -400,6 +494,24 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
       const xs = await page.evaluate(() => ({ th: document.querySelector('table.t th')?.getBoundingClientRect().left ?? 0, title: [...document.querySelectorAll('.card-head h2')].find((h) => h.textContent === 'Saved recordings')?.getBoundingClientRect().left ?? 0 }));
       expect(Math.abs(xs.th - xs.title) < 1.5, `recordings @${width}: table header at x=${xs.th} but the card title at x=${xs.title}`);
     }
+    // the selected row: text stays on the card's text edge, the highlight reaches 8-12px past it
+    const sel = await page.evaluate(() => {
+      const title = [...document.querySelectorAll('.card-head h2')].find((h) => h.textContent === 'Saved recordings')!.getBoundingClientRect().left;
+      const tr = document.querySelector('table.t tr[data-selected="true"]');
+      if (tr) {
+        const td = tr.querySelector('td')!;
+        const sh = getComputedStyle(td).boxShadow;
+        const m = /(-?\d+)px 0px 0px 0px/.exec(sh);
+        const txt = td.querySelector('button')!.getBoundingClientRect().left;
+        return { kind: 'table', text: txt, title, reach: m ? -Number(m[1]) : 0, bg: getComputedStyle(td).backgroundColor };
+      }
+      const item = document.querySelector('.rec-item[data-selected="true"]');
+      if (!item) return null;
+      const txt = item.querySelector('.link')!.getBoundingClientRect().left;
+      return { kind: 'list', text: txt, title, reach: txt - item.getBoundingClientRect().left, bg: getComputedStyle(item).backgroundColor };
+    });
+    expect(sel && Math.abs(sel.text - sel.title) < 1.5, `recordings @${width}: selected row text at x=${sel?.text}, card title at x=${sel?.title}`);
+    expect(sel && sel.reach >= 8 && sel.reach <= 12, `recordings @${width}: the selected row highlight reaches ${sel?.reach}px past its text, expected 8-12`);
     const dates = await page.evaluate(() => [...document.querySelectorAll('.player ~ div span, aside .small span')].filter((e) => /\d{4}/.test(e.textContent ?? '') && /[A-Za-z]{3}/.test(e.textContent ?? '')).map((e) => getComputedStyle(e).fontFamily));
     expect(dates.every((f) => !/mono/i.test(f)), `recordings @${width}: a date is set in the mono font`);
     await page.getByRole('button', { name: /^Delete / }).first().click();
@@ -571,6 +683,14 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
   const phone = width < 900;
   const at = `${theme} ${width}px`;
   try {
+    // ---- first load: focus stays on <body>; the first Tab is the skip link, the next one the sidebar
+    await go(p, '#/', '.cam-card', 900);
+    const first = await page.evaluate(() => document.activeElement === document.body);
+    expect(first, `${at}: after the first load focus is not on <body> (it is on ${await page.evaluate(() => document.activeElement?.tagName)})`);
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement?.classList.contains('skip-link')), `${at}: the first Tab does not reach the skip link`);
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => !!document.activeElement?.closest('aside')), `${at}: the second Tab does not reach the sidebar`);
     // ---- tab order, every page
     for (const [name, hash, ready] of [
       ['overview', '#/', '.cam-card'],
@@ -609,6 +729,19 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
     await destructive('restart software', '#/settings', 'text=Field layout', () => page.getByRole('button', { name: 'Restart software', exact: true }).first(), 'Restart software');
     await destructive('reboot device', '#/settings', 'text=Field layout', () => page.getByRole('button', { name: 'Reboot device', exact: true }).first(), 'Reboot device');
     await destructive('delete calibration', `#/calibration/${enc(CAM)}`, 'text=Calibration board', () => page.getByRole('button', { name: /^Delete the 1280 by 800 calibration/ }), 'Delete calibration');
+    // the Import dialog (opened from a file picker) hands focus back to the Import button
+    await go(p, '#/settings', 'text=Field layout', 700);
+    {
+      const importBtn = page.getByRole('button', { name: 'Import', exact: true });
+      await importBtn.focus();
+      const chooser = page.waitForEvent('filechooser');
+      await importBtn.click();
+      await (await chooser).setFiles({ name: 'cfg.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+      await page.getByRole('alertdialog', { name: 'Import settings?' }).waitFor({ timeout: 3000 });
+      await page.keyboard.press('Escape');
+      await sleep(200);
+      expect(await page.evaluate(() => document.activeElement?.textContent?.trim() === 'Import'), `${at} import settings: focus did not return to the Import button (${await page.evaluate(() => document.activeElement?.tagName + '.' + document.activeElement?.className)})`);
+    }
     // cancel a running calibration session
     await go(p, `#/calibration/${enc(CAM)}`, 'text=Calibration board');
     await page.getByRole('button', { name: 'Start calibration' }).click();
@@ -617,7 +750,9 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
     await checkDialog(page, `${at} cancel calibration dialog`, () => page.getByRole('button', { name: 'Cancel', exact: true }).first().click(), () => page.getByRole('button', { name: 'Cancel', exact: true }).first());
     const n1 = nonGet(mock);
     await page.getByRole('button', { name: 'Cancel', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Cancel calibration' }).click();
+    expect(await page.getByRole('alertdialog').getByRole('button', { name: 'Keep capturing' }).evaluate((b) => b === document.activeElement), `${at} cancel calibration: "Keep capturing" is not the default focus`);
+    expect(await page.getByRole('alertdialog').getByRole('button', { name: /^Cancel/ }).count() === 0, `${at} cancel calibration: a button still starts with "Cancel" (ambiguous next to the Cancel page button)`);
+    await page.getByRole('button', { name: 'Discard views' }).click();
     await sleep(500);
     expect(nonGet(mock) > n1, `${at} cancel calibration: confirming did not call the daemon`);
     // forget camera last (it changes the camera list)

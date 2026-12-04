@@ -40,8 +40,13 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
   const [videoFailed, setVideoFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const file = rec.files[Math.min(fileIdx, rec.files.length - 1)];
-  const meta = useAsync<RecordingMeta | undefined>((signal) => (file ? api.recordingMeta(rec.id, file.meta, { signal }) : Promise.resolve(undefined)), `meta:${rec.id}:${file?.meta ?? ''}`);
-  const offsetS = meta.data?.startSynced && meta.data.startServerUs != null ? meta.data.startServerUs / 1e6 : null;
+  // The recording list already carries the log-sync fields. Only an older daemon without them needs the sidecar JSON.
+  const inList = file !== undefined && (file.startSynced !== undefined || file.startServerUs !== undefined || file.videoStartServerUs !== undefined);
+  const meta = useAsync<RecordingMeta | undefined>((signal) => (file && !inList ? api.recordingMeta(rec.id, file.meta, { signal }) : Promise.resolve(undefined)), `meta:${rec.id}:${file?.meta ?? ''}:${inList}`);
+  const syncedStart = inList ? (file?.startSynced ? (file.startServerUs ?? null) : null) : meta.data?.startSynced ? (meta.data.startServerUs ?? null) : null;
+  // videoStartServerUs is the robot time of video time 0, taken from the first synced frame: the offset to enter in the log viewer.
+  const offsetUs = inList ? (file?.videoStartServerUs ?? syncedStart) : syncedStart;
+  const offsetS = offsetUs != null ? offsetUs / 1e6 : null;
   const offsetText = offsetS == null ? null : `${fmtNum(offsetS, 3)} s`;
   const copy = async () => {
     if (!offsetText) return;
@@ -118,9 +123,9 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
       </Card>
       <Card title="Sync with robot log" stack>
         <div className="small muted">Every frame is stamped with robot time. In AdvantageScope, add the video and enter this offset.</div>
-        {meta.loading && !meta.data ? (
+        {!inList && meta.loading && !meta.data ? (
           <Loading label="Reading timestamps…" />
-        ) : meta.error ? (
+        ) : !inList && meta.error ? (
           <ErrorNotice error={meta.error} title="Cannot read the timestamps" onRetry={meta.reload} />
         ) : offsetText ? (
           <div className="offset-box">

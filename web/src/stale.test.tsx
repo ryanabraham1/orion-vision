@@ -214,7 +214,8 @@ describe('calibration counts', () => {
     const list = screen.getByRole('list', { name: /Captured views/ });
     const items = [...list.querySelectorAll('li')]; // the group headers are aria-hidden: each left-out row carries its own text tag
     expect(items[0]).toHaveTextContent('Left out of the solve · 1');
-    expect(items[1]).toHaveTextContent('Left out of the solve'); // the tag, in the row of view 4 (the rejected one in the mock)
+    expect(items[1]).toHaveTextContent('Left out'); // one short inline tag in the row of view 4 (the rejected one in the mock), no second line
+    expect(items[1]!.querySelector('.vtag')).not.toBeNull();
     expect(items[1]!.querySelector('span')!.textContent).toBe('4');
     expect(items[2]).toHaveTextContent('Used in the solve · 5');
   });

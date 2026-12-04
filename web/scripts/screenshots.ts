@@ -59,7 +59,7 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
   const offline = async (page: Page, name: string, full: boolean) => {
     await sleep(1200); // let a frame arrive so the preview has something to freeze
     await page.evaluate(() => fetch('/mock/offline?ms=60000'));
-    await page.waitForSelector('text=Disconnected from coprocessor', { timeout: 15_000 });
+    await page.waitForSelector('.banner', { timeout: 15_000 });
     await sleep(2200); // the stale counter runs
     await shot(page, name, theme, full);
     daemon.downUntil = 0;
@@ -138,6 +138,19 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
 
     await visit(page, '#/settings', 'text=Field layout', 1000);
     await shot(page, 'settings', theme);
+    // robot off: every candidate address says why it is not connected
+    daemon.robotUp = false;
+    await sleep(1500);
+    await shot(page, 'settings-robot-down', theme);
+    // the daemon refuses a malformed robot address: its message sits under the field
+    await page.getByLabel('Robot address', { exact: true }).fill('10.300.1.2');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForSelector('.field-error');
+    await page.getByLabel('Robot address', { exact: true }).scrollIntoViewIfNeeded();
+    await shot(page, 'settings-robot-address-error', theme, false);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    daemon.robotUp = true;
+    await sleep(800);
     await page.getByRole('button', { name: 'Reboot device' }).click();
     await page.getByRole('alertdialog').waitFor();
     await shot(page, 'settings-reboot-dialog', theme, false);
@@ -151,6 +164,14 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.getByRole('button', { name: 'Keep editing' }).click();
     await page.getByRole('button', { name: 'Discard' }).click();
     await offline(page, 'settings-disconnected', true);
+    await ctx.close();
+  }
+
+  // ---- laptop 1024: two camera cards per row, no letterboxed previews ----
+  {
+    const { ctx, page } = await context(1024, 800);
+    await visit(page, '#/', '.cam-card', 2000);
+    await shot(page, 'laptop-overview', theme);
     await ctx.close();
   }
 
@@ -182,6 +203,12 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.getByRole('button', { name: 'Discard' }).click();
     await offline(page, 'phone-cameras-disconnected', false);
     await sleep(3500);
+    // the banner above the unsaved-changes bar
+    await visit(page, '#/settings', 'text=Field layout', 800);
+    await page.getByLabel('Team number').fill('254');
+    await offline(page, 'phone-settings-dirty-disconnected', false);
+    await sleep(3500);
+    await page.getByRole('button', { name: 'Discard' }).click();
     await visit(page, '#/recordings', 'text=Saved recordings', 1200);
     await shot(page, 'phone-recordings', theme);
     await visit(page, '#/settings', 'text=Field layout', 800);
@@ -193,13 +220,16 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await sleep(2200);
     await shot(page, 'phone-calibration-capture', theme);
     await page.getByRole('button', { name: 'Cancel', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Cancel calibration' }).click();
+    await page.getByRole('button', { name: 'Discard views' }).click();
     await post(page, '/api/v1/recording/start', { label: 'qm43' });
     await visit(page, '#/', '.cam-card', 3200);
     await shot(page, 'phone-overview-recording', theme, false);
     await post(page, '/api/v1/recording/stop');
     await visit(page, '#/', '.cam-card', 800);
     await offline(page, 'phone-overview-disconnected', false);
+    await sleep(3500);
+    await visit(page, '#/recordings', 'text=Saved recordings', 800);
+    await offline(page, 'phone-recordings-disconnected', false);
     await ctx.close();
   }
 
@@ -219,6 +249,17 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await post(page, '/api/v1/recording/start', { label: 'qm44' });
     await visit(page, '#/', '.cam-card', 2500);
     await shot(page, 'phone320-overview-recording', theme, false);
+    await post(page, '/api/v1/recording/stop');
+    await visit(page, '#/settings', 'text=Field layout', 800);
+    await shot(page, 'phone320-settings', theme);
+    await offline(page, 'phone320-settings-disconnected', false);
+    await sleep(3500);
+    // a long camera name beside the fps readout, and a saved camera that is switched off
+    const put = (id: string, body: unknown) => page.evaluate(([i, b]) => fetch(`/api/v1/cameras/${encodeURIComponent(i as string)}/config`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(() => undefined), [id, body] as const);
+    await put(CAM, { nickname: 'front-left-shooter-camera-long-9' });
+    await put('usb-0:1.3', { enabled: false });
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1500);
+    await shot(page, 'phone320-cameras-tiles', theme, false);
     await ctx.close();
   }
 

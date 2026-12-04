@@ -261,7 +261,12 @@ function SystemCard({ status }: { status: Status | null }) {
         <Kv k="Disk free">
           {fmtMb(sys.diskFreeMb)} <span className="muted">of {fmtMb(sys.diskTotalMb)}</span>
         </Kv>
-        <Kv k="CPU temperature">{sys.cpuTempC == null ? '—' : `${fmtNum(sys.cpuTempC, 0)} °C`}</Kv>
+        <Kv k="CPU temperature">
+          <span title={sys.criticalTempC != null ? `The kernel shuts the device down at ${fmtNum(sys.criticalTempC, 0)} °C` : undefined}>
+            {sys.cpuTempC == null ? '—' : `${fmtNum(sys.cpuTempC, 0)} °C`}
+            {sys.throttleTempC != null && <span className="muted"> · throttles at {fmtNum(sys.throttleTempC, 0)} °C</span>}
+          </span>
+        </Kv>
         <Kv k="Throttling" ui>
           {sys.throttled ? <StatusLabel tone="warn">Throttled</StatusLabel> : 'Not throttled'}
         </Kv>

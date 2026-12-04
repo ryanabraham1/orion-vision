@@ -7,6 +7,7 @@ import type {
   CalibrationSession,
   Camera,
   CameraConfig,
+  NtCandidate,
   Control,
   FieldLayout,
   FrameResult,
@@ -100,6 +101,8 @@ function defaultControls(): Control[] {
 type Cam = {
   id: string;
   config: CameraConfig;
+  /** false = detected but never saved (the daemon's `configured` flag). */
+  configured: boolean;
   controls: Control[];
   device: Camera['device'];
   streaming: boolean;
@@ -156,6 +159,7 @@ export class MockDaemon {
     const empty = opts.seed === 'empty';
     const front: Cam = {
       id: 'usb-0:1.2',
+      configured: true,
       config: defaultConfig('front', 'v4l2:platform-xhci-hcd.0-usb-0:1.2:1.0-video-index0', true),
       controls: defaultControls(),
       device: { name: 'ThriftyCam', usbPath: 'platform-xhci-hcd.0-usb-0:1.2:1.0-video-index0', driver: 'uvcvideo' },
@@ -169,6 +173,7 @@ export class MockDaemon {
     };
     const rear: Cam = {
       ...front,
+      configured: true,
       id: 'usb-0:1.3',
       config: defaultConfig('rear', 'v4l2:platform-xhci-hcd.0-usb-0:1.3:1.0-video-index0', true),
       controls: defaultControls(),
@@ -180,6 +185,7 @@ export class MockDaemon {
     };
     const fresh: Cam = {
       ...front,
+      configured: false,
       id: 'usb-0:1.4',
       config: { ...defaultConfig('cam2', 'v4l2:platform-xhci-hcd.0-usb-0:1.4:1.0-video-index0', false) },
       controls: [],
@@ -227,7 +233,7 @@ export class MockDaemon {
       durationS,
       sizeBytes: mb * 1_000_000,
       timeSynced: synced,
-      files: cams.map((c, i) => ({ camera: c, video: `${id}-${c}.mkv`, index: `${id}-${c}.frames.csv`, meta: `${id}-${c}.json`, frames: Math.round(durationS * 59.9) - i * 30, width: 1600, height: 1200, complete: true })),
+      files: cams.map((c, i) => ({ camera: c, video: `${id}-${c}.mkv`, index: `${id}-${c}.frames.csv`, meta: `${id}-${c}.json`, frames: Math.round(durationS * 59.9) - i * 30, width: 1600, height: 1200, complete: true, startMonoUs: 4_120_000_000 + i * 900, startServerUs: synced ? 31_184_000 + i * 1200 : null, startSynced: synced, videoStartServerUs: synced ? 31_184_000 + i * 1200 + 16_700 : null })),
     });
     const both = [front.id, rear.id];
     this.recordings = empty
@@ -294,7 +300,7 @@ export class MockDaemon {
   }
 
   private cameraJson(c: Cam): Camera {
-    return { id: c.id, status: this.camStatus(c), config: c.config, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
+    return { id: c.id, status: this.camStatus(c), config: c.config, configured: c.configured, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
   }
 
   statusJson(): Status {
@@ -305,23 +311,7 @@ export class MockDaemon {
       hostname: this.settings.hostname,
       uptimeS: this.now / 1000 + 5025,
       simdBackend: 'neon',
-      nt: {
-        connected: true,
-        server: this.settings.ntServer ?? (this.settings.teamNumber ? `10.${Math.floor(this.settings.teamNumber / 100)}.${this.settings.teamNumber % 100}.2` : ''),
-        teamNumber: this.settings.teamNumber,
-        timeSynced: true,
-        syncSource: 'udp',
-        rttUs: 312,
-        offsetUs: 1284019337,
-        jitterUs: 38,
-        lastSyncAgeMs: 400,
-        syncSteps: 0,
-        protocol: 'NT4',
-        lastError: null,
-        connects: 1,
-        malformed: 0,
-        udpAlive: true,
-      },
+      nt: this.ntStatus(),
       system: {
         cpuTempC: 61,
         cpuLoad: this.cpu.map((p, i) => Math.max(0.02, Math.min(0.98, (p + Math.sin(this.now / 1500 + i) * 6) / 100))),
@@ -333,9 +323,70 @@ export class MockDaemon {
         throttled: false,
         rssKb: 210000,
         openFds: 48,
+        deviceModel: 'Orange Pi 5',
+        throttleTempC: 85,
+        criticalTempC: 105,
+        throttledAboveC: 80,
+        network: [
+          { name: 'eth0', mac: 'c2:5b:3e:91:07:aa', operstate: 'up', speedMbps: 1000, ipv4: [`10.${Math.floor((this.settings.teamNumber ?? 0) / 100)}.${(this.settings.teamNumber ?? 0) % 100}.11/24`], ipv6: ['fe80::c05b:3eff:fe91:7aa/64'] },
+        ],
       },
       cameras: this.cams.map((c) => this.camStatus(c)),
       recording: this.recordingState(),
+    };
+  }
+
+
+  /** Test/screenshot knob: false = no candidate answers (robot off or cable out). */
+  robotUp = true;
+
+  /** WPILib SetServerTeam candidate list (docs/API.md Settings.teamNumber). */
+  private teamHosts(team: number): string[] {
+    return [`10.${Math.floor(team / 100)}.${team % 100}.2`, '172.22.11.2', `roboRIO-${team}-FRC.local`, `roboRIO-${team}-FRC.lan`, `roboRIO-${team}-FRC.frc-field.local`, '172.26.0.1', '172.27.0.1', '172.30.0.1', 'robot.local'];
+  }
+
+  private ntStatus(): Status['nt'] {
+    const st = this.settings;
+    const explicit = st.ntServer ? st.ntServer : null;
+    const hosts = explicit ? [explicit] : st.teamNumber ? this.teamHosts(st.teamNumber) : [];
+    const up = this.robotUp;
+    const first = hosts[0] ?? null;
+    const errs = ['resolving (no answer yet)', 'connect timed out', 'connection refused', 'could not resolve host', 'resolving (no answer yet)', 'connect timed out', 'connect timed out', 'connect timed out'];
+    const candidates: NtCandidate[] = hosts.map((h, i) => {
+      const connected = up && i === 0;
+      const bare = h.replace(/:\d+$/, '');
+      const numeric = /^[\d.]+$/.test(bare);
+      return {
+        host: bare,
+        port: Number(/:(\d+)$/.exec(h)?.[1] ?? 5810),
+        address: connected || numeric ? bare : null,
+        connected,
+        lastError: connected ? null : (errs[(i - 1 + errs.length) % errs.length] ?? 'connect timed out'),
+        lastAttemptAgeMs: 800 + i * 40,
+      };
+    });
+    const connectedAddress = up && first ? `${first.replace(/:\d+$/, '')}:${candidates[0]?.port ?? 5810}` : null;
+    return {
+      connected: up && !!first,
+      server: first ?? '',
+      teamNumber: st.teamNumber,
+      timeSynced: up && !!first,
+      syncSource: up && first ? 'udp' : null,
+      rttUs: 312,
+      offsetUs: 1284019337,
+      jitterUs: 38,
+      lastSyncAgeMs: 400,
+      syncSteps: 0,
+      protocol: up && first ? 'v4.1.networktables.first.wpi.edu' : '',
+      lastError: up || !first ? null : 'connect timed out',
+      connects: up ? 1 : 0,
+      malformed: 0,
+      udpAlive: up && !!first,
+      discovery: explicit ? 'explicit' : st.teamNumber ? 'team' : 'none',
+      candidates,
+      connectedHost: up && first ? candidates[0]?.host ?? null : null,
+      connectedAddress,
+      udpTarget: up && first ? connectedAddress?.replace(/:\d+$/, '') ?? null : null,
     };
   }
 
@@ -493,6 +544,7 @@ export class MockDaemon {
       if (m === 'DELETE') {
         if (!c) return err(404, 'not_found', 'unknown camera');
         c.config.enabled = false;
+        c.configured = false;
         c.streaming = false;
         return { status: 204 };
       }
@@ -590,7 +642,7 @@ export class MockDaemon {
           durationS: st.durationS,
           sizeBytes: Math.round(st.durationS * 4_000_000 * st.files.length),
           timeSynced: true,
-          files: st.files.map((f) => ({ camera: f.camera, video: `${f.camera}.mkv`, index: `${f.camera}.frames.csv`, meta: `${f.camera}.json`, frames: f.frames, width: 1600, height: 1200, complete: true })),
+          files: st.files.map((f) => ({ camera: f.camera, video: `${f.camera}.mkv`, index: `${f.camera}.frames.csv`, meta: `${f.camera}.json`, frames: f.frames, width: 1600, height: 1200, complete: true, startMonoUs: 4_300_000_000, startServerUs: 98_000_000, startSynced: true, videoStartServerUs: 98_016_700 })),
         });
         this.recording = { active: false, label: null, startedAtUs: null, durationS: st.durationS, trigger: null, files: [] };
         this.log('info', `recording stopped after ${st.durationS.toFixed(1)} s`);
@@ -633,8 +685,23 @@ export class MockDaemon {
     }
     if ('ntServer' in patch) {
       const s = patch.ntServer;
-      if (s !== null && (typeof s !== 'string' || !/^[A-Za-z0-9.:_-]*$/.test(s))) return err(400, 'invalid', 'ntServer: must be a host name, IPv4 address or host:port');
-      next.ntServer = s ? (s as string) : null;
+      if (s !== null && typeof s !== 'string') return err(400, 'invalid', 'ntServer: must be a string or null');
+      const v = (s ?? '').trim();
+      if (v === '') next.ntServer = null;
+      else {
+        if (!/^[A-Za-z0-9.:_[\]-]+$/.test(v)) return err(400, 'invalid', `ntServer: invalid character in "${v}"`);
+        const m = /^([^:[\]]+)(?::(\d+))?$/.exec(v);
+        if (!m) return err(400, 'invalid', `ntServer: cannot parse "${v}" (use host, a.b.c.d or [v6], each with an optional :port)`);
+        const port = m[2] === undefined ? 5810 : Number(m[2]);
+        if (port < 1 || port > 65535) return err(400, 'invalid', `ntServer: port ${port} is out of range [1, 65535]`);
+        let host = m[1]!;
+        if (/^[\d.]+$/.test(host)) {
+          const oct = host.split('.');
+          if (oct.length !== 4 || oct.some((o) => o === '' || Number(o) > 255)) return err(400, 'invalid', `ntServer: "${host}" is not a valid IPv4 address (each part must be 0 to 255)`);
+          host = oct.map((o) => String(Number(o))).join('.');
+        }
+        next.ntServer = port === 5810 ? host : `${host}:${port}`;
+      }
     }
     if ('hostname' in patch) {
       const h = patch.hostname;
@@ -673,6 +740,7 @@ export class MockDaemon {
     if (next.pose.tagSizeM < 0.01 || next.pose.tagSizeM > 2) return err(400, 'invalid', 'pose.tagSizeM: must be in [0.01, 2]');
     const wasEnabled = c.config.enabled;
     c.config = next;
+    c.configured = true;
     if (next.enabled && !wasEnabled) {
       c.streaming = true;
       c.controls = defaultControls();
@@ -708,6 +776,14 @@ export class MockDaemon {
     }
     if (!s) return err(404, 'not_found', 'no calibration session');
     if (m === 'GET' && !action) return ok(s);
+    if (m === 'PUT' && !action) {
+      if (typeof body.autoCapture !== 'boolean') return err(400, 'invalid', 'autoCapture: must be a boolean');
+      if (s.state !== 'collecting') return err(409, 'not_collecting', 'the session is no longer collecting views');
+      s.autoCapture = body.autoCapture;
+      this.lastAutoCapture = this.now;
+      this.events.push({ event: 'calibration', data: structuredClone(s) });
+      return ok(s);
+    }
     if (m === 'DELETE' && !action) {
       c.session = null;
       return { status: 204 };
