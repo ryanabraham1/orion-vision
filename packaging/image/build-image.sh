@@ -51,12 +51,21 @@ stamp() { echo "[$(( $(date +%s) - START ))s] $*"; }
 
 # ---- cleanup that always runs ---------------------------------------------------------------
 umount_all() {
-  mountpoint -q "$MNT" 2>/dev/null || return 0
-  [ -L "$MNT/etc/resolv.conf.orion-bak" ] || [ -e "$MNT/etc/resolv.conf.orion-bak" ] && {
-    rm -f "$MNT/etc/resolv.conf"; mv -T "$MNT/etc/resolv.conf.orion-bak" "$MNT/etc/resolv.conf"; }
+  mountpoint -q "$MNT" 2>/dev/null || findmnt -rn -S "${P1:-/nonexistent}" >/dev/null 2>&1 || return 0
+  if [ -L "$MNT/etc/resolv.conf.orion-bak" ] || [ -e "$MNT/etc/resolv.conf.orion-bak" ]; then
+    rm -f "$MNT/etc/resolv.conf"; mv -T "$MNT/etc/resolv.conf.orion-bak" "$MNT/etc/resolv.conf"
+  fi
   sync
-  for i in 1 2 3 4 5; do umount -R "$MNT" 2>/dev/null && return 0; sleep 2; done
-  echo "WARNING: could not unmount $MNT; holders:" >&2; fuser -vm "$MNT" >&2 || true; umount -Rl "$MNT" || true
+  for i in 1 2 3 4 5; do
+    umount -R "$MNT" 2>/dev/null || true
+    findmnt -rn -S "${P1:-/nonexistent}" >/dev/null 2>&1 || return 0
+    sleep 2
+  done
+  echo "WARNING: ${P1:-?} is still mounted after umount -R; mounts and holders:" >&2
+  findmnt -rn -S "${P1:-/nonexistent}" >&2 || true; fuser -vm "$MNT" >&2 || true
+  umount -Rl "$MNT" || true
+  findmnt -rn -S "${P1:-/nonexistent}" >/dev/null 2>&1 && return 1
+  return 0
 }
 cleanup() { local rc=$?; set +e; umount_all; [ -n "$LOOP" ] && losetup -d "$LOOP"; exit $rc; }
 trap cleanup EXIT
@@ -113,6 +122,7 @@ resize2fs "$P1"
 stamp "3/8 customize in chroot"
 mkdir -p "$MNT"
 mount "$P1" "$MNT"
+mount --make-rprivate "$MNT"
 df -h "$MNT"
 mount -t proc proc "$MNT/proc"; mount --rbind /sys "$MNT/sys"; mount --make-rslave "$MNT/sys"
 mount --rbind /dev "$MNT/dev"; mount --make-rslave "$MNT/dev"; mount -t tmpfs tmpfs "$MNT/run"
@@ -127,7 +137,8 @@ chroot "$MNT" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=/usr/local/
   --image-version "$TAG" --board "$BOARD" --base-image "$FILE" --base-sha256 "$SHA" --git-sha "$GIT_SHA" --build-date "$BUILD_DATE"
 rm -rf "$MNT/tmp/orion-image"
 df -h "$MNT"
-umount_all
+umount_all || { echo "cannot unmount the image" >&2; exit 1; }
+findmnt -rn -S "$P1" && { echo "still mounted" >&2; exit 1; }
 e2fsck -f -n "$P1"
 
 # ---- 5. shrink: minimum + headroom, zero the free space -------------------------------------
