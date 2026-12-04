@@ -67,11 +67,56 @@ Details, including what was taken from prior work such as NAPA and what was not,
 [`detector/docs/DESIGN.md`](detector/docs/DESIGN.md) and
 [`detector/docs/PRIOR_ART.md`](detector/docs/PRIOR_ART.md).
 
+### Tag tracking
+
+Once tags have been seen, Orion searches only the windows where each tag is expected in the next
+frame, plus a band that sweeps the rest of the image for new tags. It is on by default and can be
+switched off per camera in the dashboard.
+
+Detection time per 1600x1200 frame on simulated sequences, two threads, same desktop PC. These
+sequences are much busier than the scenes in the table above, so compare off with on, not with
+that table.
+
+| Sequence | Tracking off, p50 / p99 | Tracking on, p50 / p99 |
+|---|---|---|
+| Typical scene, driving | 25.6 / 26.4 ms | 9.4 / 15.8 ms |
+| Typical scene, spinning | 24.7 / 27.9 ms | 15.8 / 27.6 ms |
+| Clutter scene, driving | 15.1 / 16.4 ms | 6.8 / 11.4 ms |
+| Clutter scene, spinning | 15.8 / 18.3 ms | 14.2 / 17.8 ms |
+| Clutter scene, static | 15.0 / 15.6 ms | 6.0 / 9.7 ms |
+
+What it does and does not guarantee:
+
+- Every tag reported from a tracked frame is bit-identical to the full-frame result. Across 6720
+  simulated frames at three resolutions, no tracked tag was lost and none differed.
+- No frame costs more than a full scan: when the windows would cover more than 85 % of the image,
+  the frame is simply a full scan. Fast spins therefore gain little.
+- A new tag is not seen until the band or a full scan reaches it: no delay at the median, 4 frames
+  at p95, 8 frames (133 ms) at worst at 1600x1200.
+- A tracked tag that jumps further than its search area can be missed for one frame; the next
+  frame is a full scan. A strict setting removes that case at the cost of worse worst-case latency.
+
+Details are in [`detector/docs/DESIGN.md`](detector/docs/DESIGN.md), section 10.
+
 ### End-to-end pipeline
 
 With two synthetic 1600x1200 cameras at 60 fps on the same desktop PC, both cameras hold 60.0 fps.
 Timestamps reach the robot with a median error of about 10 microseconds against the robot clock,
 and pose error against ground truth is about 1 mm median.
+
+## Network bandwidth
+
+FRC field radios limit each team to 7 Mbit/s. Pose data is small (0.2 to 1.6 Mbit/s for two cameras
+at 60 fps, depending on how many tags are visible), but camera previews are not: the default
+800x600 preview measures about 3.6 Mbit/s in a normal scene and a full 1600x1200 preview over
+50 Mbit/s.
+
+- **At home** there is no limit, so previews run at whatever quality you pick.
+- **On the field** Orion keeps previews under a competition budget (default 4 Mbit/s) by lowering
+  their frame rate, size and quality. Detection, pose data and recording are never touched.
+- Field mode switches on automatically when the robot reports it is attached to the field system.
+  Robot code must call `SetFmsAttached(...)` for that (see [`robotlib/README.md`](robotlib/README.md));
+  it can also be forced on or off under Settings.
 
 ## What is in the box
 
