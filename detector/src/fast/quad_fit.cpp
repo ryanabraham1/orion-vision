@@ -12,6 +12,12 @@
 namespace hyperion::detail::fast {
 
 void QuadScratch::ensure(size_t n) {
+  if (seg.capacity() == 0) {
+    seg.reserve_discard(static_cast<size_t>(kMaxMaxima) * kMaxMaxima);
+    seg_stamp.reserve_discard(static_cast<size_t>(kMaxMaxima) * kMaxMaxima);
+    std::memset(seg_stamp.data(), 0, sizeof(uint32_t) * kMaxMaxima * kMaxMaxima);
+    seg_gen = 0;
+  }
   if (pts.capacity() >= n) return;
   pts.reserve_discard(n);
   tmp.reserve_discard(n);
@@ -99,7 +105,7 @@ inline uint32_t float_key(float f) {
   return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
 
-// Sort points by slope (ascending). Stable LSD radix sort (3 passes of 11 bits) for large n,
+// Sort points by slope (ascending). Stable LSD radix sort (up to 4 passes of 8 bits) for large n,
 // insertion sort for small n.
 void sort_by_slope(Pt* pts, float* slope, int n, QuadScratch& s) {
   if (n < 48) {
@@ -121,38 +127,51 @@ void sort_by_slope(Pt* pts, float* slope, int n, QuadScratch& s) {
   uint32_t* key2 = s.idx_tmp.data();
   Pt* p2 = s.tmp.data();
   for (int i = 0; i < n; ++i) key[i] = float_key(slope[i]);
+  // All four 8-bit histograms in one pass; passes whose digit is constant are skipped.
+  uint32_t cnt[4][256];
+  std::memset(cnt, 0, sizeof cnt);
+  for (int i = 0; i < n; ++i) {
+    const uint32_t k = key[i];
+    ++cnt[0][k & 255];
+    ++cnt[1][(k >> 8) & 255];
+    ++cnt[2][(k >> 16) & 255];
+    ++cnt[3][k >> 24];
+  }
   Pt* src_p = pts;
   Pt* dst_p = p2;
   uint32_t* src_k = key;
   uint32_t* dst_k = key2;
-  for (int pass = 0; pass < 3; ++pass) {
-    const int shift = pass * 11;
-    uint32_t cnt[2048];
-    std::memset(cnt, 0, sizeof cnt);
-    for (int i = 0; i < n; ++i) ++cnt[(src_k[i] >> shift) & 2047];
+  for (int pass = 0; pass < 4; ++pass) {
+    uint32_t* c = cnt[pass];
+    if (c[(src_k[0] >> (8 * pass)) & 255] == static_cast<uint32_t>(n)) continue;  // constant digit
+    const int shift = 8 * pass;
     uint32_t sum = 0;
-    for (int b = 0; b < 2048; ++b) {
-      const uint32_t c = cnt[b];
-      cnt[b] = sum;
-      sum += c;
+    for (int b = 0; b < 256; ++b) {
+      const uint32_t v = c[b];
+      c[b] = sum;
+      sum += v;
     }
     for (int i = 0; i < n; ++i) {
-      const uint32_t d = cnt[(src_k[i] >> shift) & 2047]++;
+      const uint32_t d = c[(src_k[i] >> shift) & 255]++;
       dst_k[d] = src_k[i];
       dst_p[d] = src_p[i];
     }
     std::swap(src_p, dst_p);
     std::swap(src_k, dst_k);
   }
-  // After 3 passes the result is in the "other" buffer.
-  std::memcpy(pts, src_p, sizeof(Pt) * n);
+  if (src_p != pts) std::memcpy(pts, src_p, sizeof(Pt) * n);
 }
 
 int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int indices[4], QuadScratch& s) {
   const int ksz = std::min(20, sz / 12);
   if (ksz < 2) return 0;
   double* errs = s.errs.data();
-  for (int i = 0; i < sz; ++i) fit_line(lfps, sz, (i + sz - ksz) % sz, (i + ksz) % sz, nullptr, &errs[i], nullptr);
+  // Windows (i - ksz, i + ksz) mod sz, without integer division (ksz < sz).
+  for (int i = 0; i < sz; ++i) {
+    const int a = i - ksz < 0 ? i - ksz + sz : i - ksz;
+    const int b = i + ksz >= sz ? i + ksz - sz : i + ksz;
+    fit_line(lfps, sz, a, b, nullptr, &errs[i], nullptr);
+  }
 
   // Low-pass filter, sigma = 1, cutoff 0.05 -> fsz = 7 (upstream computes the same values).
   {
@@ -164,11 +183,29 @@ int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int
       const int j = i - fsz / 2;
       f[i] = static_cast<float>(std::exp(-j * j / (2 * sigma * sigma)));
     }
+    // Circular convolution; same summation order as upstream. The interior needs no wrap.
     double* y = s.errs_tmp.data();
-    for (int iy = 0; iy < sz; ++iy) {
+    const int h = fsz / 2;
+    auto tap = [&](int iy) {
       double acc = 0;
-      for (int i = 0; i < fsz; ++i) acc += errs[(iy + i - fsz / 2 + sz) % sz] * f[i];
-      y[iy] = acc;
+      for (int i = 0; i < fsz; ++i) {
+        int j = iy + i - h;
+        j = j < 0 ? j + sz : (j >= sz ? j - sz : j);
+        acc += errs[j] * f[i];
+      }
+      return acc;
+    };
+    if (sz <= 2 * h) {
+      for (int iy = 0; iy < sz; ++iy) y[iy] = tap(iy);
+    } else {
+      for (int iy = 0; iy < h; ++iy) y[iy] = tap(iy);
+      for (int iy = h; iy < sz - h; ++iy) {
+        const double* e = errs + iy - h;
+        double acc = 0;
+        for (int i = 0; i < fsz; ++i) acc += e[i] * f[i];
+        y[iy] = acc;
+      }
+      for (int iy = sz - h; iy < sz; ++iy) y[iy] = tap(iy);
     }
     std::memcpy(errs, y, sizeof(double) * sz);
   }
@@ -177,7 +214,8 @@ int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int
   double* maxima_errs = s.maxima_errs.data();
   int nmaxima = 0;
   for (int i = 0; i < sz; ++i) {
-    if (errs[i] > errs[(i + 1) % sz] && errs[i] > errs[(i + sz - 1) % sz]) {
+    const int nx = i + 1 == sz ? 0 : i + 1, pv = i == 0 ? sz - 1 : i - 1;
+    if (errs[i] > errs[nx] && errs[i] > errs[pv]) {
       maxima[nmaxima] = i;
       maxima_errs[nmaxima] = errs[i];
       nmaxima++;
@@ -200,38 +238,53 @@ int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int
     nmaxima = out;
   }
 
+  // Best 4-partition. Every segment fit between two maxima is computed once (upstream
+  // recomputes them inside the nested loops; the values and the search order are the same).
   int best_indices[4] = {0, 0, 0, 0};
   double best_error = HUGE_VALF;
-  double err01, err12, err23, err30;
-  double mse01, mse12, mse23, mse30;
-  double params01[4], params12[4];
   const double max_dot = qp.cos_critical_rad;
-
+  constexpr int kM = QuadScratch::kMaxMaxima;
+  using Seg = QuadScratch::Seg;
+  Seg* seg = s.seg.data();
+  uint32_t* stamp = s.seg_stamp.data();
+  if (++s.seg_gen == 0) {
+    std::memset(stamp, 0, sizeof(uint32_t) * kM * kM);
+    s.seg_gen = 1;
+  }
+  const uint32_t gen = s.seg_gen;
+  // seg[a * kM + b]: fit from maxima[a] to maxima[b] (circular), computed on first use.
+  auto get = [&](int a, int b) -> const Seg& {
+    Seg& r = seg[a * kM + b];
+    if (stamp[a * kM + b] != gen) {
+      double prm[4];
+      fit_line(lfps, sz, maxima[a], maxima[b], prm, &r.err, &r.mse);
+      r.nx = prm[2];
+      r.ny = prm[3];
+      stamp[a * kM + b] = gen;
+    }
+    return r;
+  };
   for (int m0 = 0; m0 < nmaxima - 3; m0++) {
-    const int i0 = maxima[m0];
     for (int m1 = m0 + 1; m1 < nmaxima - 2; m1++) {
-      const int i1 = maxima[m1];
-      fit_line(lfps, sz, i0, i1, params01, &err01, &mse01);
-      if (mse01 > qp.max_line_fit_mse) continue;
+      const Seg& s01 = get(m0, m1);
+      if (s01.mse > qp.max_line_fit_mse) continue;
       for (int m2 = m1 + 1; m2 < nmaxima - 1; m2++) {
-        const int i2 = maxima[m2];
-        fit_line(lfps, sz, i1, i2, params12, &err12, &mse12);
-        if (mse12 > qp.max_line_fit_mse) continue;
-        const double dot = params01[2] * params12[2] + params01[3] * params12[3];
+        const Seg& s12 = get(m1, m2);
+        if (s12.mse > qp.max_line_fit_mse) continue;
+        const double dot = s01.nx * s12.nx + s01.ny * s12.ny;
         if (std::fabs(dot) > max_dot) continue;
         for (int m3 = m2 + 1; m3 < nmaxima; m3++) {
-          const int i3 = maxima[m3];
-          fit_line(lfps, sz, i2, i3, nullptr, &err23, &mse23);
-          if (mse23 > qp.max_line_fit_mse) continue;
-          fit_line(lfps, sz, i3, i0, nullptr, &err30, &mse30);
-          if (mse30 > qp.max_line_fit_mse) continue;
-          const double err = err01 + err12 + err23 + err30;
+          const Seg& s23 = get(m2, m3);
+          if (s23.mse > qp.max_line_fit_mse) continue;
+          const Seg& s30 = get(m3, m0);
+          if (s30.mse > qp.max_line_fit_mse) continue;
+          const double err = s01.err + s12.err + s23.err + s30.err;
           if (err < best_error) {
             best_error = err;
-            best_indices[0] = i0;
-            best_indices[1] = i1;
-            best_indices[2] = i2;
-            best_indices[3] = i3;
+            best_indices[0] = maxima[m0];
+            best_indices[1] = maxima[m1];
+            best_indices[2] = maxima[m2];
+            best_indices[3] = maxima[m3];
           }
         }
       }
@@ -262,14 +315,24 @@ bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch&
 
   const float cx = static_cast<float>((xmin + xmax) * 0.5 + 0.05118);
   const float cy = static_cast<float>((ymin + ymax) * 0.5 + -0.028581);
+  // Border polarity first (cheap, no division): about half of all clusters are the wrong
+  // polarity and are rejected before the slope computation.
   double dot = 0;
+  for (int i = 0; i < sz; i++) {
+    const Pt& p = pts[i];
+    const float dx = p.x - cx, dy = p.y - cy;
+    dot += static_cast<double>(dx) * (p.gx * 255) + static_cast<double>(dy) * (p.gy * 255);
+  }
+  quad.reversed_border = dot < 0;
+  if (!qp.reversed_border && quad.reversed_border) return false;
+  if (!qp.normal_border && !quad.reversed_border) return false;
+
   const float quadrants[2][2] = {{-1 * (2 << 15), 0}, {2 * (2 << 15), 2 << 15}};
   float* slope = s.slope.data();
   for (int i = 0; i < sz; i++) {
     const Pt& p = pts[i];
     float dx = p.x - cx;
     float dy = p.y - cy;
-    dot += static_cast<double>(dx) * (p.gx * 255) + static_cast<double>(dy) * (p.gy * 255);
     const float quadrant = quadrants[dy > 0][dx > 0];
     if (dy < 0) {
       dy = -dy;
@@ -282,9 +345,6 @@ bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch&
     }
     slope[i] = quadrant + dy / dx;
   }
-  quad.reversed_border = dot < 0;
-  if (!qp.reversed_border && quad.reversed_border) return false;
-  if (!qp.normal_border && !quad.reversed_border) return false;
 
   sort_by_slope(pts, slope, sz, s);
 

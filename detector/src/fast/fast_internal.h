@@ -137,6 +137,14 @@ struct QuadScratch {
   Buf<double> errs, errs_tmp;
   Buf<int> maxima;
   Buf<double> maxima_errs, maxima_errs_sorted;
+  // Memo of segment fits between error maxima (indices < kMaxMaxima, valid when stamp == gen).
+  static constexpr int kMaxMaxima = 64;  // >= the clamp applied to max_nmaxima
+  struct Seg {
+    double err, mse, nx, ny;
+  };
+  Buf<Seg> seg;
+  Buf<uint32_t> seg_stamp;
+  uint32_t seg_gen = 0;
   void ensure(size_t n);
 };
 
