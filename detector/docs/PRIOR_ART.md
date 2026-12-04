@@ -74,6 +74,32 @@ tags fully inside an ROI (`tests/test_api.cpp`). The RK3588's NPU could host suc
 would be the natural lossy-but-fast mode if the A76 measurement misses, competing with the sparse
 grid below. Not evaluated.
 
+## Temporal tracking (ROI windows from previous frames)
+
+Searching only around where tags were last seen is a standard speed-up for fiducial tracking, and
+MLTag's crop approach above is the learned variant of the same idea. None of the three projects
+was the source of our design (`DESIGN.md` §10), and no code or text from them was used. What differs from
+the usual "detect in crops" approach, and why:
+
+* **Exactness.** Typical ROI detection re-runs the detector on a crop (often resized), so a tag's
+  threshold tiles, components and therefore corners differ from the full-frame result, and tags
+  near the crop edge can be lost or distorted silently. Ours runs on the window with the
+  full-frame tile grid and full-frame coordinates, and only reports detections whose clusters it
+  can *prove* identical to the full frame (unknown border band + closed / deep components).
+  Reported tags are bit-identical to full-frame detection; unprovable ones are never reported.
+* **Bounded cost.** Crop-based trackers usually fall back to the full frame when a track is lost,
+  which makes that frame cost crops + full frame. Our first version did the same and it raised p99
+  latency in the daemon bench (field 29.0 → 33.2 ms). The default now re-searches a bounded
+  neighbourhood inside a per-frame work budget and defers any full scan to the next frame, so no
+  frame costs more than one full-frame detect.
+* **Coverage for new tags** comes from a rotating band rather than periodic full frames (flat
+  per-frame cost; measured trade-off in `DESIGN.md` §10).
+
+What is not lossless: new tags can appear up to a few frames later than with full-frame
+detection (p95 4, max 8 frames at 1600x1200 in `orion-eval --sequence`). A tracked tag can be
+missed only if it moves further than the re-search neighbourhood in one frame (0 cases measured);
+`strict_rerun` removes even that.
+
 ## PhotonVision
 
 Its AprilTag defaults (decimate 1, blur 0, refine_edges on, hamming 0, decision margin 35, 4

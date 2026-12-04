@@ -68,6 +68,23 @@ The gate fails (non-zero exit) if the fast backend is worse than the reference i
 (lens, scenario, tag size, tilt): recall −0.2 % absolute, any extra false positive or wrong id,
 or corner RMSE +0.01 px.
 
+## Temporal tracking (`orion/tracking.h`, optional)
+
+`TrackingDetector` runs the exact pipeline only inside windows predicted from the previous
+frames, plus one rotating band of the frame, under a hard per-frame work bound; see
+`docs/DESIGN.md` §10 for what is and is not lossless.
+
+```sh
+# tracking vs per-frame full detection on synthetic motion sequences (ground truth = full frame):
+build/detector-host/tools/orion-eval --sequence --seq-count 4 --jobs 6 --gate   # fails on a lost / non-identical tag
+build/detector-host/tools/orion-eval --sequence --seq-size 1280x720 --t bands=8,overlap=96
+# latency off vs on per tracking mode (p50/p95/p99/max):
+build/detector-host/tools/orion-bench --tracking --scene clutter --motion mixed --threads 2 --pin 4,5
+```
+
+`ctest -R test_tracking`: window identity vs full frame, never-lose over random sequences (default
+and strict policy), fallback triggers, determinism (1 vs 2 threads), zero allocation.
+
 ## Robustness suite (`ctest -L robustness`)
 
 | Test | Covers |

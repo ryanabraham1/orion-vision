@@ -284,3 +284,104 @@ See `README.md` for the robustness suite and `PRIOR_ART.md` for NAPA / MLTag / P
 | Loose decode before refine (NAPA) | implemented, **off** | −0.1 ms typical | cells ≥ 1 px: fails the 12-20 px recall gate; cells ≥ 2 px: identical set |
 | Sparse-grid proposal (NAPA) | **not used** | — | — (would lose tags below `min_tag_px`) |
 | NPU proposals + crops (MLTag) | ROI API only | — | not evaluated |
+
+## 10. Temporal tracking (`orion/tracking.h`, `src/tracking.cpp`)
+
+Optional, per camera (`TrackingConfig::enabled`, the dashboard toggle). Most frames run the exact
+pipeline only inside windows predicted from the previous frames plus one rotating band of the
+image; a hard per-frame work bound keeps the worst frame at the cost of one full-frame detect.
+
+### What is lossless and what is not
+
+| Property | Status |
+|---|---|
+| Every reported tag is bit-identical (id, hamming, margin, corners, centre, homography) to `Detector::detect()` on the full frame | **Guaranteed** (by construction: a window result is used only when provable, below) |
+| No frame costs more than about one full-frame detect | **Guaranteed** by the work bound (`max_frame_work` = 0.85 of the pixels for windows + band + re-search; otherwise the frame is a plain full scan). With the default policy no frame does windows *and* a full frame |
+| A tag tracked on the previous frame is never missing if the full frame would find it | **Conditional** (default policy): holds while its image motion stays within the lost-tag re-search neighbourhood of the prediction (`lost_search_px`, 256 px at 1600 px width) and it is provable there; a tag found only unprovably, or whose re-search did not fit the budget, is missing for one frame (the next frame is a full scan). Measured: 0 such misses in 8160 sequence frames (below). `strict_rerun = true` makes it unconditional by re-running the same frame in full, at a large p99 cost |
+| New tags (entering, leaving occlusion) appear on the same frame as with full-frame detection | **Not guaranteed**: found by the rotating band or the next full scan. Delay measured below (p95 4 frames, max 8 at 1600x1200) |
+
+### Exact window mode (fast backend, `detect_exact`)
+
+The pipeline runs on the window rounded outwards to the 4-px threshold tile grid; quad fit,
+sub-pixel refinement and decoding read the full image in full-frame coordinates, so all float
+arithmetic is the same as in a full-frame run. Pixels are only uncertain near the window sides
+that are not image edges: there the tile min/max (and therefore the threshold) can differ, and a
+component can continue outside. The 4-px band on such sides is forced to "unknown" after
+classification. A component staying ≥ 5 px from those bands is then the same pixel set as in the
+full frame ("closed"). A cluster (black/white component pair) is **provable** if both are closed,
+or if one side A is closed and ≥ 32 px from the bands ("deep") and the other side B is closed or
+no other open component touches A (an open component adjacent to a deep A is > 25 px, upstream's
+minimum, so it appears as a cluster key; in the full frame it could only be part of B). Points of
+a provable cluster are then identical to the full frame's, and so is everything downstream.
+Detections from unprovable clusters, from windows that hit a work cap, or overlapping another
+same-id detection in the window are returned separately as hints and never reported.
+Verification: on the 2000 gate frames every tag whose box + (0.5·side + 40 px) fits a window is
+provable and identical (4064/4064); with a 36 px pad 4061; 0 mismatches at any pad.
+`test_tracking` checks the same on clutter frames with odd window offsets.
+
+The tracker adds a 40 px pad (4 px band + 32 px deep + tile rounding) to every window.
+
+### Per frame
+
+1. **Full scan** if: disabled; unsupported config (reference backend, `quad_decimate` ≠ 1,
+   `quad_sigma` ≠ 0); first frame / after `reset()` / config change; image size change; timestamp
+   backwards or gap > `max_frame_gap_us`; a full scan requested by the previous frame; nothing
+   tracked; no tracked tag has a velocity yet (one more full scan right after a fresh start —
+   a fast new tag cannot be predicted from one sighting); `full_scan_interval` reached.
+2. **Windows**: per track, constant-velocity prediction of the four corners from the last two
+   sightings (a track seen once uses the median image velocity of the other tracks and also spans
+   its last box), grown by `roi_margin`·side + `velocity_margin`·motion + 4·(last observed
+   acceleration's displacement) + 40 px, at least `min_roi_px`; merged when the union is not larger
+   than the two; tracks predicted fully out of view are expected exits (no window). Windows over
+   `max_rois` or `max_roi_area_fraction` → full scan.
+3. **Band**: band `k` of `scan_bands` horizontal bands (full width, overlapping by
+   `band_overlap_px`), cycling; windows inside the band are dropped. Windows + band over
+   `max_frame_work` → full scan (`roi_area`).
+4. Run `detect_exact` on windows + band. Every active track predicted in view must be re-found
+   among the provable detections (same id, within its match radius). **Lost tracks** get one
+   enlarged re-search window each (last + predicted box grown by max(`lost_search_px`, side,
+   motion) + pad) as long as the remaining work budget allows. Still missing after that: if seen
+   unprovably or not re-searched → full scan on the next frame; if the neighbourhood was searched
+   and the tag is not there → it is gone (occluded, left, or not decodable on this frame) and
+   coasts (window kept for `max_missed_frames`).
+5. Report `filter_and_sort` of the provable detections (exactly `Detector::detect()`'s output for
+   those tags); start tracks for new reported tags; unprovable sightings (e.g. a new tag cut by
+   the band edge) get a candidate window on the next frame.
+
+Pixel-valued parameters are given for 1600 px width and scale with width/1600. `last_rois()` /
+`last_band()` expose the searched geometry (dashboard overlay); `TrackingFrameInfo` gives mode,
+reason, pixel fraction, lost tags and re-search windows per frame. Allocation-free after warm-up;
+deterministic (independent of thread count); same threading rules as `Detector`.
+
+### Design choices that were measured
+
+* **Lost tag: same-frame full re-run vs bounded re-search.** The first version re-ran the whole
+  frame whenever a tracked tag was not provably re-found. In the daemon's bench (1600x1200@60,
+  field / clutter / sweep scenes) that *raised* p99 total latency (field 29.0 → 33.2 ms, clutter
+  32.4 → 38.6 ms) because such frames cost windows + full frame. With the bounded re-search
+  (default), p99 is no worse than tracking off in every scene (daemon bench: field 29.42 → 28.92,
+  clutter 33.05 → 32.02, sweep 29.28 → 28.94 ms) and the median drops (detect field 4.86 → 3.40,
+  clutter 7.86 → 4.68, sweep 4.91 → 3.58 ms). `orion-eval --sequence` with `strict_rerun=1`:
+  280 of 1440 frames re-run, tracker p99 81 ms vs 56 ms off (6 parallel jobs) — kept only as an
+  option.
+* **Young tracks.** A track seen once had no motion term in its match radius, so on fast motion it
+  was never matched again, never got a velocity and every following tracked frame lost it (the
+  cause of an 18 % `tag_lost` rate in the daemon's field bench). Fix: young tracks match within the
+  re-search radius, predict with the median image velocity, and stale coasting duplicates are
+  dropped.
+* **Rotating band vs periodic full scan** (`orion-eval --sequence`, 1440 frames, 1600x1200; pixel
+  fraction = mean pixels processed / image; delay = new-tag delay in frames):
+
+  | setting | pixel fraction | delay p95 / max | lost |
+  |---|---|---|---|
+  | 4 bands, 192 px overlap | 0.71 | 2 / 3 | 0 |
+  | **6 bands, 128 px (default)** | 0.61¹ | 4 / 8 | 0 |
+  | 8 bands, 96 px | 0.59 | 5 / 12 | 0 |
+  | 12 bands, 96 px | 0.63 | 5 / 19 | 0 |
+  | no band, full scan every 8 frames | 0.57 | 6 / 7 | 0 |
+  | no band, full scan every 16 frames | 0.54 | 8 / 15 | 0 |
+
+  ¹ drive/spin/mixed sequences of the 3840-frame run (0.54 including static motion).
+  A periodic full scan makes every N-th frame a full-cost frame (p99 = full frame once N < 100);
+  the band spreads the same coverage over every frame and keeps the per-frame cost flat, which is
+  what the tail-latency goal needs. The band also finds new tags sooner at the same cost.
