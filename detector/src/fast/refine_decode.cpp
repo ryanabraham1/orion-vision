@@ -86,6 +86,15 @@ bool DecodeTable::lookup(uint64_t rcode, int& id, int& hamming, int& rotation) c
   return false;
 }
 
+bool DecodeTable::any_within(uint64_t rcode, int max_d) const {
+  for (int ridx = 0; ridx < 4; ridx++) {
+    for (const uint64_t c : fam_->codes)
+      if (__builtin_popcountll(c ^ rcode) <= max_d) return true;
+    rcode = rotate90(rcode, nbits_);
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------------------------
 
 namespace {
@@ -246,18 +255,18 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad) {
         const double grange = 1;
         const double x1 = x0 + (n + grange) * nx - delta;
         const double y1 = y0 + (n + grange) * ny - delta;
-        double x1i_d, y1i_d;
-        const double a1 = std::modf(x1, &x1i_d);
-        const double b1 = std::modf(y1, &y1i_d);
-        const int x1i = static_cast<int>(x1i_d), y1i = static_cast<int>(y1i_d);
-        if (x1i < 0 || x1i + 1 >= im.w || y1i < 0 || y1i + 1 >= im.h) continue;
+        // modf() == truncation + remainder (exact); a negative fraction only occurs for
+        // coordinates in (-1, 0), which upstream also accepts with index 0.
+        if (!(x1 > -1.0 && y1 > -1.0 && x1 < im.w && y1 < im.h)) continue;
+        const int x1i = static_cast<int>(x1), y1i = static_cast<int>(y1);
+        if (x1i + 1 >= im.w || y1i + 1 >= im.h) continue;
+        const double a1 = x1 - x1i, b1 = y1 - y1i;
         const double x2 = x0 + (n - grange) * nx - delta;
         const double y2 = y0 + (n - grange) * ny - delta;
-        double x2i_d, y2i_d;
-        const double a2 = std::modf(x2, &x2i_d);
-        const double b2 = std::modf(y2, &y2i_d);
-        const int x2i = static_cast<int>(x2i_d), y2i = static_cast<int>(y2i_d);
-        if (x2i < 0 || x2i + 1 >= im.w || y2i < 0 || y2i + 1 >= im.h) continue;
+        if (!(x2 > -1.0 && y2 > -1.0 && x2 < im.w && y2 < im.h)) continue;
+        const int x2i = static_cast<int>(x2), y2i = static_cast<int>(y2);
+        if (x2i + 1 >= im.w || y2i + 1 >= im.h) continue;
+        const double a2 = x2 - x2i, b2 = y2 - y2i;
         const double g1 = (1 - a1) * (1 - b1) * im.at(x1i, y1i) + a1 * (1 - b1) * im.at(x1i + 1, y1i) +
                           (1 - a1) * b1 * im.at(x1i, y1i + 1) + a1 * b1 * im.at(x1i + 1, y1i + 1);
         const double g2 = (1 - a2) * (1 - b2) * im.at(x2i, y2i) + a2 * (1 - b2) * im.at(x2i + 1, y2i) +
@@ -304,7 +313,7 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad) {
 
 // Upstream quad_decode. Returns the decision margin (< 0: reject).
 float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& table, double decode_sharpening,
-                  const H33& H, int& id, int& hamming, int& rotation, bool& found) {
+                  const H33& H, int& id, int& hamming, int& rotation, bool& found, bool loose = false) {
   const float wb = static_cast<float>(family.width_at_border);
   const float patterns[] = {
       -0.5f, 0.5f, 0, 1, 1,  //
@@ -395,7 +404,8 @@ float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& ta
       black_score_count++;
     }
   }
-  found = table.lookup(rcode, id, hamming, rotation);
+  if (loose) found = table.any_within(rcode, table.max_hamming() + 2);
+  else found = table.lookup(rcode, id, hamming, rotation);
   return std::fmin(white_score / white_score_count, black_score / black_score_count);
 }
 
@@ -403,7 +413,25 @@ float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& ta
 
 bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable& table, const DecodeParams& dp,
                        Quad& quad, Detection& det) {
-  if (dp.refine_edges) refine_edges(full, dp.quad_decimate, quad);
+  if (dp.refine_edges) {
+    // Early rejection: on quads whose cells are >= kPrefilterCellPx pixels, the unrefined
+    // corners are accurate enough (refine_edges moves them by ~1 px) for a trial decode with a
+    // looser code search (hamming + 2). If even that finds no code, refining cannot plausibly
+    // produce a valid one, so the expensive edge refinement is skipped.
+    double min_side = 1e300;
+    for (int i = 0; i < 4; ++i)
+      min_side = std::min(min_side, std::hypot(quad.p[(i + 1) & 3][0] - quad.p[i][0], quad.p[(i + 1) & 3][1] - quad.p[i][1]));
+    if (dp.prefilter && min_side >= dp.prefilter_cell_px * fam.total_width && fam.reversed_border == quad.reversed_border) {
+      H33 H0;
+      if (quad_homography(quad, H0)) {
+        int id0 = 0, ham0 = 255, rot0 = 0;
+        bool found0 = false;
+        const float m0 = quad_decode(full, fam, table, dp.decode_sharpening, H0, id0, ham0, rot0, found0, true);
+        if (!(m0 >= 0) || !found0) return false;
+      }
+    }
+    refine_edges(full, dp.quad_decimate, quad);
+  }
   for (int i = 0; i < 4; ++i)
     if (!std::isfinite(quad.p[i][0]) || !std::isfinite(quad.p[i][1])) return false;
   H33 H;

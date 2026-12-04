@@ -157,6 +157,8 @@ class DecodeTable {
   void build(const FamilyInfo& fam, int max_hamming);
   /// Returns false if no rotation of rcode is within max_hamming of a code.
   bool lookup(uint64_t rcode, int& id, int& hamming, int& rotation) const;
+  /// Brute force: true if some rotation of rcode is within max_d bits of any code.
+  bool any_within(uint64_t rcode, int max_d) const;
   int max_hamming() const { return max_hamming_; }
 
  private:
@@ -177,6 +179,8 @@ struct DecodeParams {
   bool refine_edges = true;
   bool subpixel_refine = true;
   double decode_sharpening = 0.25;
+  bool prefilter = false;  // trial decode before refine_edges (evaluated; off: not exact, ~0.1 ms gain)
+  double prefilter_cell_px = 2.0;  // minimum cell size (px) for the trial decode
 };
 
 /// Refine (optionally), decode and, on success, produce a detection in upstream coordinates
