@@ -71,7 +71,7 @@ cleanup() { local rc=$?; set +e; umount_all; [ -n "$LOOP" ] && losetup -d "$LOOP
 trap cleanup EXIT
 
 # ---- 1. download + verify base --------------------------------------------------------------
-stamp "1/8 base image $FILE"
+stamp "1/7 base image $FILE"
 if ! { [ -f "$CACHE/$FILE" ] && echo "$SHA  $CACHE/$FILE" | sha256sum -c --quiet; }; then
   curl -fL --retry 5 --retry-delay 5 -o "$CACHE/$FILE.part" "$BASEURL/$FILE"
   mv "$CACHE/$FILE.part" "$CACHE/$FILE"
@@ -117,7 +117,7 @@ attach() { LOOP="$(losetup -P -f --show "$IMG")"; udevadm settle 2>/dev/null || 
 detach() { losetup -d "$LOOP"; LOOP=""; }
 
 # ---- 3. grow the root partition and filesystem ----------------------------------------------
-stamp "2/8 grow image by ${GROW_MB} MiB"
+stamp "2/7 grow image by ${GROW_MB} MiB"
 truncate -s "+${GROW_MB}M" "$IMG"
 sgdisk -e "$IMG" >/dev/null
 repart "$IMG" 0
@@ -128,7 +128,7 @@ resize2fs "$P1"
 fsinfo "after growing"
 
 # ---- 4. mount and customize in a chroot ------------------------------------------------------
-stamp "3/8 customize in chroot"
+stamp "3/7 customize in chroot"
 mkdir -p "$MNT"
 mount "$P1" "$MNT"
 mount --make-rprivate "$MNT"
@@ -151,7 +151,7 @@ snapshot() {  # state that customize.sh writes, to prove a second run changes no
 }
 customize
 snapshot > "$WORK/snap1.txt"
-stamp "3b/8 run customize.sh a second time: it must be idempotent"
+stamp "3b/7 run customize.sh a second time: it must be idempotent"
 customize
 snapshot > "$WORK/snap2.txt"
 diff -u "$WORK/snap1.txt" "$WORK/snap2.txt" || { echo "ERROR: customize.sh is not idempotent (diff above)" >&2; exit 1; }
@@ -163,7 +163,7 @@ findmnt -rn -S "$P1" && { echo "still mounted" >&2; exit 1; }
 e2fsck -f -n "$P1"
 
 # ---- 5. shrink: minimum + headroom, zero the free space -------------------------------------
-stamp "4/8 shrink filesystem (ext4 cannot go below its own minimum; see docs/IMAGE.md) to minimum + ${HEADROOM_MB} MiB"
+stamp "4/7 shrink filesystem (ext4 cannot go below its own minimum; see docs/IMAGE.md) to minimum + ${HEADROOM_MB} MiB"
 e2fsck -f -y "$P1" || [ $? -le 1 ]
 fsinfo "after customizing"
 PART_BLK="$(( $(blockdev --getsize64 "$P1") / $(dumpe2fs -h "$P1" 2>/dev/null | awk -F: '/^Block size/{gsub(/ /,"",$2);print $2}') ))"
@@ -200,12 +200,12 @@ sgdisk -v "$IMG"
 ls -l "$IMG"
 
 # ---- 6. verify ------------------------------------------------------------------------------
-stamp "5/8 verify the final image"
+stamp "5/7 verify the final image"
 "$HERE/verify-image.sh" --image "$IMG" --base-meta "$WORK/base.meta" --tag "$TAG" --board "$BOARD" \
   --tarball "$TARBALL" --summary "$WORK/verify-summary.md"
 
 # ---- 7. compress, checksum ------------------------------------------------------------------
-stamp "6/8 xz -T0 -$XZ_LEVEL"
+stamp "6/7 xz -T0 -$XZ_LEVEL"
 RAW_SIZE="$(stat -c %s "$IMG")"; RAW_SHA="$(sha256sum "$IMG" | cut -d' ' -f1)"
 xz -T0 -"$XZ_LEVEL" -f "$IMG"
 mv "$IMG.xz" "$OUT/$NAME.img.xz"
@@ -222,4 +222,4 @@ jq -n --arg name "$NAME" --arg tag "$TAG" --arg board "$BOARD" --arg base "$FILE
     xz:{file:($name+".img.xz"),size:$xsize,sha256:$xsha},raw:{size:$rsize,sha256:$rsha}}' > "$OUT/$NAME.json"
 cat "$OUT/$NAME.json"
 cp "$WORK/verify-summary.md" "$OUT/$NAME.verify.md"
-stamp "7/8 done: $OUT/$NAME.img.xz ($(numfmt --to=iec "$XZ_SIZE"), raw $(numfmt --to=iec "$RAW_SIZE"))"
+stamp "done: $OUT/$NAME.img.xz ($(numfmt --to=iec "$XZ_SIZE"), raw $(numfmt --to=iec "$RAW_SIZE"))"

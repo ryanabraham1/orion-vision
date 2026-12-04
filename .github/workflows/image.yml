@@ -39,6 +39,8 @@ jobs:
       boards: ${{ steps.p.outputs.boards }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.ref }}
       - id: p
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,7 +60,6 @@ jobs:
             || { echo "::error::release $tag has no asset $asset"; exit 1; }
           cfg=packaging/image/boards.json
           want="${INPUT_BOARDS:-}"
-          [ "$EVENT" = push ] && want=all   # TEMPORARY-PUSH-TRIGGER: exercise every board
           if [ -z "$want" ]; then
             boards="$(jq -c '[.boards[]|select(.default)|.id]' $cfg)"
           elif [ "$want" = all ]; then
@@ -85,6 +86,10 @@ jobs:
       BOARD: ${{ matrix.board }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The image tooling comes from the default branch for release events (the tag may predate it);
+          # the Orion version that gets installed comes from the release asset, whatever this checkout is.
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.ref }}
       - name: Runner disk before
         run: df -h / /mnt | cat
       - name: Install tools
@@ -105,7 +110,7 @@ jobs:
         run: |
           sudo ORION_IMAGE_CACHE="$HOME/.cache/orion-image" packaging/image/build-image.sh \
             --board "$BOARD" --tag "$TAG" --tarball "build/orion-vision-${TAG}-linux-arm64.tar.gz" \
-            --workdir "$RUNNER_TEMP/image-work" --out "$PWD/build/out" --git-sha "$GITHUB_SHA"
+            --workdir "$RUNNER_TEMP/image-work" --out "$PWD/build/out" --git-sha "$(git rev-parse HEAD)"
           sudo chown -R "$(id -u):$(id -g)" build "$HOME/.cache/orion-image" || true
       - name: Verification summary
         if: always()
@@ -147,6 +152,6 @@ jobs:
           for f in *.img.xz; do
             [ "$(stat -c %s "$f")" -lt 2147483648 ] || { echo "::error::$f is 2 GiB or larger; GitHub rejects release assets that big"; exit 1; }
           done
-          if [ "${{ github.event_name }}" = push ]; then echo "DRY RUN (push test): would upload $(ls ./*.img.xz | wc -l) images to $TAG"; exit 0; fi  # TEMPORARY-PUSH-TRIGGER
+          if [ "${{ github.event_name }}" = push ]; then echo "DRY RUN (push test)"; exit 0; fi  # TEMPORARY-PUSH-TRIGGER
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.img.xz ./*.img.xz.sha256
           ls -l
