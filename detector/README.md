@@ -72,7 +72,7 @@ or corner RMSE +0.01 px.
 
 | Test | Covers |
 |---|---|
-| `test_robust_differential` | fast vs reference over 2000 random scenes: false positives / wrong ids (zero tolerance), per-tag corner error, tag-set divergence; seed printed and frame dumped on failure |
+| `test_robust_differential` | fast vs reference over 2000 random scenes (rendered identically on every platform): false positives / wrong ids (zero tolerance), per-tag corner error, tag-set divergence; seed printed and frame dumped on failure |
 | `test_robust_damaged` | truncated and half-updated frames, JPEG q5-30, banding, saturated / black / white / under-exposed frames, rolling brightness, hot pixels, extreme noise, row glitches, stuck columns |
 | `test_robust_adversarial` | 1600x1304 checkerboards, binary noise, thousands of tiny quads, a 1248-tag wall, hatching, 20k random rectangles: time bound, bounded heap, zero allocation on repeat, `capped` reported |
 | `test_robust_api` | odd sizes, unaligned pointers, stride > width, guard pages (0 bytes of slack for fast, 64 for reference), size and config changes between frames |

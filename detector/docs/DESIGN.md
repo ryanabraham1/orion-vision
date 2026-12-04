@@ -8,7 +8,7 @@ on the default path.
 Status in one paragraph: the full-resolution path is implemented, passes the accuracy gate in
 every bucket, finds bit-for-bit the same quads as upstream (§2), gives identical results on x86-64
 and aarch64 and with any compiler (§2, `test_xarch_consistency`), and is more accurate than
-upstream at the corners (RMSE 0.406 vs 0.666 px). On the host it runs a typical 1600x1200 frame
+upstream at the corners (RMSE 0.402 vs 0.666 px). On the host it runs a typical 1600x1200 frame
 in 2.9 ms on one thread (upstream: 97 ms). A76 numbers are **estimates** from instruction counts
 under qemu (no Orange Pi here): typical 5.1-7.7 ms on 2 A76 cores against an 8 ms budget; clutter
 14.6-21.9 ms against 12 ms, i.e. probably a miss — see §7 and `PRIOR_ART.md` for what would
@@ -137,8 +137,10 @@ Corners = intersections of adjacent edge curves; homography rebuilt by DLT.
 
 **Corner uncertainty fallback.** Each edge fit's (a, d) covariance (σ²·(JᵀWJ)⁻¹) gives the normal
 offset variance at the corner; dividing by sin² of the corner angle gives the corner's 1-σ. A
-corner with σ > 0.12 px that lies on a short (< 48 px, straight-fitted) edge keeps its
-refine_edges position. On the differential suite this removed every case of a tag > 0.3 px worse
+corner with σ > 0.12 px keeps its refine_edges position unless both of its edges are ≥ 160 px
+(originally ≥ 48 px, the bow threshold; on 48-71 px edges poorly constrained fits with σ 0.2-0.6 px
+then moved good corners by up to 1.3 px, which failed the differential suite on CI's scenes; 160 px
+gives gate RMSE 0.406 → 0.402, 250+ px unchanged). On the differential suite this removed every case of a tag > 0.3 px worse
 than the reference (7 → 0 of 6816) at no RMSE cost (0.1193 → 0.1189 px). Restricting it to short
 edges matters: on large distorted tags the refine_edges corner can be pixels off, and an
 unrestricted fallback raised gate RMSE 0.351 → 0.394 px (250+ px bucket 0.18 → 0.70).
@@ -160,35 +162,35 @@ the gate test in ctest uses the same definition. Fast (A) vs reference (B), defa
 (decimate 1, refine_edges, hamming 1, margin 30). Gate: recall_A ≥ recall_B − 0.2 % (absolute),
 FP_A ≤ FP_B, wrong-id_A ≤ wrong-id_B, corner RMSE_A ≤ RMSE_B + 0.01 px (on tags both found).
 **PASS in every bucket, with bit-identical results on x86-64 and aarch64** (full gate run under
-qemu-aarch64, and `test_xarch_consistency`).
+qemu-aarch64 before the last sub-pixel change, `test_xarch_consistency` after it).
 
 | Bucket | GT | recall A / B % | FP | wrong id | RMSE A / B px | p50 A / B | p95 A / B |
 |---|---|---|---|---|---|---|---|
-| all | 8317 | 48.86 / 48.85 | 0 / 0 | 0 / 0 | **0.406 / 0.666** | 0.069 / 0.139 | 0.452 / 0.994 |
-| lens 55° | 2839 | 51.85 / 51.81 | 0 / 0 | 0 / 0 | 0.370 / 0.394 | 0.064 / 0.124 | 0.418 / 0.628 |
-| pinhole 70° | 2663 | 51.78 / 51.78 | 0 / 0 | 0 / 0 | 0.419 / 0.459 | 0.059 / 0.107 | 0.446 / 0.597 |
-| wide 100° | 2815 | 43.09 / 43.09 | 0 / 0 | 0 / 0 | 0.431 / 1.028 | 0.086 / 0.241 | 0.497 / 1.922 |
+| all | 8317 | 48.86 / 48.85 | 0 / 0 | 0 / 0 | **0.402 / 0.666** | 0.069 / 0.139 | 0.462 / 0.994 |
+| lens 55° | 2839 | 51.85 / 51.81 | 0 / 0 | 0 / 0 | 0.342 / 0.394 | 0.064 / 0.124 | 0.426 / 0.628 |
+| pinhole 70° | 2663 | 51.78 / 51.78 | 0 / 0 | 0 / 0 | 0.427 / 0.459 | 0.059 / 0.107 | 0.468 / 0.597 |
+| wide 100° | 2815 | 43.09 / 43.09 | 0 / 0 | 0 / 0 | 0.439 / 1.028 | 0.086 / 0.241 | 0.505 / 1.922 |
 | clean | 766 | 62.79 / 62.79 | 0 / 0 | 0 / 0 | 0.174 / 0.405 | 0.057 / 0.097 | 0.290 / 0.750 |
-| clutter | 762 | 63.25 / 63.25 | 0 / 0 | 0 / 0 | 0.145 / 0.482 | 0.048 / 0.096 | 0.279 / 0.698 |
-| defocus | 787 | 42.95 / 42.95 | 0 / 0 | 0 / 0 | 0.373 / 0.864 | 0.076 / 0.310 | 0.672 / 1.411 |
-| high exposure | 752 | 53.59 / 53.59 | 0 / 0 | 0 / 0 | 0.288 / 0.672 | 0.114 / 0.344 | 0.480 / 0.874 |
+| clutter | 762 | 63.25 / 63.25 | 0 / 0 | 0 / 0 | 0.147 / 0.482 | 0.048 / 0.096 | 0.280 / 0.698 |
+| defocus | 787 | 42.95 / 42.95 | 0 / 0 | 0 / 0 | 0.390 / 0.864 | 0.077 / 0.310 | 0.687 / 1.411 |
+| high exposure | 752 | 53.59 / 53.59 | 0 / 0 | 0 / 0 | 0.285 / 0.672 | 0.114 / 0.344 | 0.476 / 0.874 |
 | JPEG | 751 | 59.79 / 59.79 | 0 / 0 | 0 / 0 | 0.269 / 0.661 | 0.059 / 0.096 | 0.294 / 0.918 |
-| lighting | 736 | 40.76 / 40.76 | 0 / 0 | 0 / 0 | 0.255 / 0.489 | 0.070 / 0.110 | 0.384 / 0.583 |
-| low contrast | 759 | 26.09 / 26.09 | 0 / 0 | 0 / 0 | 0.266 / 0.579 | 0.068 / 0.089 | 0.375 / 1.043 |
-| low exposure | 773 | 51.88 / 51.88 | 0 / 0 | 0 / 0 | 0.460 / 0.822 | 0.073 / 0.131 | 0.262 / 0.897 |
-| motion | 742 | 40.30 / 40.30 | 0 / 0 | 0 / 0 | 0.689 / 0.906 | 0.128 / 0.329 | 0.781 / 1.364 |
-| noise | 752 | 62.77 / 62.77 | 0 / 0 | 0 / 0 | 0.279 / 0.401 | 0.070 / 0.112 | 0.275 / 0.688 |
-| occlusion | 737 | 32.70 / 32.56 | 0 / 0 | 0 / 0 | 0.989 / 1.022 | 0.070 / 0.124 | 1.770 / 1.959 |
+| lighting | 736 | 40.76 / 40.76 | 0 / 0 | 0 / 0 | 0.215 / 0.489 | 0.070 / 0.110 | 0.372 / 0.583 |
+| low contrast | 759 | 26.09 / 26.09 | 0 / 0 | 0 / 0 | 0.320 / 0.579 | 0.068 / 0.089 | 0.354 / 1.043 |
+| low exposure | 773 | 51.88 / 51.88 | 0 / 0 | 0 / 0 | 0.461 / 0.822 | 0.073 / 0.131 | 0.273 / 0.897 |
+| motion | 742 | 40.30 / 40.30 | 0 / 0 | 0 / 0 | 0.691 / 0.906 | 0.128 / 0.329 | 0.794 / 1.364 |
+| noise | 752 | 62.77 / 62.77 | 0 / 0 | 0 / 0 | 0.207 / 0.401 | 0.070 / 0.112 | 0.275 / 0.688 |
+| occlusion | 737 | 32.70 / 32.56 | 0 / 0 | 0 / 0 | 0.985 / 1.022 | 0.070 / 0.124 | 1.917 / 1.959 |
 | 8-12 px | 2693 | 5.16 / 5.16 | 0 / 0 | 0 / 0 | 0.318 / 0.329 | 0.213 / 0.225 | 0.587 / 0.594 |
 | 12-20 px | 1422 | 50.35 / 50.28 | 0 / 0 | 0 / 0 | 0.288 / 0.311 | 0.108 / 0.135 | 0.423 / 0.481 |
 | 20-40 px | 1492 | 69.57 / 69.57 | 0 / 0 | 0 / 0 | 0.354 / 0.393 | 0.063 / 0.110 | 0.519 / 0.647 |
-| 40-100 px | 1479 | 79.45 / 79.45 | 0 / 0 | 0 / 0 | 0.418 / 0.520 | 0.054 / 0.137 | 0.437 / 0.852 |
-| 100-250 px | 1013 | 81.24 / 81.24 | 0 / 0 | 0 / 0 | 0.422 / 0.878 | 0.062 / 0.179 | 0.306 / 1.646 |
+| 40-100 px | 1479 | 79.45 / 79.45 | 0 / 0 | 0 / 0 | 0.426 / 0.520 | 0.054 / 0.137 | 0.468 / 0.852 |
+| 100-250 px | 1013 | 81.24 / 81.24 | 0 / 0 | 0 / 0 | 0.392 / 0.878 | 0.062 / 0.179 | 0.316 / 1.646 |
 | 250+ px | 218 | 79.36 / 79.36 | 0 / 0 | 0 / 0 | 0.810 / 1.869 | 0.074 / 0.303 | 0.584 / 4.181 |
-| tilt 0-30 | 1171 | 69.26 / 69.26 | 0 / 0 | 0 / 0 | 0.229 / 0.519 | 0.061 / 0.128 | 0.356 / 0.866 |
-| tilt 30-50 | 2131 | 66.17 / 66.17 | 0 / 0 | 0 / 0 | 0.364 / 0.642 | 0.062 / 0.129 | 0.393 / 0.921 |
-| tilt 50-65 | 1917 | 55.29 / 55.24 | 0 / 0 | 0 / 0 | 0.389 / 0.676 | 0.069 / 0.132 | 0.445 / 0.962 |
-| tilt 65-80 | 3098 | 25.27 / 25.27 | 0 / 0 | 0 / 0 | 0.598 / 0.813 | 0.096 / 0.193 | 0.755 / 1.283 |
+| tilt 0-30 | 1171 | 69.26 / 69.26 | 0 / 0 | 0 / 0 | 0.228 / 0.519 | 0.061 / 0.128 | 0.366 / 0.866 |
+| tilt 30-50 | 2131 | 66.17 / 66.17 | 0 / 0 | 0 / 0 | 0.382 / 0.642 | 0.062 / 0.129 | 0.394 / 0.921 |
+| tilt 50-65 | 1917 | 55.29 / 55.24 | 0 / 0 | 0 / 0 | 0.368 / 0.676 | 0.069 / 0.132 | 0.456 / 0.962 |
+| tilt 65-80 | 3098 | 25.27 / 25.27 | 0 / 0 | 0 / 0 | 0.583 / 0.813 | 0.096 / 0.193 | 0.763 / 1.283 |
 
 Tag-set differences: none found only by the reference; 1 found only by the fast backend (frame
 1109, tag 466, 14.5 px, occlusion), caused by the contrast floor (§2 item 1; with the floor off
@@ -276,8 +278,8 @@ See `README.md` for the robustness suite and `PRIOR_ART.md` for NAPA / MLTag / P
 |---|---|---|---|
 | Skip flat regions (NAPA) | exact variant: contrast floor from the decision margin | typical 54.8 → 2.6 ms, clutter 37.8 → 10.1 ms (1T) | gate PASS in all buckets, incl. low contrast (26.09 / 26.09 %); 1 extra tag found (of 8317) |
 | Runs + union-find on runs (NAPA, independently) | threshold/CCL stage | threshold+CCL 0.6 ms typical 1T | bit-exact segmentation (incl. image-border columns) |
-| Full-resolution edge fit, outlier-robust (NAPA) | sub-pixel stage 1 | 0.46 ms typical 1T | RMSE lower in every bucket; largest gains wide 100° (1.03 → 0.43), 250+ px (1.87 → 0.81), JPEG (0.66 → 0.27) |
-| Bowed sides (NAPA) | bow term on edges ≥ 48 px | included above | 100-250 px 0.88 → 0.42, 250+ px 1.87 → 0.81 |
+| Full-resolution edge fit, outlier-robust (NAPA) | sub-pixel stage 1 | 0.46 ms typical 1T | RMSE lower in every bucket; largest gains wide 100° (1.03 → 0.44), 250+ px (1.87 → 0.81), JPEG (0.66 → 0.27) |
+| Bowed sides (NAPA) | bow term on edges ≥ 48 px | included above | 100-250 px 0.88 → 0.39, 250+ px 1.87 → 0.81 |
 | Blur / tone-curve shrink correction (NAPA) | sub-pixel stage 2 | included above | p50 0.108 → 0.068, RMSE 0.39 → 0.355 when introduced |
 | Loose decode before refine (NAPA) | implemented, **off** | −0.1 ms typical | cells ≥ 1 px: fails the 12-20 px recall gate; cells ≥ 2 px: identical set |
 | Sparse-grid proposal (NAPA) | **not used** | — | — (would lose tags below `min_tag_px`) |

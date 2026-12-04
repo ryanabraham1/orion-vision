@@ -13,7 +13,7 @@ Evidence comes from three tools in this directory:
   pinhole 70° / 55° / wide 100° with distortion; clean, clutter, defocus, exposure, JPEG,
   lighting, low contrast, motion, noise, occlusion; size and tilt buckets). Fast must not be worse
   than reference in any bucket (recall −0.2 %, false positives, wrong ids, corner RMSE +0.01 px).
-* **Differential**: `test_robust_differential`, 2000 random scenes / 6991 tags, per-tag comparison (now 0 divergences either way).
+* **Differential**: `test_robust_differential`, 2000 random scenes / 6991 tags, per-tag comparison (0 divergences either way; scenes are rendered identically on every platform).
 * **Bench**: `hyperion-bench`, 1600x1200, per-stage p50 / p95 (host Ryzen 9 8945HS; ARM numbers
   are instruction counts under qemu, see `DESIGN.md` §7).
 
@@ -52,7 +52,7 @@ nothing here claims them.
 | 4 | **Diagonal-contact check / `split_touching`** for touching tags | Not adopted | Changes connectivity vs upstream (would change the detection set on non-calibration scenes). FRC tags never touch. |
 | 5 | **Early rejection of impossible blobs** (size, aspect, overall darkness) before fitting | Not adopted beyond upstream's own checks | Upstream's cluster-size, area, convexity and critical-angle checks are kept exactly. Extra heuristic rejects were not gate-tested; quad fitting already rejects wrong-polarity clusters before the angle sort (no division), which removes about half of all clusters cheaply. |
 | 6 | **Loose decode once, before refinement** | **Implemented, disabled** (`DecodeParams::prefilter`) | Trial decode (hamming + 2, `DecodeTable::any_within`) on the unrefined quad. Restricted to cells ≥ 2 px: identical detection set, ~0.1 ms / frame saved — too small to justify the risk. Allowed on cells ≥ 1 px: **fails the gate** in the 12-20 px bucket (unrefined corners mis-sample tiny cells). |
-| 7 | **Edge measurement at full resolution, line fit with outlier rejection, gradient centre / midpoint crossing** | **Adopted in a different form** (our sub-pixel stage 1) | We fit a 2-D blurred-step model (logistic, per-edge blur, levels, Huber weights, saturation censoring) to bilinear samples on an edge-aligned grid, then intersect. Gate: all-tag corner RMSE **0.406 px vs 0.666** reference; p50 0.069 vs 0.139; wide-100° lens RMSE 0.43 vs 1.03. Cost 0.47 ms / frame (typical, 1T). |
+| 7 | **Edge measurement at full resolution, line fit with outlier rejection, gradient centre / midpoint crossing** | **Adopted in a different form** (our sub-pixel stage 1) | We fit a 2-D blurred-step model (logistic, per-edge blur, levels, Huber weights, saturation censoring) to bilinear samples on an edge-aligned grid, then intersect. Gate: all-tag corner RMSE **0.402 px vs 0.666** reference; p50 0.069 vs 0.139; wide-100° lens RMSE 0.44 vs 1.03. Cost 0.47 ms / frame (typical, 1T). |
 | 8 | **Bowed sides** (wide lenses) | **Adopted** | Edges ≥ 48 px get a quadratic bow term, with a straight-line fallback if the sag is implausible. 250+ px bucket RMSE 0.81 px vs 1.87 reference (p50 0.074 vs 0.303). |
 | 9 | Sides cut by the frame (partial tags) | Not adopted | Upstream needs four visible sides; we keep upstream's detection set. Would add detections the reference does not have; not a priority for localisation (partial tags have poor geometry). |
 | 10 | Regrow small fragmented tags | Not adopted | Changes the detection set; no evidence it is needed at decimate 1. |
@@ -81,11 +81,14 @@ threads) are reproduced in our evaluation with both backends:
 
 | Setting (gate dataset, 2000 frames, 8317 tags) | recall | FP | wrong id | corner RMSE | p50 | p95 |
 |---|---|---|---|---|---|---|
-| fast, PhotonVision defaults | 47.25 % | 0 | 0 | **0.386 px** | 0.068 | 0.437 |
+| fast, PhotonVision defaults¹ | 47.25 % | 0 | 0 | **0.386 px** | 0.068 | 0.437 |
 | reference (upstream), PhotonVision defaults | 47.25 % | 0 | 0 | 0.658 px | 0.139 | 0.982 |
 | — JPEG scenario only: fast / reference | 59.65 / 59.65 % | 0 / 0 | 0 / 0 | **0.268 / 0.660 px** | 0.059 / 0.095 | 0.285 / 0.894 |
-| fast, our defaults (hamming 1, margin 30) | 48.86 % | 0 | 0 | 0.406 px | 0.069 | 0.452 |
+| fast, our defaults (hamming 1, margin 30) | 48.86 % | 0 | 0 | 0.402 px | 0.069 | 0.462 |
 | reference, WPILib default decimate 2 | 36.60 % | 0 | 0 | 0.765 px | 0.134 | 1.155 |
+
+¹ Measured before the final sub-pixel fallback change (gate RMSE with our defaults moved
+0.406 → 0.402 px with it); recall rows are unaffected.
 
 With PhotonVision's settings the two backends find exactly the same tags (0 differences in any
 bucket). The WPILib-default row loses small tags almost entirely (12-20 px: 6.9 % vs 50.3 %
@@ -101,7 +104,7 @@ than upstream's, at the same recall.
 | median latency | 0.315 ms (default `min_tag_px=22`), 0.569 ms (`min_tag_px=16`) | 2.9 ms typical, 10.1 ms clutter (p50) |
 | upstream full resolution on the same machine | 54.6 ms median (173x NAPA default, 96x `min_tag_px=16`) | 97 ms typical, 66 ms clutter (33x / 6.5x slower than fast) |
 | recall | 5519/5521 (default), 5521/5521 (16 px) | identical to upstream AprilTag at decimate 1 (bit-identical quads; 1 extra tag of 8317 from the contrast floor) |
-| corner error | median / p95 worst-corner 0.017 / 0.080 px | p50 / p95 per-corner 0.069 / 0.45 px over all conditions (0.057 / 0.29 px clean), RMSE 0.41 px |
+| corner error | median / p95 worst-corner 0.017 / 0.080 px | p50 / p95 per-corner 0.069 / 0.46 px over all conditions (0.057 / 0.29 px clean), RMSE 0.40 px |
 
 Their corpus, resolution and error metric differ from ours (worst-corner of matched tags vs our
 per-corner over 8317 tags including motion blur, occlusion and wide lenses), so the corner columns
