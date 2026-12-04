@@ -89,6 +89,12 @@ const TRACKING_RANGES: Record<string, [number, number, boolean]> = {
   lostSearchPx: [0, 4096, true],
   maxFrameGapUs: [1000, 10_000_000, true],
   maxMissedFrames: [0, 1000, true],
+  hintMotionMargin: [0, 10, false],
+  maxHintWork: [0, 1, false],
+  hintedScanBands: [0, 64, true],
+  hintSuspendFrames: [0, 10000, true],
+  mapPosSigmaM: [0, 5, false],
+  mapYawSigmaDeg: [0, 45, false],
 };
 
 function defaultConfig(nick: string, source: string, enabled: boolean): CameraConfig {
@@ -115,9 +121,9 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
       minTagSidePx: 12,
       allowedIds: [],
     },
-    pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6 },
+    pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6, weightedSolve: true, modelSigmaPx: 0.25, headingSigmaDeg: 0.5 },
     stream: { maxFps: 30, scale: 2, quality: 70, overlay: false, preset: 'high' as StreamPreset },
-    tracking: { enabled: true, fullScanInterval: 0, scanBands: 6, bandOverlapPx: 128, roiMargin: 0.25, velocityMargin: 0.25, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.5, maxFrameWork: 0.85, strictRerun: false, lostSearchPx: 256, maxFrameGapUs: 100000, maxMissedFrames: 3 },
+    tracking: { enabled: true, fullScanInterval: 0, scanBands: 6, bandOverlapPx: 128, roiMargin: 0.25, velocityMargin: 0.25, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.5, maxFrameWork: 0.85, strictRerun: false, lostSearchPx: 256, maxFrameGapUs: 100000, maxMissedFrames: 3, mapGuided: true, hintMotionMargin: 0.1, maxHintWork: 0.15, hintedScanBands: 12, hintSuspendFrames: 30, mapPosSigmaM: 0.1, mapYawSigmaDeg: 1.5 },
   };
 }
 
@@ -382,6 +388,19 @@ export class MockDaemon {
         full: { p50: 2400, p99: 3150, n: split(t.enabled ? 0.05 : 1) },
         tracked: t.enabled && n.tracked > 0 ? { p50: 780, p99: 1650, n: split(n.tracked) } : null,
         fallbackFull: t.enabled && n.mode === 'fallback_full' ? { p50: 3350, p99: 4300, n: split(0.02) } : null,
+      },
+      mapGuided: {
+        enabled: t.enabled && t.mapGuided !== false,
+        source: t.enabled && t.mapGuided !== false && tags > 0 ? 'robot_pose' : 'none',
+        hints: t.enabled && t.mapGuided !== false && tags > 0 ? tags + 1 : 0,
+        hintsAccepted: t.enabled && t.mapGuided !== false && tags > 0 ? tags + 1 : 0,
+        hintedTracks: t.enabled && t.mapGuided !== false ? tags : 0,
+        hintRois: t.enabled && t.mapGuided !== false && tags > 0 ? 1 : 0,
+        hintNewTags: Math.floor(this.now / 5000) % 20,
+        residualPx: t.enabled && t.mapGuided !== false && tags > 0 ? 1.4 : null,
+        confirmed: tags > 0,
+        suspended: 0,
+        hintedFraction: t.enabled && t.mapGuided !== false ? 1 : null,
       },
     };
   }
@@ -732,7 +751,7 @@ export class MockDaemon {
         usedInPose: calibrated,
         inLayout: true,
       })),
-      robotPose: calibrated && tags.length > 0 && !session ? { x: 5.214 + Math.sin(this.now / 3000) * 0.4, y: 3.087 + Math.cos(this.now / 4000) * 0.3, z: 0, rollDeg: 0, pitchDeg: 0, yawDeg: -24.3 + Math.sin(this.now / 2500) * 6, reprojErrorPx: 0.21, tagsUsed: tags.length, multiTag: tags.length > 1 } : null,
+      robotPose: calibrated && tags.length > 0 && !session ? { x: 5.214 + Math.sin(this.now / 3000) * 0.4, y: 3.087 + Math.cos(this.now / 4000) * 0.3, z: 0, rollDeg: 0, pitchDeg: 0, yawDeg: -24.3 + Math.sin(this.now / 2500) * 6, reprojErrorPx: 0.21, tagsUsed: tags.length, multiTag: tags.length > 1, stdDevs: [0.012, 0.018, 0.009], covarianceValid: true } : null,
       timingsUs: { decode: 2900, detect: this.trackingSupported && this.trackNow(c, tags.length).mode === 'tracked' ? 800 : 2400, pose: 150, total: 5500 },
       timeSynced: true,
       ...(this.trackingSupported && c.config.tracking ? (() => {
@@ -1116,8 +1135,8 @@ export class MockDaemon {
       for (const k of Object.keys(raw)) {
         if (k === 'enabled') {
           if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.enabled: must be a boolean');
-        } else if (k === 'strictRerun') {
-          if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.strictRerun: must be a boolean');
+        } else if (k === 'strictRerun' || k === 'mapGuided') {
+          if (typeof raw[k] !== 'boolean') return err(400, 'invalid', `tracking.${k}: must be a boolean`);
         } else if (TRACKING_RANGES[k]) {
           const [lo, hi, int] = TRACKING_RANGES[k]!;
           const v = raw[k];

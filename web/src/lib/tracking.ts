@@ -22,7 +22,8 @@ export const TRACKING_DEFAULTS: TrackingConfig = {
   maxMissedFrames: 3,
 };
 
-export type TrackingTuningKey = Exclude<keyof TrackingConfig, 'enabled' | 'strictRerun'>;
+export type MapGuidedKey = 'hintMotionMargin' | 'maxHintWork' | 'hintedScanBands' | 'hintSuspendFrames' | 'mapPosSigmaM' | 'mapYawSigmaDeg';
+export type TrackingTuningKey = Exclude<keyof TrackingConfig, 'enabled' | 'strictRerun' | 'mapGuided' | MapGuidedKey>;
 
 export type TrackingField = {
   key: TrackingTuningKey;
@@ -50,6 +51,18 @@ export const TRACKING_FIELDS: readonly TrackingField[] = [
   { key: 'lostSearchPx', label: 'Lost tag search margin', unit: 'px', min: 0, max: 4096, integer: true, hint: 'How far around where a lost tag should be to look for it again. Sized for a 1600 px wide image.' },
   { key: 'maxFrameGapUs', label: 'Longest frame gap', unit: 'µs', min: 1000, max: 10_000_000, integer: true, hint: 'A longer gap between frames forces a full scan.' },
   { key: 'maxMissedFrames', label: 'Keep a lost tag', unit: 'frames', min: 0, max: 1000, integer: true, hint: 'Frames a vanished tag keeps its window.' },
+];
+
+export type MapGuidedField = Omit<TrackingField, 'key'> & { key: MapGuidedKey };
+
+/** Map-guided detection tuning (docs/API.md CameraConfig.tracking, additive). */
+export const MAP_GUIDED_FIELDS: readonly MapGuidedField[] = [
+  { key: 'mapPosSigmaM', label: 'Robot pose error', unit: 'm', min: 0, max: 5, decimals: 2, hint: 'How far off the robot’s pose may be. Sizes the windows for tags predicted from the map.' },
+  { key: 'mapYawSigmaDeg', label: 'Robot heading error', unit: '°', min: 0, max: 45, decimals: 1, hint: 'How far off the robot’s heading may be.' },
+  { key: 'hintMotionMargin', label: 'Predicted motion margin', unit: '× motion', min: 0, max: 10, decimals: 2, hint: 'Extra window space along the motion the map predicts.' },
+  { key: 'maxHintWork', label: 'Most work on predicted tags', unit: 'fraction', min: 0, max: 1, decimals: 2, hint: 'Windows for tags the map predicts but that are not yet followed may cover at most this much of the frame.' },
+  { key: 'hintedScanBands', label: 'Sweep bands while the map agrees', unit: 'bands', min: 0, max: 64, integer: true, hint: 'Thinner background sweep while predictions match what is seen. 0 = use the normal band count.' },
+  { key: 'hintSuspendFrames', label: 'Pause after a wrong prediction', unit: 'frames', min: 0, max: 10000, integer: true, hint: 'After a predicted tag is not where expected, predictions are ignored this long.' },
 ];
 
 export const STRICT_RERUN_HINT = 'A tracked tag that is not found triggers a full re-scan of the same frame, so it is never missed, but worst-case latency is higher.';

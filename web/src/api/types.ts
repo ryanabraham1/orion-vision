@@ -76,6 +76,25 @@ export type TrackingStatus = {
   resets: number;
   lastResetReason: string | null;
   detectUs: { full: DetectTimes | null; tracked: DetectTimes | null; fallbackFull: DetectTimes | null };
+  /** Additive: map-guided detection (latest frame). */
+  mapGuided?: MapGuidedStatus;
+};
+
+export type MapGuidedSource = 'robot_pose' | 'vision_gyro' | 'none';
+
+export type MapGuidedStatus = {
+  enabled: boolean;
+  source: MapGuidedSource | string;
+  hints: number;
+  hintsAccepted: number;
+  hintedTracks: number;
+  hintRois: number;
+  /** Tags first found through a hint window, since the daemon started. */
+  hintNewTags: number;
+  residualPx: number | null;
+  confirmed: boolean;
+  suspended: number;
+  hintedFraction: number | null;
 };
 
 export type Control = {
@@ -112,6 +131,10 @@ export type PoseConfig = {
   headingConstrained: 'off' | 'auto' | 'always';
   maxAmbiguity: number;
   maxTagDistanceM: number;
+  /** Additive: weight corners by their uncertainty and publish the pose covariance (false = 0.2 behaviour). */
+  weightedSolve?: boolean;
+  modelSigmaPx?: number;
+  headingSigmaDeg?: number;
 };
 
 export type TrackingConfig = {
@@ -132,6 +155,14 @@ export type TrackingConfig = {
   lostSearchPx: number;
   maxFrameGapUs: number;
   maxMissedFrames: number;
+  /** Additive: steer the tracker with tag positions predicted from the field layout and the robot pose. */
+  mapGuided?: boolean;
+  hintMotionMargin?: number;
+  maxHintWork?: number;
+  hintedScanBands?: number;
+  hintSuspendFrames?: number;
+  mapPosSigmaM?: number;
+  mapYawSigmaDeg?: number;
 };
 
 /** Named upper bounds for previews of a camera (docs/API.md CameraConfig.stream). Setting maxFps / scale / quality directly makes it "custom". */
@@ -186,6 +217,8 @@ export type TagObservation = {
   cameraToTag: Transform3d | null;
   usedInPose?: boolean; // daemon extra
   inLayout?: boolean; // daemon extra
+  /** Additive: per-corner 1-sigma uncertainty from the detector, px. */
+  cornerSd?: [number, number, number, number];
 };
 
 export type RobotPose = Transform3d & {
@@ -195,6 +228,25 @@ export type RobotPose = Transform3d & {
   headingConstrained?: boolean; // daemon extra
   ambiguity?: number; // daemon extra
   stdDevs?: [number, number, number]; // daemon extra
+  /** Additive: (x, y, θ) covariance as published on NT. */
+  covariance?: [[number, number, number], [number, number, number], [number, number, number]];
+  /** Additive: true = stdDevs / covariance come from the propagated corner uncertainty; false = distance heuristic. */
+  covarianceValid?: boolean;
+};
+
+export type TagHint = { id: number; corners: [number, number][]; uncertaintyPx: number };
+
+export type FrameMapGuided = {
+  source: MapGuidedSource | string;
+  hints: TagHint[];
+  hintUs: number;
+  hintsAccepted: number;
+  hintedTracks: number;
+  hintRois: number;
+  hintNewTags: number;
+  residualPx: number | null;
+  confirmed: boolean;
+  suspended: number;
 };
 
 export type FrameResult = {
@@ -219,6 +271,8 @@ export type FrameResult = {
   trackingTracks?: number; // additive: tags tracked after this frame
   trackingLostTags?: number; // additive: tracked tags not re-found on this frame
   trackingResearchRois?: number; // additive: lost-tag re-search windows on this frame (the last entries of trackingRois)
+  /** Additive: map-guided detection on this frame (hint quads, may lie outside the image). */
+  mapGuided?: FrameMapGuided;
 };
 
 /** [x, y, w, h] in full-resolution pixels. */

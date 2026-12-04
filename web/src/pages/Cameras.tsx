@@ -17,7 +17,7 @@ import { DirtyBar } from '../ui/DirtyBar';
 import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
 import { TrackingReadout } from '../ui/TrackingReadout';
-import { STRICT_RERUN_HINT, TRACKING_FIELDS, trackingOf } from '../lib/tracking';
+import { MAP_GUIDED_FIELDS, STRICT_RERUN_HINT, TRACKING_FIELDS, trackingOf } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -268,6 +268,16 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
             ) : (
               <div className="row-note-block small muted">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
             )}
+            {supportsTracking && draft.tracking?.mapGuided !== undefined && (
+              <RowSwitch
+                className="map-switch"
+                label="Map-guided"
+                checked={tr.mapGuided ?? true}
+                disabled={!tr.enabled}
+                onChange={(v) => set(['tracking', 'mapGuided'], v)}
+                hint="Uses the field layout and the robot's pose (or this camera's last pose turned by the gyro) to predict where tags will appear, so tags entering the view are found at once. It only decides where to look: reported tags are unchanged, and a wrong robot pose costs time, not accuracy."
+              />
+            )}
             <RowSelect
               label="Tag family"
               value={d.family}
@@ -327,6 +337,25 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                     />
                   ))}
                   <RowSwitch label="Always re-scan a lost tag" checked={tr.strictRerun} onChange={(v) => set(['tracking', 'strictRerun'], v)} disabled={!tr.enabled} hint={STRICT_RERUN_HINT} />
+                  {draft.tracking?.mapGuided !== undefined &&
+                    MAP_GUIDED_FIELDS.map((f) => (
+                      <RowNum
+                        key={f.key}
+                        label={f.unit ? `${f.label} (${f.unit})` : f.label}
+                        hint={
+                          <>
+                            {f.hint} <span className="range">Range {f.min}–{f.max}.</span>
+                          </>
+                        }
+                        value={Number(tr[f.key] ?? 0)}
+                        min={f.min}
+                        max={f.max}
+                        integer={f.integer}
+                        decimals={f.decimals}
+                        disabled={!tr.enabled || tr.mapGuided === false}
+                        onChange={(v) => set(['tracking', f.key], v)}
+                      />
+                    ))}
                 </div>
               )}
             </Disclosure>
@@ -345,6 +374,18 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
             />
             <RowNum label="Max ambiguity" value={p.maxAmbiguity} min={0} max={1} decimals={3} onChange={(v) => set(['pose', 'maxAmbiguity'], v)} />
             <RowNum label="Max tag distance (m)" value={p.maxTagDistanceM} min={0.1} max={100} decimals={2} onChange={(v) => set(['pose', 'maxTagDistanceM'], v)} />
+            {p.weightedSolve !== undefined && (
+              <>
+                <RowSwitch
+                  label="Weighted solve"
+                  checked={p.weightedSolve}
+                  onChange={(v) => set(['pose', 'weightedSolve'], v)}
+                  hint="Trusts each tag corner by how sharply the detector located it, and sends the robot a real uncertainty with every pose (std devs and correlations). Off: every corner counts the same and std devs come from a distance rule, as in 0.2."
+                />
+                <RowNum label="Corner model error (px)" hint="Added to every corner's uncertainty for calibration and tag placement error." value={p.modelSigmaPx ?? 0.25} min={0} max={10} decimals={2} disabled={!p.weightedSolve} onChange={(v) => set(['pose', 'modelSigmaPx'], v)} />
+                <RowNum label="Gyro heading error (°)" hint="Used for the uncertainty of gyro-constrained poses." value={p.headingSigmaDeg ?? 0.5} min={0} max={45} decimals={2} disabled={!p.weightedSolve} onChange={(v) => set(['pose', 'headingSigmaDeg'], v)} />
+              </>
+            )}
           </Card>
           <Card title="Timing" live>
             <Kv k="Timestamp source" ui>

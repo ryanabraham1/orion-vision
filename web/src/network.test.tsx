@@ -458,7 +458,7 @@ describe('tracking overlay: search windows', () => {
     await user.click(sw);
     expect(sw).toBeChecked();
     expect(localStorage.getItem('orion.searchWindows')).toBe('1');
-    expect(within(screen.getByRole('list', { name: 'Overlay legend' })).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Search window', 'Scan band', 'Tag']);
+    expect(within(screen.getByRole('list', { name: 'Overlay legend' })).getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Search window', 'Scan band', 'Predicted from map', 'Tag']);
     // it is not an unsaved camera setting
     expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument();
     unmount();
@@ -526,6 +526,20 @@ describe('tracking overlay: search windows', () => {
       drawSearch(ctx, f, r, new Map(), 0);
       expect(strokes()).toHaveLength(0);
     }
+  });
+
+  it('draws map-guided hint quads as dashed polygons (halo + line), skipping malformed ones', () => {
+    const calls: { fn: string; args: unknown[] }[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (t, k: string) => (k in t ? t[k] : (...args: unknown[]) => void calls.push({ fn: k, args })),
+      set: (t, k: string, v) => ((t[k] = v), true),
+    }) as unknown as CanvasRenderingContext2D;
+    const hint = (id: number, x: number) => ({ id, uncertaintyPx: 10, corners: [[x, 100], [x + 50, 100], [x + 50, 50], [x, 50]] as [number, number][] });
+    const bad = { id: 9, uncertaintyPx: 1, corners: [[1, 2]] as [number, number][] };
+    drawSearch(ctx, frame({ mapGuided: { source: 'robot_pose', hints: [hint(1, 100), hint(2, 1700), bad], hintUs: 3, hintsAccepted: 2, hintedTracks: 1, hintRois: 1, hintNewTags: 0, residualPx: 1.5, confirmed: true, suspended: 0 } }), r, new Map(), 0);
+    expect(calls.filter((c) => c.fn === 'stroke')).toHaveLength(4); // two quads (one outside the image), halo + line each
+    expect(calls.filter((c) => c.fn === 'setLineDash').some((c) => (c.args[0] as number[]).length === 2 && (c.args[0] as number[])[0] === 2)).toBe(true);
+    expect(calls.some((c) => c.fn === 'moveTo' && c.args[0] === 50 && c.args[1] === 50)).toBe(true); // (100, 100) at half scale
   });
 
   it('keeps the band on screen for a moment after it moved on, then lets it go', () => {

@@ -83,6 +83,10 @@ function SearchLegend() {
         Scan band
       </li>
       <li>
+        <span className="lg lg-hint" aria-hidden="true" />
+        Predicted from map
+      </li>
+      <li>
         <span className="lg lg-tag" aria-hidden="true" />
         Tag
       </li>
@@ -343,6 +347,25 @@ export function drawSearch(ctx: CanvasRenderingContext2D, f: FrameResult, r: { x
     outline(e.rect, [6, 4], 0.35 + 0.65 * a);
   }
   for (const rect of Array.isArray(f.trackingRois) ? f.trackingRois : []) if (isRect(rect)) outline(rect, [], 1);
+  // Map-guided hints: where the field layout and the robot pose predict each tag (may be partly outside the image).
+  const hints = Array.isArray(f.mapGuided?.hints) ? f.mapGuided.hints : [];
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([2, 3]);
+  for (const hq of hints) {
+    if (!Array.isArray(hq.corners) || hq.corners.length !== 4 || !hq.corners.every((c) => Array.isArray(c) && c.length === 2 && c.every(Number.isFinite))) continue;
+    const path = () => {
+      ctx.beginPath();
+      hq.corners.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(r.x + x * r.scale, r.y + y * r.scale) : ctx.lineTo(r.x + x * r.scale, r.y + y * r.scale)));
+      ctx.closePath();
+    };
+    path();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.stroke();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.stroke();
+  }
   ctx.restore();
 }
 

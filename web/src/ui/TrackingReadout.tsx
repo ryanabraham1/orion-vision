@@ -1,4 +1,4 @@
-import type { DetectTimes, TrackingStatus } from '../api/types';
+import type { DetectTimes, MapGuidedStatus, TrackingStatus } from '../api/types';
 import { fmtNum } from '../lib/format';
 import { fallbackLabel, fmtPct, modeLabel, resetLabel, summarize, summaryText } from '../lib/tracking';
 import { RowSwitch } from './form';
@@ -45,6 +45,11 @@ export function TrackingReadout({ tracking, streaming, searchWindows, onSearchWi
             )}
             {t.lostTags != null && <Kv k="Tags lost, since start">{t.lostTags}</Kv>}
             {t.researchRois != null && <Kv k="Lost-tag searches, since start">{t.researchRois}</Kv>}
+            {t.mapGuided?.enabled && (
+              <Kv k="Map-guided" ui>
+                <MapGuidedLine m={t.mapGuided} />
+              </Kv>
+            )}
             <Kv k="Restarts" ui>
               {t.resets}
               {lastReset && <span className="muted"> · last: {lastReset}</span>}
@@ -92,6 +97,23 @@ export function TrackingReadout({ tracking, streaming, searchWindows, onSearchWi
         />
       )}
     </Card>
+  );
+}
+
+const MAP_SOURCE: Record<string, string> = { robot_pose: 'robot pose', vision_gyro: 'last pose + gyro', none: 'no pose' };
+
+function MapGuidedLine({ m }: { m: MapGuidedStatus }) {
+  if (m.source === 'none' || m.hints === 0) return <span className="muted">Waiting for a pose ({MAP_SOURCE[m.source] ?? m.source})</span>;
+  return (
+    <span>
+      {MAP_SOURCE[m.source] ?? m.source} · <span className="mono">{m.hints}</span> predicted · <span className="mono">{m.hintedTracks}</span> followed
+      {m.residualPx != null && (
+        <>
+          {' '}· off by <span className="mono">{fmtNum(m.residualPx, 1)}</span> px
+        </>
+      )}
+      {m.suspended > 0 && <span className="muted"> · paused</span>}
+    </span>
   );
 }
 

@@ -2825,6 +2825,9 @@ body:has(.dirty-bar) .toasts {
   border: 1px dashed #f5f5f5;
   background: rgba(255, 255, 255, 0.12);
 }
+.stream-legend .lg-hint {
+  border: 2px dotted #7dd3fc;
+}
 .stream-legend .lg-tag {
   border: 2px solid var(--tag);
 }

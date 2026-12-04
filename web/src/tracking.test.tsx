@@ -293,7 +293,7 @@ describe('camera setup: tracking readout', () => {
     const { daemon, user } = await setup({ hash: HASH, before: (d) => (d.trackingSupported = false) });
     await screen.findByLabelText('Max tag distance (m)');
     expect(screen.queryByRole('region', { name: 'Tag tracking status' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /Tag tracking|Map-guided|search windows/ })).not.toBeInTheDocument();
     expect(screen.getByText(/Tag tracking is not available/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Advanced detection/ }));
     expect(screen.queryByRole('group', { name: 'Tag tracking' })).not.toBeInTheDocument();

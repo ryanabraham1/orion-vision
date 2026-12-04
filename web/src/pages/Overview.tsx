@@ -151,7 +151,20 @@ function PoseCard() {
           ? `${p.multiTag ? 'Multi-tag' : 'Single tag'}, ${p.tagsUsed} ${p.tagsUsed === 1 ? 'tag' : 'tags'}, ${fmtNum(p.reprojErrorPx, 2)} px reprojection error`
           : 'No valid pose right now. The robot needs to see a tag from a calibrated camera.'}
       </div>
+      {!offline && p?.stdDevs && <PoseUncertainty sd={p.stdDevs} fromCovariance={p.covarianceValid === true} gyro={p.headingConstrained === true} />}
     </Card>
+  );
+}
+
+/** The std devs sent to the robot with this pose: from the propagated corner uncertainty, or the distance rule. */
+function PoseUncertainty({ sd, fromCovariance, gyro }: { sd: [number, number, number]; fromCovariance: boolean; gyro: boolean }) {
+  const [sx, sy, st] = sd;
+  return (
+    <div className="small muted pose-sd">
+      Uncertainty sent to the robot: ±<span className="mono">{fmtNum(sx * 100, 1)}</span> cm x, ±<span className="mono">{fmtNum(sy * 100, 1)}</span> cm y
+      {gyro ? ', heading from the gyro' : <>, ±<span className="mono">{fmtNum((st * 180) / Math.PI, 1)}</span>° heading</>}
+      {fromCovariance ? ' (from corner accuracy)' : ' (distance rule)'}
+    </div>
   );
 }
 
