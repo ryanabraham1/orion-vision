@@ -835,8 +835,15 @@ def check_sse(sse):
     st = sse.of("status")[-1]
     check("cameras" in st and "nt" in st, "status event payload")
     fr = sse.of("frame")[-1]
+    check(isinstance(fr.get("trackingRois"), list) and all(len(q) == 4 for q in fr["trackingRois"]), "trackingRois rects")
+    check(fr.get("trackingBand") is None or len(fr["trackingBand"]) == 4, "trackingBand rect")
+    check(len(fr["trackingRois"]) == fr["trackingNumRois"], f"trackingNumRois {fr['trackingNumRois']} vs "
+          f"{len(fr['trackingRois'])} rects ({fr['trackingMode']})")
+    if any(f.get("trackingMode") == "tracked" for f in sse.of("frame")):
+        check(any(f["trackingRois"] for f in sse.of("frame") if f.get("trackingMode") == "tracked"),
+              "tracked frames carry their search windows")
     for k in ("camera", "frameSeq", "captureTimeUs", "width", "height", "tags", "robotPose", "timingsUs", "trackingMode",
-              "pixelFraction", "trackingRois", "trackingBand", "trackingTracks"):
+              "pixelFraction", "trackingRois", "trackingBand", "trackingTracks", "trackingNumRois", "trackingBandIndex"):
         check(k in fr, f"FrameResult.{k}")
     # frame events are decimated to <= 30 Hz per camera
     ts = [t for t, n, e in sse.events if n == "frame" and e["camera"] == "cam0"]

@@ -43,8 +43,12 @@ struct FrameResultData {
   uint32_t decode_us = 0, detect_us = 0, pose_us = 0, total_us = 0;
   TrackingMode tracking_mode = TrackingMode::Full;
   float pixel_fraction = 1.0f;
-  uint32_t tracking_rois = 0;
-  int32_t tracking_band = -1;
+  uint32_t tracking_rois = 0;      // windows searched (count) = rois.size()
+  uint32_t tracking_info_rois = 0; // TrackingFrameInfo::num_rois (diagnostic)
+  int32_t tracking_band = -1;      // band index, -1 = none
+  std::vector<Roi> rois;           // windows searched, full-res pixels, half-open
+  bool has_band = false;
+  Roi band;
   uint32_t tracking_tracks = 0;
 };
 

@@ -197,11 +197,12 @@ type CameraConfig = {
     fullScanInterval: number;             // 0..10000 frames between forced full scans; 0 = none (default 0)
     scanBands: number;                    // 0..64 rotating bands scanned on tracked frames; 0 = off (default 4)
     bandOverlapPx: number;                // 0..4096 (default 192)
-    roiMargin: number;                    // 0..10, window margin in tag sides (default 0.5)
-    velocityMargin: number;               // 0..10, window margin in predicted motion (default 1.5)
+    roiMargin: number;                    // 0..10, window margin in tag sides (default 0.25)
+    velocityMargin: number;               // 0..10, window margin in predicted motion (default 0.25)
     minRoiPx: number;                     // 8..4096 minimum window side in px (default 64)
     maxRois: number;                      // 1..256 windows before a full scan is used instead (default 32)
-    maxRoiAreaFraction: number;           // 0.01..1 window area fraction above which a full scan is used (default 0.6)
+    maxRoiAreaFraction: number;           // 0.01..1 fraction of the image covered by windows (band not
+                                          // counted) above which a full scan is used (default 0.5)
     maxFrameGapUs: number;                // 1000..10000000 capture-time gap that forces a full scan (default 100000)
     maxMissedFrames: number;              // 0..1000 frames a vanished tag keeps its window (default 3)
   };
@@ -232,11 +233,14 @@ type FrameResult = {
   captureServerTimeUs: number; timeSynced: boolean;   // additive: robot-time capture stamp (as on NT)
   trackingMode: "full" | "tracked" | "fallback_full";   // additive: how this frame was detected
   pixelFraction: number;                  // additive: detector pixels / image pixels for this frame
-  trackingRois: number;                   // additive: search windows used (0 on full frames; on
-                                          // fallback_full frames, the windows tried first)
-  trackingBand: number | null;            // additive: index of the rotating scan band scanned on this
-                                          // frame (0..scanBands-1), null if none. Window and band
-                                          // rectangles are not exposed by the detector library yet.
+  trackingRois: [number, number, number, number][];   // additive: search windows of this frame as
+                                          // [x, y, w, h] in full-resolution pixels (band not included);
+                                          // [] on full frames; on fallback_full frames, the windows
+                                          // tried before the full re-run
+  trackingBand: [number, number, number, number] | null;   // additive: rotating scan band searched on
+                                          // this frame ([x, y, w, h], full width), null if none
+  trackingNumRois: number;                // additive: = trackingRois.length
+  trackingBandIndex: number | null;       // additive: band index 0..scanBands-1, null if none
   trackingTracks: number;                 // additive: tags tracked after this frame
 };
 

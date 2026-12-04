@@ -118,6 +118,9 @@ json frame_result(const FrameResultData& r) {
     pose["ambiguity"] = r.robot.ambiguity;
     pose["stdDevs"] = {r.robot.std_x, r.robot.std_y, r.robot.std_theta};
   }
+  auto rect = [](const Roi& q) { return json::array({q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0}); };
+  json rois = json::array();
+  for (const auto& q : r.rois) rois.push_back(rect(q));
   json j = {{"camera", r.camera},
             {"frameSeq", r.seq},
             {"captureTimeUs", r.capture_us},
@@ -130,8 +133,10 @@ json frame_result(const FrameResultData& r) {
             {"timingsUs", {{"decode", r.decode_us}, {"detect", r.detect_us}, {"pose", r.pose_us}, {"total", r.total_us}}},
             {"trackingMode", tracking_mode_name(r.tracking_mode)},
             {"pixelFraction", r.pixel_fraction},
-            {"trackingRois", r.tracking_rois},
-            {"trackingBand", r.tracking_band >= 0 ? json(r.tracking_band) : json(nullptr)},
+            {"trackingRois", rois},
+            {"trackingBand", r.has_band ? rect(r.band) : json(nullptr)},
+            {"trackingNumRois", r.tracking_rois},
+            {"trackingBandIndex", r.tracking_band >= 0 ? json(r.tracking_band) : json(nullptr)},
             {"trackingTracks", r.tracking_tracks}};
   sanitize_numbers(j);
   return j;

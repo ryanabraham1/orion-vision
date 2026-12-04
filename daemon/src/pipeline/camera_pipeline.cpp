@@ -913,9 +913,13 @@ void CameraPipeline::process_loop() {
       r.total_us = uint32_t(t3 - pf.t_cap);
       r.tracking_mode = tinfo.mode;
       r.pixel_fraction = tinfo.pixel_fraction;
-      r.tracking_rois = tinfo.num_rois;
+      r.tracking_info_rois = tinfo.num_rois;
       r.tracking_band = tinfo.band;
       r.tracking_tracks = tinfo.num_tracks;
+      const auto& rois = det->last_rois();
+      r.rois.assign(rois.begin(), rois.end());
+      r.tracking_rois = uint32_t(rois.size());
+      r.has_band = det->last_band(r.band);
     });
     // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
     // pool buffer, or a V4L2 buffer when zero-copy).

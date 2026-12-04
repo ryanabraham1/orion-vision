@@ -15,6 +15,7 @@ struct TrackingDetector::Impl {
   TrackingFrameInfo info;
   std::vector<int> prev_ids;
   std::vector<int> cur_ids;
+  std::vector<Roi> rois;   // always empty: every frame is full
   explicit Impl(const DetectorConfig& c, const TrackingConfig& t) : det(c), tcfg(t) {}
 };
 
@@ -56,6 +57,9 @@ int TrackingDetector::detect(const ImageU8& image, int64_t, std::vector<Detectio
 }
 
 void TrackingDetector::reset() { impl_->prev_ids.clear(); }
+
+const std::vector<Roi>& TrackingDetector::last_rois() const { return impl_->rois; }
+bool TrackingDetector::last_band(Roi&) const { return false; }
 
 const DetectorTimings& TrackingDetector::last_timings() const { return impl_->det.last_timings(); }
 const TrackingFrameInfo& TrackingDetector::last_frame_info() const { return impl_->info; }
