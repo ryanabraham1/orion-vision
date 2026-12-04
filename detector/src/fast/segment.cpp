@@ -22,6 +22,15 @@ void PairMap::reset() {
   used = 0;
 }
 
+void PairMap::ensure_capacity(size_t c) {
+  if (c <= cap) return;
+  slots.reserve_discard(c);
+  cap = c;
+  for (size_t i = 0; i < cap; ++i) slots[i].gen = 0;
+  if (gen == 0) gen = 1;  // keep stamps distinct from the cleared slots
+  used = 0;
+}
+
 namespace {
 inline size_t hash_key(uint64_t k) {
   k ^= k >> 31;

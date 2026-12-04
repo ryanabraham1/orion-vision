@@ -255,6 +255,14 @@ class FastBackend final : public Backend {
       const int y0 = s * kStripRows, y1 = std::min(h, y0 + kStripRows);
       strips_[s].overflow = !boundary_points_strip(seg_, y0, y1, workers_[wi].map, strips_[s].sp, per_strip_cap);
     });
+    // Which worker gets which strip / cluster depends on scheduling, so per-worker scratch is
+    // kept at the high-water mark of all workers: growth (allocation) happens only when the
+    // content itself needs more, never because a different worker happened to get the work.
+    {
+      size_t cap = 0;
+      for (auto& wk : workers_) cap = std::max(cap, wk.map.cap);
+      for (auto& wk : workers_) wk.map.ensure_capacity(cap);
+    }
     // 5. merge strip-local clusters (fixed strip order => deterministic cluster ids/order)
     gmap_.reset();
     clusters_.clear();
@@ -330,6 +338,11 @@ class FastBackend final : public Backend {
     t0 = Clock::now();
     const int nvalid = static_cast<int>(valid_.size());
     quads_.reserve_discard(static_cast<size_t>(nvalid) + 1);
+    {
+      uint32_t max_count = 0;
+      for (int i = 0; i < nvalid; ++i) max_count = std::max(max_count, clusters_[valid_[i]].count);
+      for (auto& wk : workers_) wk.qs.ensure(max_count);  // same scheduling argument as above
+    }
     constexpr int kFitChunk = 16;
     pool_.run((nvalid + kFitChunk - 1) / kFitChunk, [&](int task, int wi) {
       const int i0 = task * kFitChunk, i1 = std::min(nvalid, i0 + kFitChunk);

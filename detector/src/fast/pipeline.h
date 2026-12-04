@@ -54,6 +54,8 @@ struct PairMap {
   size_t cap = 0, used = 0;
   uint32_t gen = 0;
   void reset();  // O(1)
+  /// Grow to at least `c` slots (power of two); contents discarded. No-op if already large enough.
+  void ensure_capacity(size_t c);
   /// Returns existing value or inserts `next`, setting inserted=true.
   uint32_t find_or_insert(uint64_t key, uint32_t next, bool& inserted);
   void grow();
