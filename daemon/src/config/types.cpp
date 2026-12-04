@@ -134,6 +134,9 @@ TrackingConfig TrackingCfg::to_library() const {
   t.min_roi_px = float(min_roi_px);
   t.max_rois = max_rois;
   t.max_roi_area_fraction = float(max_roi_area_fraction);
+  t.max_frame_work = float(max_frame_work);
+  t.strict_rerun = strict_rerun;
+  t.lost_search_px = float(lost_search_px);
   t.max_frame_gap_us = max_frame_gap_us;
   t.max_missed_frames = max_missed_frames;
   return t;
@@ -168,6 +171,9 @@ json to_json(const TrackingCfg& t) {
           {"minRoiPx", t.min_roi_px},
           {"maxRois", t.max_rois},
           {"maxRoiAreaFraction", t.max_roi_area_fraction},
+          {"maxFrameWork", t.max_frame_work},
+          {"strictRerun", t.strict_rerun},
+          {"lostSearchPx", t.lost_search_px},
           {"maxFrameGapUs", t.max_frame_gap_us},
           {"maxMissedFrames", t.max_missed_frames}};
 }
@@ -287,6 +293,9 @@ CameraConfig camera_config_from_json(const json& j) {
     o.min_roi_px = num(*t, "minRoiPx", o.min_roi_px, 8, 4096, ctx);
     o.max_rois = integer(*t, "maxRois", o.max_rois, 1, 256, ctx);
     o.max_roi_area_fraction = num(*t, "maxRoiAreaFraction", o.max_roi_area_fraction, 0.01, 1, ctx);
+    o.max_frame_work = num(*t, "maxFrameWork", o.max_frame_work, 0.05, 1, ctx);
+    o.strict_rerun = boolean(*t, "strictRerun", o.strict_rerun, ctx);
+    o.lost_search_px = num(*t, "lostSearchPx", o.lost_search_px, 0, 4096, ctx);
     o.max_frame_gap_us = integer(*t, "maxFrameGapUs", int(o.max_frame_gap_us), 1000, 10'000'000, ctx);
     o.max_missed_frames = integer(*t, "maxMissedFrames", o.max_missed_frames, 0, 1000, ctx);
   }

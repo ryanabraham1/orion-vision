@@ -149,7 +149,8 @@ type CameraStatus = {
 // additive. Rates / fractions / percentiles are over the frames of the last 1 s (detectUs: last
 // 5 s), null when there were none. While the camera is not streaming: mode null, numTracks 0,
 // trackedFraction / meanPixelFraction / fullScansPerS null (after 1 s), detectUs entries null
-// (after 5 s); lastFallbackReason, newTags, resets and lastResetReason keep their last values.
+// (after 5 s); lastFallbackReason, newTags, lostTags, researchRois, resets and lastResetReason keep
+// their last values.
 type TrackingStatus = {
   available: boolean;                     // false = this build's detector library has no tracking
                                           // implementation yet: every frame is full (reason "unsupported")
@@ -158,15 +159,23 @@ type TrackingStatus = {
   lastFallbackReason: "disabled" | "unsupported" | "first_frame" | "size_changed" | "time_gap" |
       "time_backwards" | "no_tracks" | "interval" | "too_many_rois" | "roi_area" | "tag_lost" |
       "not_provable" | string | null;     // why the most recent full / fallback_full frame ran in full;
-                                          // never "none" (null until the first such frame)
+                                          // never "none" (null until the first such frame). With the
+                                          // default policy (strictRerun false) "tag_lost" /
+                                          // "not_provable" are reported on the NEXT frame, which is a
+                                          // plain full scan (mode "full"); "fallback_full" (same-frame
+                                          // re-run) only occurs with strictRerun true
   trackedFraction: number | null;         // frames with mode "tracked" / all frames
   meanPixelFraction: number | null;       // pixels the detector processed / image pixels (1 = full frame;
-                                          // > 1 possible on fallback_full frames)
+                                          // > 1 possible only on fallback_full frames, i.e. with
+                                          // strictRerun; otherwise <= maxFrameWork on tracked frames)
   numTracks: number;                      // tags tracked after the latest frame, in every mode (a full
                                           // scan re-seeds the tracks, so it is normally > 0 on full
                                           // frames too); 0 when not streaming
   fullScansPerS: number | null;           // frames with mode full or fallback_full, per second
   newTags: number;                        // tags first found (not tracked before), since the daemon started
+  lostTags: number;                       // additive: tracked tags not re-found on their frame (reported
+                                          // without them; the next frame is a full scan), since start
+  researchRois: number;                   // additive: lost-tag re-search windows run, since start
   resets: number;                         // tracking resets by the daemon since the daemon started
   lastResetReason: string | null;         // "stream_start" (also after a mode / source change) |
                                           // "reconnect" | "controls" |
@@ -227,8 +236,14 @@ type CameraConfig = {
             //   high (default; = the previous defaults): 30 fps, scale 2, quality 70
             //   full: 30 fps, scale 1, quality 85
             preset: "low" | "medium" | "high" | "full" | "custom" };
-  // additive: temporal tag tracking. Results are identical to full-frame detection for every tag
-  // already being tracked; only the first sighting of a NEW tag can come a few frames later. A
+  // additive: temporal tag tracking. Every tag reported is identical to full-frame detection. Only
+  // the first sighting of a NEW tag can come a few frames later; and with the default lost-tag
+  // policy (strictRerun false) a tracked tag that moved further than its re-search neighbourhood in
+  // one frame, or is unprovable there, can be missing for that one frame (counted in
+  // TrackingStatus.lostTags; the next frame is a full scan). strictRerun true never drops a tracked
+  // tag, at the cost of windows + a full re-run on such frames (worse p99 detect time).
+  // Pixel values (bandOverlapPx, minRoiPx, lostSearchPx) are for a 1600 px wide image and scale
+  // with image width / 1600. A
   // config without this object loads with the defaults below. Applied live (no stream restart;
   // tracking restarts with a full scan). Out-of-range values -> 400 `invalid` with message
   // "tracking.<key>: must be an integer in [lo, hi]" (integers), "tracking.<key>: must be in
@@ -246,6 +261,14 @@ type CameraConfig = {
     maxRois: number;                      // 1..256 windows before a full scan is used instead (default 32)
     maxRoiAreaFraction: number;           // 0.01..1 fraction of the image covered by windows (band not
                                           // counted) above which a full scan is used (default 0.5)
+    maxFrameWork: number;                 // 0.05..1 hard per-frame work bound: windows + band + re-search
+                                          // may process at most this fraction of the image, else the
+                                          // frame is a plain full scan (default 0.85)
+    strictRerun: boolean;                 // lost / unprovable tracked tag: false (default) = bounded
+                                          // same-frame re-search, then a full scan on the next frame;
+                                          // true = same-frame full re-run (mode fallback_full)
+    lostSearchPx: number;                 // 0..4096 lost-tag re-search margin around the predicted
+                                          // position, px at 1600 px width (default 256)
     maxFrameGapUs: number;                // 1000..10000000 capture-time gap that forces a full scan (default 100000)
     maxMissedFrames: number;              // 0..1000 frames a vanished tag keeps its window (default 3)
   };
@@ -279,12 +302,15 @@ type FrameResult = {
   trackingRois: [number, number, number, number][];   // additive: search windows of this frame as
                                           // [x, y, w, h] in full-resolution pixels (band not included);
                                           // [] on full frames; on fallback_full frames, the windows
-                                          // tried before the full re-run
+                                          // tried before the full re-run; the last
+                                          // trackingResearchRois entries are lost-tag re-search windows
   trackingBand: [number, number, number, number] | null;   // additive: rotating scan band searched on
                                           // this frame ([x, y, w, h], full width), null if none
   trackingNumRois: number;                // additive: = trackingRois.length
   trackingBandIndex: number | null;       // additive: band index 0..scanBands-1, null if none
   trackingTracks: number;                 // additive: tags tracked after this frame
+  trackingLostTags: number;               // additive: tracked tags not re-found on this frame
+  trackingResearchRois: number;           // additive: lost-tag re-search windows on this frame
 };
 
 type Settings = {

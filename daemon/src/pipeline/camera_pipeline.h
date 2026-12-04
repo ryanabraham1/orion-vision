@@ -44,7 +44,8 @@ struct FrameResultData {
   TrackingMode tracking_mode = TrackingMode::Full;
   float pixel_fraction = 1.0f;
   uint32_t tracking_rois = 0;      // windows searched (count) = rois.size()
-  uint32_t tracking_info_rois = 0; // TrackingFrameInfo::num_rois (diagnostic)
+  uint32_t lost_tags = 0;          // tracked tags not re-found on this frame
+  uint32_t research_rois = 0;      // lost-tag re-search windows (last entries of rois)
   int32_t tracking_band = -1;      // band index, -1 = none
   std::vector<Roi> rois;           // windows searched, full-res pixels, half-open
   bool has_band = false;
@@ -66,6 +67,7 @@ struct TrackingStatusData {
   std::optional<double> tracked_fraction, mean_pixel_fraction, full_scans_per_s;
   uint32_t num_tracks = 0;
   uint64_t new_tags = 0, resets = 0;
+  uint64_t lost_tags = 0, research_rois = 0;   // totals since start
   std::string last_reset_reason;
   Pct full, tracked, fallback;
 };
@@ -223,6 +225,7 @@ class CameraPipeline {
   std::string trk_mode_, trk_last_reason_, trk_reset_reason_;
   uint32_t trk_tracks_ = 0;
   uint64_t trk_new_tags_ = 0, trk_resets_ = 0;
+  uint64_t trk_lost_tags_ = 0, trk_research_rois_ = 0;
   std::atomic<bool> trk_reset_req_{false};
   std::string trk_req_reason_;   // guarded by trk_mu_
 

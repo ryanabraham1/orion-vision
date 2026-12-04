@@ -131,7 +131,7 @@ def main():
         R.run("Recording: start/stop, MKV + sidecars, NT frame_index, Range, zip, delete", recording, d, nt, fidx_sub)
         R.run("Tracking: config defaults, validation, live on/off toggle (no capture restart)", tracking_toggle, d, nt)
         R.run("Tracking on vs off, 'field' motion: same tags, corners, poses, timestamps", tracking_equivalence, d, nt,
-              "cam0", "front")
+              "cam0", "front", None, True)
         R.run("Tracking on vs off, 'sweep' motion (tags enter / leave)", tracking_sweep, d, nt)
         R.run("API: export / import round trip", api_export_import, d)
         R.run("API: errors, 404s, reboot 403", api_errors, d)
@@ -645,7 +645,8 @@ def requests_get(d, path):
 # ---------------------------------------------------------------------------------------------
 # Temporal tag tracking
 TRACKING_DEFAULT_KEYS = ("enabled", "fullScanInterval", "scanBands", "bandOverlapPx", "roiMargin", "velocityMargin",
-                         "minRoiPx", "maxRois", "maxRoiAreaFraction", "maxFrameGapUs", "maxMissedFrames")
+                         "minRoiPx", "maxRois", "maxRoiAreaFraction", "maxFrameWork", "strictRerun", "lostSearchPx",
+                         "maxFrameGapUs", "maxMissedFrames")
 
 
 def tracking_status(d, cam):
@@ -740,17 +741,39 @@ def _err_stats(obs, t, off_true):
     return quantile(ts, 0.5), quantile(pos, 0.5) if pos else float("nan"), len(pos)
 
 
-def tracking_equivalence(d, nt, cam, nick, label=None):
+def _drops(on, ref, n):
+    """(seq, id) of tags reported on the previous frame with tracking on, seen by the full-frame
+    run on this frame, but missing with tracking on."""
+    out, prev = [], None
+    for o in on:
+        r = ref.get(o.frame_seq % n)
+        if r is not None and prev is not None:
+            a = {g["id"] for g in o.tags}
+            out += [(o.frame_seq, tid) for tid in ({g["id"] for g in r.tags} - a) & {g["id"] for g in prev.tags}]
+        prev = o
+    return out
+
+
+def tracking_equivalence(d, nt, cam, nick, label=None, strict_check=False):
     """Same synthetic loop with tracking on and off. Frame k of the loop is the identical image in
-    both runs, so every tag reported in both must have bit-identical corners and the same pose, and
-    a tag tracked on the previous call must never be missing where the full-frame run sees it."""
+    both runs, so every tag reported in both must have bit-identical corners and the same pose.
+    Default lost-tag policy: a tag tracked on the previous call may be missing for a frame only if
+    the library counted it as lost (TrackingStatus.lostTags). strictRerun (strict_check): never."""
     t = d.truth(cam)
     secs = 1.3 * t["frames"] * t["periodUs"] / 1e6 + 0.5
     sub = nt.raw_sub(f"/orion/{nick}/observation")
-    set_tracking(d, cam, enabled=True)
+    set_tracking(d, cam, enabled=True, strictRerun=False)
     time.sleep(0.5)
+    lost0 = tracking_status(d, cam)["lostTags"]
     on = collect_obs(sub, secs)
     st_on = tracking_status(d, cam)
+    lost = st_on["lostTags"] - lost0
+    strict_on = None
+    if strict_check:
+        set_tracking(d, cam, strictRerun=True)
+        time.sleep(0.5)
+        strict_on = collect_obs(sub, secs)
+        set_tracking(d, cam, strictRerun=False)
     set_tracking(d, cam, enabled=False)
     wait_for(lambda: tracking_status(d, cam)["lastFallbackReason"] == "disabled", 3, 0.02, what="tracking off")
     time.sleep(0.3)
@@ -791,7 +814,13 @@ def tracking_equivalence(d, nt, cam, nick, label=None):
         prev = o
     check(compared > 0.8 * n, f"only {compared} comparable frames")
     check(not corner_mismatch, f"corners differ with tracking on: {corner_mismatch[:5]}")
-    check(not dropped, f"tracked tags dropped: {dropped[:5]}")
+    check(len(dropped) <= lost, f"{len(dropped)} tracked tags missing for a frame but only {lost} counted as lost "
+                                f"(lostTags): {dropped[:5]}")
+    strict_note = ""
+    if strict_on is not None:
+        sd = _drops(strict_on, ref, n)
+        check(not sd, f"strictRerun: tracked tags dropped: {sd[:5]}")
+        strict_note = f"; strictRerun: 0 dropped over {len(strict_on)} frames"
     check(pose_diff < 1e-9, f"pose differs by {pose_diff} on frames with identical tags")
     off_true = nt.offset_from_mono()
     ts_on, pos_on, _ = _err_stats(on, t, off_true)
@@ -801,10 +830,12 @@ def tracking_equivalence(d, nt, cam, nick, label=None):
     key = label or cam
     METRICS.setdefault("tracking", {})[key] = {
         "available": st_on["available"], "compared_frames": compared, "delayed_first_sighting_frames": delayed,
+        "dropped_one_frame": len(dropped), "lost_tags": lost,
         "tracked_fraction_on": st_on["trackedFraction"], "mean_pixel_fraction_on": st_on["meanPixelFraction"],
         "detect_us_on": st_on["detectUs"], "detect_us_off": st_off["detectUs"],
         "pos_err_med_m": [round(pos_on, 4), round(pos_off, 4)], "ts_err_med_us": [round(ts_on, 1), round(ts_off, 1)]}
-    msg = (f"{compared} frames compared: corners bit-identical, 0 tracked tags dropped, {delayed} frames with a "
+    msg = (f"{compared} frames compared: corners bit-identical, {len(dropped)} tracked tags missing for a frame "
+           f"(all counted in lostTags, {lost}){strict_note}, {delayed} frames with a "
            f"delayed first sighting; pose err med {pos_on * 100:.2f} / {pos_off * 100:.2f} cm, ts err med "
            f"{ts_on:.0f} / {ts_off:.0f} µs (on / off); tracked {st_on['trackedFraction']}, pixel fraction "
            f"{st_on['meanPixelFraction']}")
@@ -843,13 +874,15 @@ def check_sse(sse):
         check(any(f["trackingRois"] for f in sse.of("frame") if f.get("trackingMode") == "tracked"),
               "tracked frames carry their search windows")
     for k in ("camera", "frameSeq", "captureTimeUs", "width", "height", "tags", "robotPose", "timingsUs", "trackingMode",
-              "pixelFraction", "trackingRois", "trackingBand", "trackingTracks", "trackingNumRois", "trackingBandIndex"):
+              "pixelFraction", "trackingRois", "trackingBand", "trackingTracks", "trackingNumRois", "trackingBandIndex",
+              "trackingLostTags", "trackingResearchRois"):
         check(k in fr, f"FrameResult.{k}")
-    # frame events are decimated to <= 30 Hz per camera
+    check(fr["trackingResearchRois"] <= fr["trackingNumRois"], "re-search windows are among trackingRois")
+    # frame events are decimated to <= Settings.network.sseFrameHz (default 10) per camera
     ts = [t for t, n, e in sse.events if n == "frame" and e["camera"] == "cam0"]
-    if len(ts) > 60:
+    if len(ts) > 20:
         rate = (len(ts) - 1) / (ts[-1] - ts[0])
-        check(rate < 33, f"frame events at {rate:.1f} Hz")
+        check(rate < 11, f"frame events at {rate:.1f} Hz (sseFrameHz 10)")
     return ", ".join(f"{k} {v}" for k, v in sorted(names.items()))
 
 

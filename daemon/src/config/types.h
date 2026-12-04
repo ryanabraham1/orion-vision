@@ -1,6 +1,7 @@
 // Persisted configuration types (docs/API.md CameraConfig / Settings) and their JSON mapping.
 #pragma once
 
+#include <cmath>
 #include <map>
 #include <optional>
 #include <string>
@@ -61,16 +62,22 @@ std::string stream_preset_of(double max_fps, int scale, int quality);
 
 /// Temporal tag tracking (docs/API.md CameraConfig.tracking). Defaults are the detector
 /// library's (orion::TrackingConfig{}), so they follow it if it changes.
+/// A float library default as the double the API shows (0.85f -> 0.85, not 0.8500000238).
+inline double lib_default(float v) { return std::round(double(v) * 1e6) / 1e6; }
+
 struct TrackingCfg {
   bool enabled = TrackingConfig{}.enabled;
   int full_scan_interval = TrackingConfig{}.full_scan_interval;
   int scan_bands = TrackingConfig{}.scan_bands;
   int band_overlap_px = TrackingConfig{}.band_overlap_px;
-  double roi_margin = TrackingConfig{}.roi_margin;
-  double velocity_margin = TrackingConfig{}.velocity_margin;
-  double min_roi_px = TrackingConfig{}.min_roi_px;
+  double roi_margin = lib_default(TrackingConfig{}.roi_margin);
+  double velocity_margin = lib_default(TrackingConfig{}.velocity_margin);
+  double min_roi_px = lib_default(TrackingConfig{}.min_roi_px);
   int max_rois = TrackingConfig{}.max_rois;
-  double max_roi_area_fraction = TrackingConfig{}.max_roi_area_fraction;
+  double max_roi_area_fraction = lib_default(TrackingConfig{}.max_roi_area_fraction);
+  double max_frame_work = lib_default(TrackingConfig{}.max_frame_work);
+  bool strict_rerun = TrackingConfig{}.strict_rerun;
+  double lost_search_px = lib_default(TrackingConfig{}.lost_search_px);
   int64_t max_frame_gap_us = TrackingConfig{}.max_frame_gap_us;
   int max_missed_frames = TrackingConfig{}.max_missed_frames;
   bool operator==(const TrackingCfg&) const = default;

@@ -904,6 +904,8 @@ void CameraPipeline::process_loop() {
         trk_last_reason_ = tracking_fallback_name(tinfo.reason);
       trk_tracks_ = tinfo.num_tracks;
       trk_new_tags_ += tinfo.new_tags;
+      trk_lost_tags_ += tinfo.lost_tags;
+      trk_research_rois_ += tinfo.research_rois;
     }
     pose_valid_.store(robot.valid, std::memory_order_relaxed);
 
@@ -926,7 +928,8 @@ void CameraPipeline::process_loop() {
       r.total_us = uint32_t(t3 - pf.t_cap);
       r.tracking_mode = tinfo.mode;
       r.pixel_fraction = tinfo.pixel_fraction;
-      r.tracking_info_rois = tinfo.num_rois;
+      r.lost_tags = tinfo.lost_tags;
+      r.research_rois = tinfo.research_rois;
       r.tracking_band = tinfo.band;
       r.tracking_tracks = tinfo.num_tracks;
       const auto& rois = det->last_rois();
@@ -1015,6 +1018,8 @@ CameraStatusData CameraPipeline::status() const {
       t.last_reason = trk_last_reason_;
       t.num_tracks = s.streaming ? trk_tracks_ : 0;
       t.new_tags = trk_new_tags_;
+      t.lost_tags = trk_lost_tags_;
+      t.research_rois = trk_research_rois_;
       t.resets = trk_resets_;
       t.last_reset_reason = trk_reset_reason_;
       for (size_t k = 0; k < trk_count_; ++k) {

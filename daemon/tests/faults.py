@@ -690,10 +690,11 @@ def trk_wait_reset(d, cam, resets0, reasons, timeout=10):
     return wait_for(ok, timeout, 0.02, what=f"tracking reset ({'/'.join(reasons)}); seen {seen}")
 
 
-# Band tuning for the main rig's 1280x720 cameras: with the library defaults (4 bands + 192 px
-# overlap = 52 % of a 720-row frame per band) nearly every frame exceeds maxRoiAreaFraction and
-# runs in full ("roi_area"), which would leave nothing to recover. 8 bands, 64 px overlap.
-TRK_RIG = {"enabled": True, "scanBands": 8, "bandOverlapPx": 64}
+# The main rig's 1280x720 cameras run the shipping defaults: since the library scales its pixel
+# parameters by width / 1600 (detector 2ebd820), the defaults track ~97 % of 720p frames (before,
+# 4 bands + 192 px overlap covered 52 % of a 720-row frame per band and nearly every frame ran in
+# full, so the rig needed 8 bands / 64 px).
+TRK_RIG = {"enabled": True}
 TRK_BASE = {}
 
 
@@ -1882,7 +1883,6 @@ def main():
         run("power.kill9-config: kill -9 during config saves (12x)", kill_during_config_save, binary, work)
         run("power.kill9-calibration: kill -9 during calibration solve", kill_during_calibration_solve, binary, work)
         run("api.abuse: oversized / malformed / traversal / slowloris / fuzz / concurrent PUTs", api_abuse, binary, work)
-
         # ---- main rig: two cameras, NT through a proxy, UDP time sync direct ------------------------
         main_names = ("camera.", "tracking.", "nt.restart", "nt.black", "nt.lat", "nt.clock", "nt.malformed", "pose.", "load.")
         if any(want(n) for n in main_names):

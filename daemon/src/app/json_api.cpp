@@ -72,6 +72,8 @@ json camera_status(const CameraStatusData& s) {
                    {"numTracks", t.num_tracks},
                    {"fullScansPerS", opt(t.full_scans_per_s)},
                    {"newTags", t.new_tags},
+                   {"lostTags", t.lost_tags},
+                   {"researchRois", t.research_rois},
                    {"resets", t.resets},
                    {"lastResetReason", t.last_reset_reason.empty() ? json(nullptr) : json(t.last_reset_reason)},
                    {"detectUs", {{"full", pct(t.full)}, {"tracked", pct(t.tracked)}, {"fallbackFull", pct(t.fallback)}}}};
@@ -137,7 +139,9 @@ json frame_result(const FrameResultData& r) {
             {"trackingBand", r.has_band ? rect(r.band) : json(nullptr)},
             {"trackingNumRois", r.tracking_rois},
             {"trackingBandIndex", r.tracking_band >= 0 ? json(r.tracking_band) : json(nullptr)},
-            {"trackingTracks", r.tracking_tracks}};
+            {"trackingTracks", r.tracking_tracks},
+            {"trackingLostTags", r.lost_tags},
+            {"trackingResearchRois", r.research_rois}};
   sanitize_numbers(j);
   return j;
 }

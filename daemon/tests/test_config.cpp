@@ -116,6 +116,10 @@ TEST_CASE("config: tracking defaults come from the detector library; parse, vali
   CHECK(def.tracking.max_roi_area_fraction == doctest::Approx(lib.max_roi_area_fraction));
   CHECK(def.tracking.max_frame_gap_us == lib.max_frame_gap_us);
   CHECK(def.tracking.max_missed_frames == lib.max_missed_frames);
+  CHECK(def.tracking.max_frame_work == doctest::Approx(lib.max_frame_work));
+  CHECK(def.tracking.strict_rerun == lib.strict_rerun);
+  CHECK(def.tracking.lost_search_px == doctest::Approx(lib.lost_search_px));
+  CHECK(to_json(def.tracking)["maxFrameWork"].dump().size() <= 6);   // no float noise in the API
 
   // A config saved before tracking existed (no "tracking" key) loads with the defaults.
   json old = to_json(CameraConfig{});
@@ -126,7 +130,8 @@ TEST_CASE("config: tracking defaults come from the detector library; parse, vali
   json j = to_json(CameraConfig{});
   j["tracking"] = {{"enabled", false}, {"fullScanInterval", 30}, {"scanBands", 6}, {"bandOverlapPx", 100},
                    {"roiMargin", 0.75}, {"velocityMargin", 2.0}, {"minRoiPx", 48}, {"maxRois", 12},
-                   {"maxRoiAreaFraction", 0.4}, {"maxFrameGapUs", 50000}, {"maxMissedFrames", 5}};
+                   {"maxRoiAreaFraction", 0.4}, {"maxFrameWork", 0.7}, {"strictRerun", true},
+                   {"lostSearchPx", 128.0}, {"maxFrameGapUs", 50000}, {"maxMissedFrames", 5}};
   CameraConfig c = camera_config_from_json(j);
   CHECK_FALSE(c.tracking.enabled);
   CHECK(c.tracking.full_scan_interval == 30);
@@ -137,6 +142,9 @@ TEST_CASE("config: tracking defaults come from the detector library; parse, vali
   CHECK(t.scan_bands == 6);
   CHECK(t.max_roi_area_fraction == doctest::Approx(0.4f));
   CHECK(t.max_missed_frames == 5);
+  CHECK(t.max_frame_work == doctest::Approx(0.7f));
+  CHECK(t.strict_rerun);
+  CHECK(t.lost_search_px == doctest::Approx(128.0f));
 
   // Partial object: only the switch.
   j = to_json(CameraConfig{});
@@ -164,6 +172,11 @@ TEST_CASE("config: tracking defaults come from the detector library; parse, vali
   rejects("maxRoiAreaFraction", 0.0);
   rejects("maxRoiAreaFraction", 1.5);
   rejects("maxFrameGapUs", 999);
+  rejects("maxFrameWork", 0.01);
+  rejects("maxFrameWork", 1.2);
+  rejects("strictRerun", 1);
+  rejects("lostSearchPx", -1);
+  rejects("lostSearchPx", 5000);
   rejects("maxFrameGapUs", 20000000);
   rejects("maxMissedFrames", 1001);
   json b = to_json(CameraConfig{});
