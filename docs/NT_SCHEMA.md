@@ -88,6 +88,34 @@ length does not match or whose version is unknown.
 | `/orion/status/cpu_temp_c` | `double` | |
 | `/orion/status/heartbeat` | `int` | increments at 1 Hz |
 
+### Bandwidth per topic
+
+Measured (`daemon/tests/bandwidth_measure.py`, part c): bytes on the wire from the NT server to a
+client subscribed with `sendAll`, NT4 framing included (TCP/IP headers not), one camera at 60 fps
+with 8 tags in view. `n` = tags in the frame.
+
+| Topic | Rate | Bytes / value | Mbit/s (60 fps, 8 tags) |
+|---|---|---|---|
+| `observation` | every frame | 19 + 140 + 112·n (1055 at n = 8) | 0.506 |
+| `pose` | every frame with a valid pose | 72 | 0.035 |
+| `tag_ids` | every frame | ~15 + n for ids < 128 (23 at n = 8) | 0.011 |
+| `tag_poses` | every frame | ~18 + 56·n (466 at n = 8) | 0.225 |
+| `tracking_mode` | every frame | 22 | 0.011 |
+| `fps`, `latency_ms` | 5 Hz | 44 | 0.002 each |
+| `connected` | 1 Hz | 115 (first value incl. announce) | 0.001 |
+
+Two cameras at 60 fps, everything under `/orion/` subscribed: 0.20 Mbit/s with 0 tags,
+0.92 with 4 and 1.57 with 8. `Settings.network.ntConvenienceHz` limits the convenience topics
+(`pose`, `tag_ids`, `tag_poses`, `tracking_mode`): at 10 Hz the 8-tag total drops to 1.10 Mbit/s,
+and with 0 (off) to 1.02 Mbit/s. `observation` is always published every frame. The ntcore default
+subscription options (no `sendAll`, 100 ms periodic) gave the same byte counts as `sendAll`.
+
+Unsubscribed topics cost nothing on a client's link: a client with no subscription received
+0 bytes/s, and one subscribed only to `/orion/status/` received about 0.001 Mbit/s, while oriond
+published 1.57 Mbit/s to the server. NT4 servers only forward values (and announcements) for
+topics a client subscribes to. The robot-side link (coprocessor to roboRIO, usually wired) always
+carries everything oriond publishes.
+
 ## Robot → coprocessor (published by `orionlib`)
 
 | Topic | Type | Notes |
