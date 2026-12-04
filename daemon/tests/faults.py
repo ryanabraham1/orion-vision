@@ -672,6 +672,190 @@ def disc_timesync_follows(binary, work):
         rig.close()
 
 
+# ---------------------------------------------------------------------------------------------
+# Temporal tag tracking: every continuity break resets it, and it recovers.
+def trk(d, cam="cam0"):
+    return d.cam_status(cam)["tracking"]
+
+
+def trk_wait_reset(d, cam, resets0, reasons, timeout=10):
+    """Wait until the daemon reset tracking (counter moved) for one of `reasons`."""
+    seen = set()
+
+    def ok():
+        t = trk(d, cam)
+        if t["resets"] > resets0:
+            seen.add(t["lastResetReason"])
+        return t["resets"] > resets0 and (seen & set(reasons)) and t
+    return wait_for(ok, timeout, 0.02, what=f"tracking reset ({'/'.join(reasons)}); seen {seen}")
+
+
+# Band tuning for the main rig's 1280x720 cameras: with the library defaults (4 bands + 192 px
+# overlap = 52 % of a 720-row frame per band) nearly every frame exceeds maxRoiAreaFraction and
+# runs in full ("roi_area"), which would leave nothing to recover. 8 bands, 64 px overlap.
+TRK_RIG = {"enabled": True, "scanBands": 8, "bandOverlapPx": 64}
+TRK_BASE = {}
+
+
+def trk_prepare(rig, cam="cam0"):
+    """Tracking on with the rig tuning; remember the steady-state tracked fraction."""
+    d = rig.d
+    cur = d.get(f"/cameras/{cam}").json()["config"]["tracking"]
+    if any(cur[k] != v for k, v in TRK_RIG.items()):
+        check(d.put(f"/cameras/{cam}/config", {"tracking": TRK_RIG}).status_code == 200, "tracking config")
+        time.sleep(1.5)
+    if cam not in TRK_BASE:
+        TRK_BASE[cam] = trk(d, cam)["trackedFraction"] or 0.0
+    return TRK_BASE[cam]
+
+
+def trk_recovered(rig, cam="cam0", timeout=10):
+    """Back to normal: streaming, and tracked frames back at (half of) the pre-fault steady state."""
+    d = rig.d
+    d.wait_streaming(cam, 30)
+    t = trk(d, cam)
+    base = TRK_BASE.get(cam, 0.0)
+    if t["available"] and base > 0.05:
+        t = wait_for(lambda: (lambda x: (x["trackedFraction"] or 0) >= 0.5 * base and x)(trk(d, cam)), timeout, 0.1,
+                     what=f"tracked frames again (baseline {base:.2f})")
+    time.sleep(0.5)
+    st = audit(rig, cam, rig.collect(cam, 2.0), min_obs=60)
+    return t, st
+
+
+def trk_note(t):
+    if t["available"]:
+        return (f"tracked {t['trackedFraction']:.2f} (baseline {TRK_BASE.get('cam0', 0):.2f}), pixel fraction "
+                f"{t['meanPixelFraction']:.2f}")
+    return "tracking stand-in (tracked frames not observable)"
+
+
+def tracking_unplug(rig):
+    d = rig.d
+    trk_prepare(rig)
+    r0 = trk(d)["resets"]
+    d.fault(camera="cam0", unplugged=True)
+    wait_for(lambda: not d.cam_status("cam0")["connected"], 5, what="cam0 disconnected")
+    d.fault(camera="cam0", unplugged=False)
+    t = trk_wait_reset(d, "cam0", r0, ("reconnect",), 30)
+    t2, st = trk_recovered(rig)
+    return f"reset ({t['lastResetReason']}), recovered: {trk_note(t2)}; {fmt_st(st)}"
+
+
+def tracking_frame_gap(rig):
+    d = rig.d
+    trk_prepare(rig)
+    out = []
+    stalls0 = counters(d, "cam0")["stalls"]
+    modes = rig.nt.generic_sub(f"/orion/{rig.nicks['cam0']}/tracking_mode", "string")
+    time.sleep(0.5)
+    modes.readQueue()
+    # a 300 ms hole in capture time (below the 1 s stall watchdog, above maxFrameGapUs): the first
+    # frame after it must not be a tracked one (the capture timestamp shows the gap)
+    d.fault(camera="cam0", stallMs=300)
+    time.sleep(1.0)
+    vals = modes.readQueue()
+    after = [b.value for a, b in zip(vals, vals[1:]) if b.serverTime - a.serverTime > 250_000]
+    check(len(after) == 1, f"expected one 300 ms gap in the tracking_mode stream, saw {len(after)}")
+    check(after[0] != "tracked", f"first frame after the gap was '{after[0]}'")
+    out.append(f"first frame after a 300 ms gap: {after[0]}")
+    check(counters(d, "cam0")["stalls"] == stalls0, "a 300 ms gap must not trigger the stall watchdog")
+    t2, st = trk_recovered(rig)
+    # bad driver timestamps: the stamp source flips to dequeue time and back -> reset
+    r0 = trk(d)["resets"]
+    d.fault(camera="cam0", timestamps="backwards")
+    try:
+        t = trk_wait_reset(d, "cam0", r0, ("timestamp_source",), 10)
+        out.append(f"timestamp source switch -> reset ({t['lastResetReason']})")
+    finally:
+        d.fault(camera="cam0", timestamps="none")
+    t2, st = trk_recovered(rig)
+    return "; ".join(out) + f"; recovered: {trk_note(t2)}; {fmt_st(st)}"
+
+
+def tracking_resolution(rig):
+    d = rig.d
+    trk_prepare(rig)
+    cfg = d.get("/cameras/cam0").json()["config"]
+    mode0 = cfg["mode"]
+    r0 = trk(d)["resets"]
+    try:
+        r = d.put("/cameras/cam0/config", {"mode": {**mode0, "width": 800, "height": 600}})
+        check(r.status_code == 200, r.text)
+        t = trk_wait_reset(d, "cam0", r0, ("stream_start",), 40)
+        d.wait_streaming("cam0", 40)
+        check(d.cam_status("cam0")["mode"]["width"] == 800, "mode applied")
+    finally:
+        r1 = trk(d)["resets"]
+        check(d.put("/cameras/cam0/config", {"mode": mode0}).status_code == 200, "restore mode")
+        trk_wait_reset(d, "cam0", r1, ("stream_start",), 40)
+    t2, st = trk_recovered(rig)
+    return f"800x600 and back: reset each time ({t['lastResetReason']}); recovered: {trk_note(t2)}; {fmt_st(st)}"
+
+
+def tracking_clock_step(rig):
+    d = rig.d
+    trk_prepare(rig)
+    r0 = trk(d)["resets"]
+    s0 = d.status()["nt"]["syncSteps"]
+    rig.shift += 1_500_000
+    try:
+        wait_for(lambda: d.status()["nt"]["syncSteps"] > s0, 15, 0.05, what="clock step detected")
+        t = trk_wait_reset(d, "cam0", r0, ("clock_step",), 10)
+    finally:
+        s1 = d.status()["nt"]["syncSteps"]
+        rig.shift -= 1_500_000
+        wait_for(lambda: d.status()["nt"]["syncSteps"] > s1, 15, 0.05, what="step back detected")
+    wait_for(lambda: abs(d.status()["nt"]["offsetUs"] - rig.nt.offset_from_mono()) < 3000, 15, 0.1,
+             what="sync settled")
+    t2, st = trk_recovered(rig)
+    return f"robot clock +1.5 s and back: reset ({t['lastResetReason']}); recovered: {trk_note(t2)}; {fmt_st(st)}"
+
+
+def tracking_cpu_hog(rig):
+    d = rig.d
+    trk_prepare(rig)
+    n = os.cpu_count() or 4
+    stop_at = time.time() + 10
+    procs = [multiprocessing.Process(target=_burn, args=(stop_at,)) for _ in range(n)]
+    for p in procs:
+        p.start()
+    try:
+        time.sleep(2)
+        obs = rig.collect("cam0", 4.0)
+        t = trk(d)
+        st = audit(rig, "cam0", obs, min_obs=60, ts_med_us=1500, ts_p99_us=5000)
+    finally:
+        for p in procs:
+            p.join()
+    check(t["enabled"], "tracking enabled")
+    t2, st2 = trk_recovered(rig)
+    return (f"{n} CPU hogs with tracking on: {len(obs)} observations, {fmt_st(st)}; under load {trk_note(t) if t['mode'] else ''}; "
+            f"after: {trk_note(t2)}")
+
+
+def tracking_calibration(rig):
+    d = rig.d
+    trk_prepare(rig)
+    check(trk(d)["enabled"], "tracking enabled")
+    r0 = trk(d)["resets"]
+    board = {"type": "charuco", "squaresX": 8, "squaresY": 6, "squareLengthMm": 40, "markerLengthMm": 30,
+             "dictionary": "DICT_5X5_100", "legacyPattern": False}
+    r = d.post("/cameras/cam0/calibration/session", {"board": board, "autoCapture": False})
+    check(r.status_code == 200, r.text)
+    try:
+        t = trk_wait_reset(d, "cam0", r0, ("calibration",), 10)
+        time.sleep(0.5)
+        obs = rig.collect("cam0", 2.0)   # detection keeps running (tracking on) during a session
+        st = audit(rig, "cam0", obs, min_obs=60)
+        r1 = trk(d)["resets"]
+    finally:
+        check(d.req("DELETE", "/cameras/cam0/calibration/session").status_code == 204, "cancel session")
+    trk_wait_reset(d, "cam0", r1, ("calibration",), 10)
+    t2, st2 = trk_recovered(rig)
+    return f"session start / cancel each reset tracking; during the session {fmt_st(st)}; after: {trk_note(t2)}"
+
+
 def nt_restart(rig):
     d = rig.d
     s0 = d.status()["nt"]
@@ -1700,7 +1884,7 @@ def main():
         run("api.abuse: oversized / malformed / traversal / slowloris / fuzz / concurrent PUTs", api_abuse, binary, work)
 
         # ---- main rig: two cameras, NT through a proxy, UDP time sync direct ------------------------
-        main_names = ("camera.", "nt.restart", "nt.black", "nt.lat", "nt.clock", "nt.malformed", "pose.", "load.")
+        main_names = ("camera.", "tracking.", "nt.restart", "nt.black", "nt.lat", "nt.clock", "nt.malformed", "pose.", "load.")
         if any(want(n) for n in main_names):
             rig = Rig(binary, work, "main", proxy=True,
                       cams=(("cam0", "front", "MJPG", "?pin=1", R2C0), ("cam1", "back", "YUYV", "?seed=2", R2C1)))
@@ -1716,6 +1900,12 @@ def main():
                 run("camera.open-failure", cam_open_failure, rig)
                 run("camera.control-write-failure", cam_control_failure, rig)
                 run("camera.identity (model change, port move)", cam_identity, rig)
+                run("tracking.unplug: camera unplug / replug resets tracking, recovers", tracking_unplug, rig)
+                run("tracking.frame-gap: capture gap and timestamp-source switch", tracking_frame_gap, rig)
+                run("tracking.resolution: mode change resets tracking, recovers", tracking_resolution, rig)
+                run("tracking.clock-step: robot clock step resets tracking, recovers", tracking_clock_step, rig)
+                run("tracking.cpu-hog: tracking on under full CPU load", tracking_cpu_hog, rig)
+                run("tracking.calibration: tracking enabled during a calibration session", tracking_calibration, rig)
                 run("nt.restart: robot code restart (NT + UDP server, new epoch)", nt_restart, rig)
                 run("nt.blackhole: link accepts bytes, delivers nothing", nt_blackhole, rig)
                 run("nt.latency: delay / jitter / asymmetry, UDP vs NT sync", nt_latency, rig)

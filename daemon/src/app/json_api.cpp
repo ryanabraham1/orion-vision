@@ -129,7 +129,10 @@ json frame_result(const FrameResultData& r) {
             {"robotPose", pose},
             {"timingsUs", {{"decode", r.decode_us}, {"detect", r.detect_us}, {"pose", r.pose_us}, {"total", r.total_us}}},
             {"trackingMode", tracking_mode_name(r.tracking_mode)},
-            {"pixelFraction", r.pixel_fraction}};
+            {"pixelFraction", r.pixel_fraction},
+            {"trackingRois", r.tracking_rois},
+            {"trackingBand", r.tracking_band >= 0 ? json(r.tracking_band) : json(nullptr)},
+            {"trackingTracks", r.tracking_tracks}};
   sanitize_numbers(j);
   return j;
 }

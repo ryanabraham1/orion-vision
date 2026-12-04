@@ -32,9 +32,9 @@ int integer(const json& j, const char* key, int def, int lo, int hi, const std::
   const json* v = get(j, key);
   if (!v) return def;
   if (!v->is_number_integer() && !(v->is_number_float() && std::floor(v->get<double>()) == v->get<double>()))
-    bad(ctx + key, "must be an integer");
+    bad(ctx + key, std::format("must be an integer in [{}, {}]", lo, hi));
   double d = v->get<double>();
-  if (d < lo || d > hi) bad(ctx + key, std::format("must be in [{}, {}]", lo, hi));
+  if (d < lo || d > hi) bad(ctx + key, std::format("must be an integer in [{}, {}]", lo, hi));
   return int(d);
 }
 

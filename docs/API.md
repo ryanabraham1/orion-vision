@@ -110,7 +110,9 @@ type CameraStatus = {
 };
 
 // additive. Rates / fractions / percentiles are over the frames of the last 1 s (detectUs: last
-// 5 s), null when there were none (camera not streaming).
+// 5 s), null when there were none. While the camera is not streaming: mode null, numTracks 0,
+// trackedFraction / meanPixelFraction / fullScansPerS null (after 1 s), detectUs entries null
+// (after 5 s); lastFallbackReason, newTags, resets and lastResetReason keep their last values.
 type TrackingStatus = {
   available: boolean;                     // false = this build's detector library has no tracking
                                           // implementation yet: every frame is full (reason "unsupported")
@@ -118,11 +120,14 @@ type TrackingStatus = {
   mode: "full" | "tracked" | "fallback_full" | null;   // how the latest frame was processed
   lastFallbackReason: "disabled" | "unsupported" | "first_frame" | "size_changed" | "time_gap" |
       "time_backwards" | "no_tracks" | "interval" | "too_many_rois" | "roi_area" | "tag_lost" |
-      "not_provable" | string | null;     // why the most recent full / fallback_full frame ran in full
+      "not_provable" | string | null;     // why the most recent full / fallback_full frame ran in full;
+                                          // never "none" (null until the first such frame)
   trackedFraction: number | null;         // frames with mode "tracked" / all frames
   meanPixelFraction: number | null;       // pixels the detector processed / image pixels (1 = full frame;
                                           // > 1 possible on fallback_full frames)
-  numTracks: number;                      // tags tracked after the latest frame
+  numTracks: number;                      // tags tracked after the latest frame, in every mode (a full
+                                          // scan re-seeds the tracks, so it is normally > 0 on full
+                                          // frames too); 0 when not streaming
   fullScansPerS: number | null;           // frames with mode full or fallback_full, per second
   newTags: number;                        // tags first found (not tracked before), since the daemon started
   resets: number;                         // tracking resets by the daemon since the daemon started
@@ -182,7 +187,9 @@ type CameraConfig = {
   // additive: temporal tag tracking. Results are identical to full-frame detection for every tag
   // already being tracked; only the first sighting of a NEW tag can come a few frames later. A
   // config without this object loads with the defaults below. Applied live (no stream restart;
-  // tracking restarts with a full scan). Out-of-range values -> 400 naming the field.
+  // tracking restarts with a full scan). Out-of-range values -> 400 `invalid` with message
+  // "tracking.<key>: must be an integer in [lo, hi]" (integers), "tracking.<key>: must be in
+  // [lo, hi]" (numbers), "tracking.<key>: must be a boolean", "tracking: must be an object".
   tracking: {
     enabled: boolean;                     // the user-facing switch (default true); false = every
                                           // frame is a full-frame detect, exactly as before
@@ -225,6 +232,12 @@ type FrameResult = {
   captureServerTimeUs: number; timeSynced: boolean;   // additive: robot-time capture stamp (as on NT)
   trackingMode: "full" | "tracked" | "fallback_full";   // additive: how this frame was detected
   pixelFraction: number;                  // additive: detector pixels / image pixels for this frame
+  trackingRois: number;                   // additive: search windows used (0 on full frames; on
+                                          // fallback_full frames, the windows tried first)
+  trackingBand: number | null;            // additive: index of the rotating scan band scanned on this
+                                          // frame (0..scanBands-1), null if none. Window and band
+                                          // rectangles are not exposed by the detector library yet.
+  trackingTracks: number;                 // additive: tags tracked after this frame
 };
 
 type Settings = {

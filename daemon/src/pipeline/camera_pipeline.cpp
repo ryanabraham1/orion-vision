@@ -887,7 +887,8 @@ void CameraPipeline::process_loop() {
       trk_head_ = (trk_head_ + 1) % trk_ring_.size();
       trk_count_ = std::min(trk_count_ + 1, trk_ring_.size());
       trk_mode_ = tracking_mode_name(tinfo.mode);
-      if (tinfo.mode != TrackingMode::Tracked) trk_last_reason_ = tracking_fallback_name(tinfo.reason);
+      if (tinfo.mode != TrackingMode::Tracked && tinfo.reason != TrackingFallback::None)
+        trk_last_reason_ = tracking_fallback_name(tinfo.reason);
       trk_tracks_ = tinfo.num_tracks;
       trk_new_tags_ += tinfo.new_tags;
     }
@@ -912,6 +913,9 @@ void CameraPipeline::process_loop() {
       r.total_us = uint32_t(t3 - pf.t_cap);
       r.tracking_mode = tinfo.mode;
       r.pixel_fraction = tinfo.pixel_fraction;
+      r.tracking_rois = tinfo.num_rois;
+      r.tracking_band = tinfo.band;
+      r.tracking_tracks = tinfo.num_tracks;
     });
     // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
     // pool buffer, or a V4L2 buffer when zero-copy).
@@ -990,9 +994,9 @@ CameraStatusData CameraPipeline::status() const {
     double pf_sum = 0;
     {
       std::lock_guard lk(trk_mu_);
-      t.mode = trk_mode_;
+      t.mode = s.streaming ? trk_mode_ : "";   // not streaming: no current mode (null)
       t.last_reason = trk_last_reason_;
-      t.num_tracks = trk_tracks_;
+      t.num_tracks = s.streaming ? trk_tracks_ : 0;
       t.new_tags = trk_new_tags_;
       t.resets = trk_resets_;
       t.last_reset_reason = trk_reset_reason_;

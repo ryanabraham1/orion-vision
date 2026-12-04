@@ -25,7 +25,7 @@ import time
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hlib import (Daemon, NtServer, Results, Sse, UdpTimeServer, check, decode_obs, finite_obs, mono_us,  # noqa: E402
+from hlib import (Daemon, NotTestable, NtServer, Results, Sse, UdpTimeServer, check, decode_obs, finite_obs, mono_us,  # noqa: E402
                   quantile, wait_for)
 
 R = Results()
@@ -129,6 +129,10 @@ def main():
         R.run("API: calibrations (native / PhotonVision import, delete, board.svg)", api_calibrations, d)
         R.run("Calibration session end-to-end (ChArUco via file:, auto-capture, solve, accept)", calibration_session, d, work)
         R.run("Recording: start/stop, MKV + sidecars, NT frame_index, Range, zip, delete", recording, d, nt, fidx_sub)
+        R.run("Tracking: config defaults, validation, live on/off toggle (no capture restart)", tracking_toggle, d, nt)
+        R.run("Tracking on vs off, 'field' motion: same tags, corners, poses, timestamps", tracking_equivalence, d, nt,
+              "cam0", "front")
+        R.run("Tracking on vs off, 'sweep' motion (tags enter / leave)", tracking_sweep, d, nt)
         R.run("API: export / import round trip", api_export_import, d)
         R.run("API: errors, 404s, reboot 403", api_errors, d)
         R.run("Dashboard serving (embedded web/dist: bytes, MIME, cache headers, SPA fallback)", dashboard_serving, d)
@@ -543,11 +547,17 @@ def api_export_import(d):
     names = zf.namelist()
     check("config.json" in names and any(n.startswith("calibrations/cam0/") for n in names), names)
     exported = r.content
+    cfg = json.loads(zf.read("config.json"))
+    cams = cfg.get("cameras", {})
+    check("tracking" in cams.get("cam0", {}) and "enabled" in cams["cam0"]["tracking"], "tracking config exported")
     # change something, then import the export back
     d.put("/settings", {"hostname": "changed"})
+    check(d.put("/cameras/cam0/config", {"tracking": {"scanBands": 7}}).status_code == 200, "tracking change")
     r = d.post("/system/import", data=exported, headers={"Content-Type": "application/zip"})
     check(r.status_code == 200, r.text)
     check(d.get("/settings").json()["hostname"] != "changed", "import restored settings")
+    check(d.get("/cameras/cam0").json()["config"]["tracking"]["scanBands"] ==
+          cams["cam0"]["tracking"]["scanBands"], "import restored the tracking config")
     check(d.post("/system/import", data=b"not a zip").status_code == 400, "bad zip 400")
     bad = io.BytesIO()
     with zipfile.ZipFile(bad, "w") as z:
@@ -632,6 +642,190 @@ def requests_get(d, path):
     return requests.get(f"http://127.0.0.1:{d.port}{path}", timeout=5)
 
 
+# ---------------------------------------------------------------------------------------------
+# Temporal tag tracking
+TRACKING_DEFAULT_KEYS = ("enabled", "fullScanInterval", "scanBands", "bandOverlapPx", "roiMargin", "velocityMargin",
+                         "minRoiPx", "maxRois", "maxRoiAreaFraction", "maxFrameGapUs", "maxMissedFrames")
+
+
+def tracking_status(d, cam):
+    return d.cam_status(cam)["tracking"]
+
+
+def set_tracking(d, cam, **kv):
+    r = d.put(f"/cameras/{cam}/config", {"tracking": kv})
+    check(r.status_code == 200, r.text)
+    return r.json()
+
+
+def tracking_toggle(d, nt):
+    cfg = d.get("/cameras/cam0").json()["config"]
+    check(set(TRACKING_DEFAULT_KEYS) <= set(cfg["tracking"]), f"tracking config fields {cfg['tracking']}")
+    st = tracking_status(d, "cam0")
+    for k in ("available", "enabled", "mode", "lastFallbackReason", "trackedFraction", "meanPixelFraction", "numTracks",
+              "fullScansPerS", "newTags", "resets", "lastResetReason", "detectUs"):
+        check(k in st, f"tracking status field {k}")
+    available = st["available"]
+    # invalid values: 400 naming the field, nothing changed
+    for k, v in (("scanBands", 99), ("maxRoiAreaFraction", 0), ("enabled", "no"), ("maxFrameGapUs", 5)):
+        r = d.put("/cameras/cam0/config", {"tracking": {k: v}})
+        check(r.status_code == 400 and f"tracking.{k}" in r.json()["error"]["message"], f"{k}={v}: {r.text}")
+    r = d.put("/cameras/cam0/config", {"tracking": {"scanBands": 99}})
+    check(r.json()["error"]["message"] == "tracking.scanBands: must be an integer in [0, 64]", r.text)
+    r = d.put("/cameras/cam0/config", {"tracking": {"maxRoiAreaFraction": 2}})
+    check(r.json()["error"]["message"] == "tracking.maxRoiAreaFraction: must be in [0.01, 1]", r.text)
+    check(d.get("/cameras/cam0").json()["config"]["tracking"] == cfg["tracking"], "rejected change left config as is")
+    mode_sub = nt.generic_sub("/orion/front/tracking_mode", "string")
+    t0 = d.truth("cam0")["t0MonoUs"]
+    rc0 = d.cam_status("cam0")["counters"]["reconnects"]
+    resets0 = st["resets"]
+    out = []
+    for rnd in range(2):
+        set_tracking(d, "cam0", enabled=False)
+        tt = time.time()
+        s = wait_for(lambda: (lambda t: not t["enabled"] and t["mode"] == "full" and t["lastFallbackReason"] == "disabled"
+                              and t)(tracking_status(d, "cam0")), 3, 0.02, what="tracking off")
+        t_off = time.time() - tt
+        time.sleep(1.2)
+        s = tracking_status(d, "cam0")
+        check(s["trackedFraction"] == 0 and abs(s["meanPixelFraction"] - 1.0) < 1e-6, f"off: {s}")
+        check(s["detectUs"]["tracked"] is None or s["detectUs"]["tracked"]["n"] < 400, "off: no new tracked frames")
+        set_tracking(d, "cam0", enabled=True)
+        tt = time.time()
+        if available:
+            s = wait_for(lambda: (lambda t: t["enabled"] and t["mode"] in ("tracked", "full", "fallback_full") and
+                                  t["lastFallbackReason"] != "disabled" and t)(tracking_status(d, "cam0")), 3, 0.02,
+                         what="tracking on")
+            time.sleep(1.2)
+            s = tracking_status(d, "cam0")
+            check(s["trackedFraction"] > 0.3, f"tracking on but only {s['trackedFraction']} of frames tracked: {s}")
+        else:
+            s = wait_for(lambda: (lambda t: t["enabled"] and t["lastFallbackReason"] == "unsupported" and t)(
+                tracking_status(d, "cam0")), 3, 0.02, what="tracking on (stand-in)")
+        t_on = time.time() - tt
+        out.append(f"off in {t_off:.2f}s, on in {t_on:.2f}s")
+    st = tracking_status(d, "cam0")
+    check(st["resets"] >= resets0 + 4 and st["lastResetReason"] == "tracking_config", f"resets {st}")
+    check(d.truth("cam0")["t0MonoUs"] == t0 and d.cam_status("cam0")["counters"]["reconnects"] == rc0,
+          "toggling tracking must not restart capture")
+    modes = {v.value for v in mode_sub.readQueue()}
+    check("full" in modes, f"NT tracking_mode values {modes}")
+    if available:
+        check("tracked" in modes, f"NT tracking_mode values {modes}")
+    else:
+        raise NotTestable("tracking implementation not linked yet (status tracking.available=false): config, "
+                          "validation, live toggle without restart, status / NT / SSE fields verified "
+                          f"({'; '.join(out)}); tracked frames could not be observed")
+    return f"{'; '.join(out)}; NT modes {sorted(modes)}; {st['resets'] - resets0} resets (tracking_config)"
+
+
+def collect_obs(sub, seconds):
+    sub.readQueue()
+    out = []
+    end = time.time() + seconds
+    while time.time() < end:
+        out.extend(sub.readQueue())
+        time.sleep(0.05)
+    out.extend(sub.readQueue())
+    return [decode_obs(bytes(v.value)) for v in out]
+
+
+def _err_stats(obs, t, off_true):
+    ts, pos = [], []
+    for o in obs:
+        ts.append(abs(o.capture_time_us - (t["t0MonoUs"] + o.frame_seq * t["periodUs"] + off_true)))
+        if o.pose_valid:
+            p = t["robotPoses"][o.frame_seq % t["frames"]]
+            pos.append(math.hypot(o.pose[0] - p[0], o.pose[1] - p[1]))
+    return quantile(ts, 0.5), quantile(pos, 0.5) if pos else float("nan"), len(pos)
+
+
+def tracking_equivalence(d, nt, cam, nick, label=None):
+    """Same synthetic loop with tracking on and off. Frame k of the loop is the identical image in
+    both runs, so every tag reported in both must have bit-identical corners and the same pose, and
+    a tag tracked on the previous call must never be missing where the full-frame run sees it."""
+    t = d.truth(cam)
+    secs = 1.3 * t["frames"] * t["periodUs"] / 1e6 + 0.5
+    sub = nt.raw_sub(f"/orion/{nick}/observation")
+    set_tracking(d, cam, enabled=True)
+    time.sleep(0.5)
+    on = collect_obs(sub, secs)
+    st_on = tracking_status(d, cam)
+    set_tracking(d, cam, enabled=False)
+    wait_for(lambda: tracking_status(d, cam)["lastFallbackReason"] == "disabled", 3, 0.02, what="tracking off")
+    time.sleep(0.3)
+    off = collect_obs(sub, secs)
+    st_off = tracking_status(d, cam)
+    set_tracking(d, cam, enabled=True)
+    n = t["frames"]
+    ref = {}
+    for o in off:
+        ref[o.frame_seq % n] = o
+    check(len(ref) > 0.8 * n, f"off run covered {len(ref)}/{n} loop frames")
+    compared = same_set = delayed = 0
+    corner_mismatch, dropped, pose_diff = [], [], 0.0
+    prev = None
+    for o in on:
+        r = ref.get(o.frame_seq % n)
+        if r is not None:
+            compared += 1
+            a = {g["id"]: g["corners"] for g in o.tags}
+            b = {g["id"]: g["corners"] for g in r.tags}
+            for tid in a.keys() & b.keys():
+                if a[tid] != b[tid]:
+                    corner_mismatch.append((o.frame_seq, tid))
+            check(not (a.keys() - b.keys()), f"seq {o.frame_seq}: tags {sorted(a.keys() - b.keys())} reported only "
+                                             "with tracking on")
+            if prev is not None:
+                was = {g["id"] for g in prev.tags}
+                for tid in (b.keys() - a.keys()) & was:
+                    dropped.append((o.frame_seq, tid))
+            missing = b.keys() - a.keys()
+            if missing:
+                delayed += 1
+            else:
+                same_set += 1
+                if o.pose_valid and r.pose_valid:
+                    pose_diff = max(pose_diff, max(abs(x - y) for x, y in zip(o.pose, r.pose)))
+                check(o.pose_valid == r.pose_valid, f"seq {o.frame_seq}: pose validity differs")
+        prev = o
+    check(compared > 0.8 * n, f"only {compared} comparable frames")
+    check(not corner_mismatch, f"corners differ with tracking on: {corner_mismatch[:5]}")
+    check(not dropped, f"tracked tags dropped: {dropped[:5]}")
+    check(pose_diff < 1e-9, f"pose differs by {pose_diff} on frames with identical tags")
+    off_true = nt.offset_from_mono()
+    ts_on, pos_on, _ = _err_stats(on, t, off_true)
+    ts_off, pos_off, _ = _err_stats(off, t, off_true)
+    check(abs(pos_on - pos_off) < 0.005, f"pose error med on {pos_on:.4f} m vs off {pos_off:.4f} m")
+    check(abs(ts_on - ts_off) < 100, f"timestamp error med on {ts_on:.0f} vs off {ts_off:.0f} µs")
+    key = label or cam
+    METRICS.setdefault("tracking", {})[key] = {
+        "available": st_on["available"], "compared_frames": compared, "delayed_first_sighting_frames": delayed,
+        "tracked_fraction_on": st_on["trackedFraction"], "mean_pixel_fraction_on": st_on["meanPixelFraction"],
+        "detect_us_on": st_on["detectUs"], "detect_us_off": st_off["detectUs"],
+        "pos_err_med_m": [round(pos_on, 4), round(pos_off, 4)], "ts_err_med_us": [round(ts_on, 1), round(ts_off, 1)]}
+    msg = (f"{compared} frames compared: corners bit-identical, 0 tracked tags dropped, {delayed} frames with a "
+           f"delayed first sighting; pose err med {pos_on * 100:.2f} / {pos_off * 100:.2f} cm, ts err med "
+           f"{ts_on:.0f} / {ts_off:.0f} µs (on / off); tracked {st_on['trackedFraction']}, pixel fraction "
+           f"{st_on['meanPixelFraction']}")
+    if not st_on["available"]:
+        raise NotTestable("tracking implementation not linked yet: both runs were full-frame, so this only shows the "
+                          "harness works; " + msg)
+    return msg
+
+
+def tracking_sweep(d, nt):
+    d.add_synthetic("cam2", "sweep", scene="sweep", fmt="MJPG", w=1280, h=720, fps=60, query="?frames=180",
+                    r2c={"x": 0.3, "y": 0.0, "z": 0.5, "rollDeg": 0, "pitchDeg": -10, "yawDeg": 0})
+    try:
+        d.calibrate_from_truth("cam2")
+        d.wait_streaming("cam2", 60)
+        time.sleep(1.0)
+        return tracking_equivalence(d, nt, "cam2", "sweep", label="sweep")
+    finally:
+        d.req("DELETE", "/cameras/cam2")
+
+
 def check_sse(sse):
     names = {}
     for _, n, _ in sse.events:
@@ -641,7 +835,8 @@ def check_sse(sse):
     st = sse.of("status")[-1]
     check("cameras" in st and "nt" in st, "status event payload")
     fr = sse.of("frame")[-1]
-    for k in ("camera", "frameSeq", "captureTimeUs", "width", "height", "tags", "robotPose", "timingsUs"):
+    for k in ("camera", "frameSeq", "captureTimeUs", "width", "height", "tags", "robotPose", "timingsUs", "trackingMode",
+              "pixelFraction", "trackingRois", "trackingBand", "trackingTracks"):
         check(k in fr, f"FrameResult.{k}")
     # frame events are decimated to <= 30 Hz per camera
     ts = [t for t, n, e in sse.events if n == "frame" and e["camera"] == "cam0"]

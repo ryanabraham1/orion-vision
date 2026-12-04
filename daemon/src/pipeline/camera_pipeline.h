@@ -43,6 +43,9 @@ struct FrameResultData {
   uint32_t decode_us = 0, detect_us = 0, pose_us = 0, total_us = 0;
   TrackingMode tracking_mode = TrackingMode::Full;
   float pixel_fraction = 1.0f;
+  uint32_t tracking_rois = 0;
+  int32_t tracking_band = -1;
+  uint32_t tracking_tracks = 0;
 };
 
 /// docs/API.md TrackingStatus.
