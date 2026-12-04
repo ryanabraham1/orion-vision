@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOARD=""; TAG=""; TARBALL=""; WORK="$PWD/build/image-work"; OUT="$PWD/build/image-out"
 CACHE="${ORION_IMAGE_CACHE:-$HOME/.cache/orion-image}"; GIT_SHA="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)"
-GROW_MB=768; HEADROOM_MB=256; XZ_LEVEL=6
+GROW_MB=384; HEADROOM_MB=256; XZ_LEVEL=6
 MAX_ASSET=$((2 * 1024 * 1024 * 1024 - 1))     # GitHub release assets must be smaller than 2 GiB
 
 while [ $# -gt 0 ]; do
@@ -89,6 +89,8 @@ region_sha() {  # hash of everything between the GPT (sectors 0-33) and the firs
 BOOT_SHA="$(region_sha "$IMG")"
 TYPE_GUID="$(sgdisk -i1 "$IMG" | awk '/Partition GUID code/{print $4}')"
 PART_GUID="$(sgdisk -i1 "$IMG" | awk '/Partition unique GUID/{print $4}')"
+DISK_GUID="$(sfdisk -d "$IMG" | sed -n 's/^label-id: //p')"
+FIRST_LBA="$(sfdisk -d "$IMG" | sed -n 's/^first-lba: //p')"
 PART_NAME="$(sgdisk -i1 "$IMG" | sed -n "s/^Partition name: '\(.*\)'/\1/p")"
 [ "$(sfdisk -J "$IMG" | jq '.partitiontable.partitions|length')" = 1 ] || { echo "base image no longer has exactly one partition; review build-image.sh" >&2; exit 1; }
 cat > "$WORK/base.meta" <<M
@@ -100,6 +102,7 @@ BOOT_REGION_SHA256=$BOOT_SHA
 PART_TYPE_GUID=$TYPE_GUID
 PART_GUID=$PART_GUID
 PART_NAME=$PART_NAME
+DISK_GUID=$DISK_GUID
 M
 cat "$WORK/base.meta"
 
@@ -169,9 +172,18 @@ umount "$MNT"
 e2fsck -f -n "$P1"
 detach
 END_SECTOR=$(( START_SECTOR + TARGET_BYTES / 512 - 1 ))
-repart "$IMG" "$END_SECTOR"
-truncate -s $(( (END_SECTOR + 1 + 33) * 512 )) "$IMG"      # + 33 sectors for the backup GPT
-sgdisk -e "$IMG" >/dev/null
+# Cut the image to partition end + backup GPT, then rewrite the table (same disk GUID, partition
+# start/type/GUID/name; only the size changes). sfdisk puts the backup header at the new end.
+truncate -s $(( (END_SECTOR + 1 + 33) * 512 )) "$IMG"
+sfdisk --no-reread --no-tell-kernel -q "$IMG" <<T
+label: gpt
+label-id: $DISK_GUID
+unit: sectors
+first-lba: ${FIRST_LBA:-2048}
+
+start=$START_SECTOR, size=$(( TARGET_BYTES / 512 )), type=$TYPE_GUID, uuid=$PART_GUID, name="$PART_NAME"
+T
+sfdisk --verify "$IMG"
 sgdisk -v "$IMG"
 ls -l "$IMG"
 

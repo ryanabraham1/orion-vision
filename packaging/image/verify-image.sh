@@ -57,6 +57,7 @@ c_part() {
   local t; t="$(sgdisk -i1 "$IMG")"
   echo "$t" | grep -qi "GUID code: $PART_TYPE_GUID" || { echo "partition type GUID changed"; return 1; }
   echo "$t" | grep -qi "unique GUID: $PART_GUID" || { echo "partition GUID changed"; return 1; }
+  [ "$(sfdisk -d "$IMG" | sed -n 's/^label-id: //p')" = "$DISK_GUID" ] || { echo "disk GUID changed"; return 1; }
   echo "start sector $PART_START, type/GUID/name unchanged"
 }
 check "partition start/type/GUID match base image" c_part
