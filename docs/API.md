@@ -255,8 +255,8 @@ type CameraConfig = {
                                           // frame is a full-frame detect, exactly as before
     // advanced tuning (defaults come from the detector library and may change):
     fullScanInterval: number;             // 0..10000 frames between forced full scans; 0 = none (default 0)
-    scanBands: number;                    // 0..64 rotating bands scanned on tracked frames; 0 = off (default 4)
-    bandOverlapPx: number;                // 0..4096 (default 192)
+    scanBands: number;                    // 0..64 rotating bands scanned on tracked frames; 0 = off (default 6)
+    bandOverlapPx: number;                // 0..4096 (default 128)
     roiMargin: number;                    // 0..10, window margin in tag sides (default 0.25)
     velocityMargin: number;               // 0..10, window margin in predicted motion (default 0.25)
     minRoiPx: number;                     // 8..4096 minimum window side in px (default 64)
@@ -330,7 +330,7 @@ type Settings = {
     sseFrameHz: number;                   // 1..30, default 10: max `frame` events per camera per SSE client
                                           // (latest wins; status / log / recording events unaffected)
     ntConvenienceHz: number | null;       // null (default) = convenience NT topics every frame; 0 = off;
-                                          // else at most this rate. /orion/<cam>/observation is always
+                                          // else at most this rate (0..120). /orion/<cam>/observation is always
                                           // published every frame.
   };
   ntServer: string | null;                // overrides teamNumber when set (null or "" = use teamNumber):
