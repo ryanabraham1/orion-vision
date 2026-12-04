@@ -104,6 +104,7 @@ add_library(oriond_core STATIC
   ${HD_SRC}/pose/camera_model.cpp
   ${HD_SRC}/pose/ippe.cpp
   ${HD_SRC}/pose/pose_solver.cpp
+  ${HD_SRC}/pose/tag_hints.cpp
   ${HD_SRC}/nt/msgpack.cpp
   ${HD_SRC}/nt/discovery.cpp
   ${HD_SRC}/net/traffic.cpp

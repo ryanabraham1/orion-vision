@@ -38,6 +38,32 @@ class HeadingBuffer {
   size_t n_ = 0, head_ = 0;
 };
 
+/// Planar robot pose (WPILib field frame) with field-relative velocity.
+struct PlanarPose {
+  double x = 0, y = 0, yaw = 0;
+  double vx = 0, vy = 0, omega = 0;
+};
+
+/// 1 s ring of robot-published poses (/orion/robot/pose) in local time. Same rules as
+/// HeadingBuffer: linear interpolation (yaw unwrapped) between samples at most 200 ms apart,
+/// extrapolation at most 50 ms past the newest sample using its velocity, nothing older than 1 s.
+class PoseBuffer {
+ public:
+  void add(int64_t local_us, const PlanarPose& p);
+  std::optional<PlanarPose> at(int64_t local_us) const;
+  void clear();
+  size_t size() const;
+
+ private:
+  struct S {
+    int64_t t;
+    PlanarPose p;
+  };
+  mutable std::mutex mu_;
+  std::array<S, 256> ring_{};
+  size_t n_ = 0, head_ = 0;
+};
+
 class OrionNt {
  public:
   OrionNt(Nt4Client& nt, ClockSync& clock);
@@ -45,6 +71,7 @@ class OrionNt {
   CamTopics camera(const std::string& nickname);
 
   HeadingBuffer& heading() { return heading_; }
+  PoseBuffer& robot_pose() { return robot_pose_; }
   bool robot_enabled() const;
   bool record_requested() const;
   std::string match() const;
@@ -64,6 +91,7 @@ class OrionNt {
   /// Called at 1 Hz from the status thread.
   void publish_status(double cpu_temp_c);
   uint64_t heading_samples() const { return heading_samples_.load(); }
+  uint64_t pose_samples() const { return pose_samples_.load(); }
 
  private:
   void on_value(const std::string& topic, const NtValue& v);
@@ -72,6 +100,9 @@ class OrionNt {
   Nt4Client& nt_;
   ClockSync& clock_;
   HeadingBuffer heading_;
+  PoseBuffer robot_pose_;
+  void clear_robot_buffers();
+  uint32_t buf_clock_steps_ = 0;   // ClockSync steps seen by the robot-state buffers (NT thread)
   mutable std::mutex mu_;
   std::map<std::string, CamTopics> cams_;
   std::map<std::string, Pose3> r2c_override_;
@@ -82,7 +113,7 @@ class OrionNt {
   int s_pose3d_ = 0, s_translation3d_ = 0, s_rotation3d_ = 0, s_quaternion_ = 0;
   std::string version_;
   int64_t heartbeat_ = 0;
-  std::atomic<uint64_t> heading_samples_{0};
+  std::atomic<uint64_t> heading_samples_{0}, pose_samples_{0};
   std::optional<bool> fms_;   // guarded by mu_
   std::atomic<int64_t> conv_period_us_{0};
 };

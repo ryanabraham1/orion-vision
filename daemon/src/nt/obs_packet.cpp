@@ -1,5 +1,6 @@
 #include "nt/obs_packet.h"
 
+#include <algorithm>
 #include <cmath>
 #include <bit>
 #include <cstring>
@@ -40,10 +41,18 @@ void build_obs_packet(const ObsHeader& h, const RobotPoseOut& robot, const TagIn
   o.put<uint16_t>(h.width);
   o.put<uint16_t>(h.height);
   o.put<float>(std::isfinite(h.fps) ? h.fps : 0.0f);
-  o.put<uint32_t>(0);
-  o.put<uint32_t>(0);
-  // Robot pose block (100)
+  // corr_xy, corr_xtheta, corr_ytheta (i16, x 32767) + u16 reserved; 0 unless COVARIANCE.
   const bool valid = (h.flags & kObsPoseValid) != 0;
+  const bool cov = valid && (h.flags & kObsCovariance) != 0;
+  auto corr = [&](double c) -> int16_t {
+    if (!cov || !std::isfinite(c)) return 0;
+    return int16_t(std::lround(std::clamp(c, -1.0, 1.0) * 32767.0));
+  };
+  o.put<int16_t>(corr(robot.corr_xy));
+  o.put<int16_t>(corr(robot.corr_xt));
+  o.put<int16_t>(corr(robot.corr_yt));
+  o.put<uint16_t>(0);
+  // Robot pose block (100)
   if (valid) {
     Quat q = quat_from_rot(robot.field_robot.R);
     o.f64(robot.field_robot.t.x);

@@ -191,6 +191,25 @@ type TrackingStatus = {
     tracked: { p50: number; p99: number; n: number } | null;
     fallbackFull: { p50: number; p99: number; n: number } | null;
   };
+  // additive: map-guided detection (CameraConfig.tracking.mapGuided). Latest-frame values; null /
+  // 0 / "none" while not streaming or when no hints were sent.
+  mapGuided: {
+    enabled: boolean;                     // tracking.enabled && tracking.mapGuided
+    source: "robot_pose" | "vision_gyro" | "none";   // where the camera pose for the hints came from:
+                                          // robot_pose = /orion/robot/pose at capture time;
+                                          // vision_gyro = this camera's last valid pose (≤ 1 s old)
+                                          // turned by the gyro heading since then; none = no hints
+                                          // (also: not calibrated, no layout, clock not synced)
+    hints: number;                        // hints sent to the detector on the latest frame
+    hintsAccepted: number;                // of which the detector used (0 while suspended)
+    hintedTracks: number;                 // tracks whose window the hints predicted
+    hintRois: number;                     // speculative windows for hinted, untracked tags
+    hintNewTags: number;                  // tags first found through a hint window, since start
+    residualPx: number | null;            // median |observed - predicted| corner of hinted tracks
+    confirmed: boolean;                   // the hints agreed with the latest frame
+    suspended: number;                    // frames left with hints ignored after a miss
+    hintedFraction: number | null;        // frames with hints / all frames, last 1 s
+  };
 };
 
 type VideoMode = { width: number; height: number; fps: number; format: "MJPG"|"YUYV"|"GREY"|"NV12"|"UYVY"|string };
@@ -230,6 +249,15 @@ type CameraConfig = {
     headingConstrained: "off" | "auto" | "always";
     maxAmbiguity: number;                 // single-tag poses above this are flagged invalid
     maxTagDistanceM: number;
+    // additive (pose uncertainty, docs/NT_SCHEMA.md "Uncertainty"):
+    weightedSolve: boolean;               // default true: weight corners by the detector's per-corner
+                                          // covariance and publish the propagated pose covariance
+                                          // (NT COVARIANCE flag). false = the 0.2 solver exactly:
+                                          // unweighted, distance-heuristic std devs, no covariance
+    modelSigmaPx: number;                 // 0..10, default 0.25: per-corner model error (calibration,
+                                          // tag print / placement) added in quadrature, px
+    headingSigmaDeg: number;              // 0..45, default 0.5: gyro heading uncertainty used for the
+                                          // heading-constrained x/y covariance
   };
   stream: { maxFps: number; scale: number; quality: number; overlay: boolean;
             // additive: preset = named upper bounds for previews of this camera. Setting a preset fills
@@ -273,6 +301,18 @@ type CameraConfig = {
                                           // position, px at 1600 px width (default 256)
     maxFrameGapUs: number;                // 1000..10000000 capture-time gap that forces a full scan (default 100000)
     maxMissedFrames: number;              // 0..1000 frames a vanished tag keeps its window (default 3)
+    // additive: map-guided detection. The daemon projects every layout tag through the camera
+    // pose expected at capture time (robot pose from /orion/robot/pose, else this camera's own
+    // last pose turned by the gyro) and tells the tracker where to look. Hints only choose where
+    // the exact detector runs: reported tags are unchanged, a wrong pose costs time only. Needs
+    // tracking enabled, a calibration for the mode, a field layout and a synced robot clock.
+    mapGuided: boolean;                   // default true; false = no hint work, detect() without hints
+    hintMotionMargin: number;             // 0..10 (default 0.1) window growth per hint-predicted motion
+    maxHintWork: number;                  // 0..1 (default 0.15) image fraction for speculative windows
+    hintedScanBands: number;              // 0..64 (default 12) bands while hints are confirmed; 0 = scanBands
+    hintSuspendFrames: number;            // 0..10000 (default 30) frames hints are ignored after a miss
+    mapPosSigmaM: number;                 // 0..5 (default 0.10) assumed error of the robot pose, m
+    mapYawSigmaDeg: number;               // 0..45 (default 1.5) assumed error of its yaw, degrees
   };
 };
 
@@ -288,6 +328,9 @@ type TagObservation = {
   distanceM: number | null; ambiguity: number | null;
   cameraToTag: Transform3d | null;
   usedInPose: boolean; inLayout: boolean;   // additive
+  cornerSd: [number, number, number, number];   // additive: per-corner 1-sigma position uncertainty
+                                          // from the detector (px, sqrt of the larger eigenvalue of
+                                          // the corner covariance; 0.3 = fallback, detector gave none)
 };
 
 type FrameResult = {
@@ -297,6 +340,9 @@ type FrameResult = {
   robotPose: (Transform3d & { reprojErrorPx: number; tagsUsed: number; multiTag: boolean;
                headingConstrained: boolean; ambiguity: number; stdDevs: [number, number, number] }) | null;
                // (headingConstrained / ambiguity / stdDevs [x m, y m, θ rad] are additive)
+               // additive: covariance: number[3][3] — (x, y, θ) covariance exactly as published on
+               // NT (stdDevs and the corr_* fields: cov = corr·σa·σb); covarianceValid: boolean — the
+               // NT COVARIANCE flag (false: stdDevs are the distance heuristic, off-diagonals 0)
   timingsUs: { decode: number; detect: number; pose: number; total: number };
   captureServerTimeUs: number; timeSynced: boolean;   // additive: robot-time capture stamp (as on NT)
   trackingMode: "full" | "tracked" | "fallback_full";   // additive: how this frame was detected
@@ -313,6 +359,15 @@ type FrameResult = {
   trackingTracks: number;                 // additive: tags tracked after this frame
   trackingLostTags: number;               // additive: tracked tags not re-found on this frame
   trackingResearchRois: number;           // additive: lost-tag re-search windows on this frame
+  mapGuided: {                            // additive: map-guided detection on this frame
+    source: "robot_pose" | "vision_gyro" | "none";
+    hints: { id: number; corners: [number, number][]; uncertaintyPx: number }[];   // predicted tag
+                                          // quads passed to the detector (full-res px, detector corner
+                                          // order, may lie outside the image); [] when none
+    hintUs: number;                       // time spent generating them
+    hintsAccepted: number; hintedTracks: number; hintRois: number; hintNewTags: number;
+    residualPx: number | null; confirmed: boolean; suspended: number;   // see TrackingStatus.mapGuided
+  };
 };
 
 type Settings = {

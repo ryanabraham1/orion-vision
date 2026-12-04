@@ -20,6 +20,7 @@ enum ObsFlags : uint8_t {
   kObsMultiTag = 1 << 2,
   kObsHeadingConstrained = 1 << 3,
   kObsCalibrated = 1 << 4,
+  kObsCovariance = 1 << 5,   // std_* / corr_* from the propagated covariance (RobotPoseOut::covariance_valid)
 };
 
 struct ObsHeader {

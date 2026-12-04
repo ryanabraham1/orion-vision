@@ -76,7 +76,19 @@ json camera_status(const CameraStatusData& s) {
                    {"researchRois", t.research_rois},
                    {"resets", t.resets},
                    {"lastResetReason", t.last_reset_reason.empty() ? json(nullptr) : json(t.last_reset_reason)},
-                   {"detectUs", {{"full", pct(t.full)}, {"tracked", pct(t.tracked)}, {"fallbackFull", pct(t.fallback)}}}};
+                   {"detectUs", {{"full", pct(t.full)}, {"tracked", pct(t.tracked)}, {"fallbackFull", pct(t.fallback)}}},
+                   {"mapGuided",
+                    {{"enabled", t.map.enabled},
+                     {"source", t.map.source},
+                     {"hints", t.map.hints},
+                     {"hintsAccepted", t.map.hints_accepted},
+                     {"hintedTracks", t.map.hinted_tracks},
+                     {"hintRois", t.map.hint_rois},
+                     {"hintNewTags", t.map.hint_new_tags},
+                     {"residualPx", opt(t.map.residual_px)},
+                     {"confirmed", t.map.confirmed},
+                     {"suspended", t.map.suspended},
+                     {"hintedFraction", opt(t.map.hinted_fraction)}}}};
   return j;
 }
 
@@ -99,6 +111,12 @@ json frame_result(const FrameResultData& r) {
       cy += c[1] / 4;
     }
     const bool solved = o && o->solved;
+    json corner_sd = json::array();
+    for (const auto& cc : t.corner_cov) {
+      double sc[3];
+      sanitize_corner_cov(cc, sc);
+      corner_sd.push_back(corner_sd_px(sc));
+    }
     tags.push_back({{"id", t.id},
                     {"hamming", t.hamming},
                     {"decisionMargin", t.decision_margin},
@@ -108,7 +126,8 @@ json frame_result(const FrameResultData& r) {
                     {"ambiguity", solved ? json(o->ambiguity) : json(nullptr)},
                     {"cameraToTag", solved ? transform(o->best) : json(nullptr)},
                     {"usedInPose", o ? o->used : false},
-                    {"inLayout", o ? o->in_layout : false}});
+                    {"inLayout", o ? o->in_layout : false},
+                    {"cornerSd", corner_sd}});
   }
   json pose = nullptr;
   if (r.robot.valid) {
@@ -119,10 +138,29 @@ json frame_result(const FrameResultData& r) {
     pose["headingConstrained"] = r.robot.heading_constrained;
     pose["ambiguity"] = r.robot.ambiguity;
     pose["stdDevs"] = {r.robot.std_x, r.robot.std_y, r.robot.std_theta};
+    // Covariance as published on NT (std devs + correlations): what the robot reconstructs.
+    const double sd[3] = {r.robot.std_x, r.robot.std_y, r.robot.std_theta};
+    const double corr[3][3] = {{1, r.robot.corr_xy, r.robot.corr_xt},
+                               {r.robot.corr_xy, 1, r.robot.corr_yt},
+                               {r.robot.corr_xt, r.robot.corr_yt, 1}};
+    json cov = json::array();
+    for (int i = 0; i < 3; ++i) {
+      json row = json::array();
+      for (int k = 0; k < 3; ++k) row.push_back(corr[i][k] * sd[i] * sd[k]);
+      cov.push_back(row);
+    }
+    pose["covariance"] = cov;
+    pose["covarianceValid"] = r.robot.covariance_valid;
   }
   auto rect = [](const Roi& q) { return json::array({q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0}); };
   json rois = json::array();
   for (const auto& q : r.rois) rois.push_back(rect(q));
+  json hints = json::array();
+  for (const auto& h : r.hints) {
+    json c = json::array();
+    for (const auto& p : h.corners) c.push_back({std::round(p[0] * 10) / 10, std::round(p[1] * 10) / 10});
+    hints.push_back({{"id", h.id}, {"corners", c}, {"uncertaintyPx", std::round(double(h.uncertainty_px) * 10) / 10}});
+  }
   json j = {{"camera", r.camera},
             {"frameSeq", r.seq},
             {"captureTimeUs", r.capture_us},
@@ -141,7 +179,18 @@ json frame_result(const FrameResultData& r) {
             {"trackingBandIndex", r.tracking_band >= 0 ? json(r.tracking_band) : json(nullptr)},
             {"trackingTracks", r.tracking_tracks},
             {"trackingLostTags", r.lost_tags},
-            {"trackingResearchRois", r.research_rois}};
+            {"trackingResearchRois", r.research_rois},
+            {"mapGuided",
+             {{"source", r.map_source},
+              {"hints", hints},
+              {"hintUs", r.hint_us},
+              {"hintsAccepted", r.tinfo.num_hints},
+              {"hintedTracks", r.tinfo.hinted_tracks},
+              {"hintRois", r.tinfo.hint_rois},
+              {"hintNewTags", r.tinfo.hint_new_tags},
+              {"residualPx", r.tinfo.hinted_tracks > 0 ? json(r.tinfo.hint_residual_px) : json(nullptr)},
+              {"confirmed", r.tinfo.hints_confirmed},
+              {"suspended", r.tinfo.hints_suspended}}}};
   sanitize_numbers(j);
   return j;
 }

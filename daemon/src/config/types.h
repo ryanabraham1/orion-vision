@@ -45,6 +45,9 @@ struct PoseCfg {
   std::string heading_constrained = "auto";   // off | auto | always
   double max_ambiguity = 0.2;
   double max_tag_distance_m = 8.0;
+  double model_sigma_px = 0.25;      // per-corner model error added in quadrature (px)
+  double heading_sigma_deg = 0.5;    // gyro heading uncertainty for the heading-constrained covariance
+  bool weighted_solve = true;        // false: the pre-0.3 unweighted solver + distance-heuristic std devs
 };
 
 struct StreamCfg {
@@ -80,6 +83,14 @@ struct TrackingCfg {
   double lost_search_px = lib_default(TrackingConfig{}.lost_search_px);
   int64_t max_frame_gap_us = TrackingConfig{}.max_frame_gap_us;
   int max_missed_frames = TrackingConfig{}.max_missed_frames;
+  // Map-guided detection (hints from the field layout + a pose estimate).
+  bool map_guided = TrackingConfig{}.use_hints;
+  double hint_motion_margin = lib_default(TrackingConfig{}.hint_motion_margin);
+  double max_hint_work = lib_default(TrackingConfig{}.max_hint_work);
+  int hinted_scan_bands = TrackingConfig{}.hinted_scan_bands;
+  int hint_suspend_frames = TrackingConfig{}.hint_suspend_frames;
+  double map_pos_sigma_m = 0.10;     // assumed error of /orion/robot/pose (hint window size)
+  double map_yaw_sigma_deg = 1.5;
   bool operator==(const TrackingCfg&) const = default;
   TrackingConfig to_library() const;
 };

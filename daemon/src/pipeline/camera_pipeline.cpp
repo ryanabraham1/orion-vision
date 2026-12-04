@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -14,6 +15,7 @@
 #include "nt/clock_sync.h"
 #include "nt/orion_nt.h"
 #include "nt/obs_packet.h"
+#include "pose/tag_hints.h"
 #include "record/recorder.h"
 
 namespace orion {
@@ -216,6 +218,9 @@ void CameraPipeline::rebuild_params() {
                                                              : PoseOptions::Heading::Auto;
   p->popt.max_ambiguity = c.pose.max_ambiguity;
   p->popt.max_tag_distance_m = c.pose.max_tag_distance_m;
+  p->popt.model_sigma_px = c.pose.model_sigma_px;
+  p->popt.heading_sigma_rad = c.pose.heading_sigma_deg * M_PI / 180.0;
+  p->popt.weighted = c.pose.weighted_solve;
   p->dcfg = detector_config(c.detector);
   auto plan = plan_cpus(index_, available_cpus(), c.cpu_affinity);
   p->dcfg.cpu_affinity = plan.pipeline;
@@ -636,6 +641,15 @@ void CameraPipeline::process_loop() {
   PoseSolver solver;
   Pose3 solver_r2c;
   uint64_t solver_gen = ~0ull;
+  // Map-guided detection (fixed capacity, no per-frame allocation).
+  TagHintProjector projector;
+  uint64_t projector_gen = ~0ull;
+  constexpr int kMaxHints = 128;
+  std::array<TagHint, kMaxHints> hints{};
+  bool have_vis = false;            // this camera's last valid robot pose (vision_gyro source)
+  Pose3 vis_pose;
+  int64_t vis_t = 0;
+  std::optional<double> vis_heading;
   std::vector<Detection> dets;
   dets.reserve(128);
   std::vector<TagIn> tags(kMaxTags);
@@ -738,8 +752,53 @@ void CameraPipeline::process_loop() {
       }
       first_frame = false;
     }
+    const bool calibrated = P->model.has_value() && m.width == P->width && m.height == P->height;
+    Pose3 r2c = P->r2c;
+    if (deps_.nt)
+      if (auto o = deps_.nt->robot_to_camera_override(P->cfg.nickname)) r2c = *o;
+
+    // Map-guided hints: project the layout through the best estimate of the camera pose at capture
+    // time. Only with tracking + mapGuided on, a calibration for this mode, a layout and a synced
+    // clock (the robot's samples are placed in time through it). Otherwise no hint work at all.
+    int n_hints = 0;
+    const char* map_source = "none";
+    uint32_t hint_us = 0;
+    const bool synced_now = deps_.clock && deps_.clock->state().synced;
+    if (P->cfg.tracking.enabled && P->cfg.tracking.map_guided && calibrated && P->layout && deps_.nt && synced_now) {
+      const int64_t th0 = mono_us();
+      if (projector_gen != pgen) {
+        projector.configure(&*P->model, P->layout.get(), P->popt.tag_size_m);
+        projector_gen = pgen;
+      }
+      std::optional<Pose3> field_robot;
+      HintParams hp;
+      hp.min_side_px = P->dcfg.min_tag_side_px;
+      const double pos_sigma = P->cfg.tracking.map_pos_sigma_m;
+      hp.yaw_sigma_rad = P->cfg.tracking.map_yaw_sigma_deg * M_PI / 180.0;
+      if (auto rp = deps_.nt->robot_pose().at(pf.t_cap)) {
+        // (a) the robot's fused pose at capture time (planar: z = roll = pitch = 0).
+        field_robot = Pose3{rot_z(rp->yaw), {rp->x, rp->y, 0.0}};
+        hp.pos_sigma_m = pos_sigma;
+        map_source = "robot_pose";
+      } else if (have_vis && vis_heading && pf.t_cap - vis_t <= 1'000'000 && pf.t_cap >= vis_t) {
+        // (b) this camera's own last vision pose, yaw advanced by the gyro since then, position
+        // held (unknown translation since then: up to ~4 m/s).
+        if (auto hnow = deps_.nt->heading().at(pf.t_cap)) {
+          const double dyaw = wrap_angle(*hnow - *vis_heading);
+          field_robot = Pose3{rot_z(dyaw) * vis_pose.R, vis_pose.t};
+          const double age_s = double(pf.t_cap - vis_t) * 1e-6;
+          hp.pos_sigma_m = std::hypot(0.5 * pos_sigma, 4.0 * age_s);
+          map_source = "vision_gyro";
+        }
+      }
+      if (field_robot) {
+        n_hints = projector.project(*field_robot * r2c, hp, allowed.data(), allowed.size(), hints.data(), kMaxHints);
+      }
+      hint_us = uint32_t(mono_us() - th0);
+    }
     ImageU8 img{pf.gray->pixels(), m.width, m.height, m.stride};
-    int n = det->detect(img, pf.t_cap, dets);
+    int n = n_hints > 0 ? det->detect(img, pf.t_cap, hints.data(), size_t(n_hints), dets)
+                        : det->detect(img, pf.t_cap, dets);
     const TrackingFrameInfo tinfo = det->last_frame_info();
     const int64_t t1 = mono_us();
     int nt_ = 0;
@@ -752,15 +811,12 @@ void CameraPipeline::process_loop() {
       t.hamming = d.hamming;
       t.decision_margin = d.decision_margin;
       std::memcpy(t.corners, d.corners, sizeof t.corners);
+      std::memcpy(t.corner_cov, d.corner_cov, sizeof t.corner_cov);   // sanitized by the solver
     }
 
     // Pose.
     RobotPoseOut robot;
-    const bool calibrated = P->model.has_value() && m.width == P->width && m.height == P->height;
     if (calibrated && P->layout) {
-      Pose3 r2c = P->r2c;
-      if (deps_.nt)
-        if (auto o = deps_.nt->robot_to_camera_override(P->cfg.nickname)) r2c = *o;
       if (!same_pose(r2c, solver_r2c) || solver_gen != pgen) {
         solver.configure(&*P->model, P->layout.get(), r2c, P->popt);
         solver_r2c = r2c;
@@ -770,6 +826,13 @@ void CameraPipeline::process_loop() {
       if (P->popt.heading != PoseOptions::Heading::Off && deps_.nt && deps_.clock && deps_.clock->state().synced)
         heading = deps_.nt->heading().at(pf.t_cap);
       solver.solve(tags.data(), nt_, heading, outs.data(), robot);
+      if (robot.valid) {
+        // Remember for the vision_gyro hint source (with the gyro heading at this capture time).
+        have_vis = true;
+        vis_pose = robot.field_robot;
+        vis_t = pf.t_cap;
+        vis_heading = (deps_.nt && synced_now) ? deps_.nt->heading().at(pf.t_cap) : std::nullopt;
+      }
     } else {
       for (int i = 0; i < nt_; ++i) outs[size_t(i)] = TagOut{};
       robot.valid = false;
@@ -784,7 +847,8 @@ void CameraPipeline::process_loop() {
     h.flags = uint8_t((synced ? kObsTimeSynced : 0) | (robot.valid ? kObsPoseValid : 0) |
                       (robot.valid && robot.multi_tag ? kObsMultiTag : 0) |
                       (robot.valid && robot.heading_constrained ? kObsHeadingConstrained : 0) |
-                      (calibrated ? kObsCalibrated : 0));
+                      (calibrated ? kObsCalibrated : 0) |
+                      (robot.valid && robot.covariance_valid ? kObsCovariance : 0));
     h.frame_seq = pf.seq;
     h.capture_time_us = ts_server;
     h.exposure_us = uint32_t(std::max(0, pf.exposure_us));
@@ -897,6 +961,7 @@ void CameraPipeline::process_loop() {
       r.detect_us = uint32_t(t1 - t0);
       r.pixel_fraction = tinfo.pixel_fraction;
       r.mode = tinfo.mode;
+      r.hinted = n_hints > 0;
       trk_head_ = (trk_head_ + 1) % trk_ring_.size();
       trk_count_ = std::min(trk_count_ + 1, trk_ring_.size());
       trk_mode_ = tracking_mode_name(tinfo.mode);
@@ -906,6 +971,10 @@ void CameraPipeline::process_loop() {
       trk_new_tags_ += tinfo.new_tags;
       trk_lost_tags_ += tinfo.lost_tags;
       trk_research_rois_ += tinfo.research_rois;
+      trk_hint_new_tags_ += tinfo.hint_new_tags;
+      trk_map_source_ = map_source;
+      trk_hints_ = uint32_t(n_hints);
+      trk_last_info_ = tinfo;
     }
     pose_valid_.store(robot.valid, std::memory_order_relaxed);
 
@@ -936,6 +1005,10 @@ void CameraPipeline::process_loop() {
       r.rois.assign(rois.begin(), rois.end());
       r.tracking_rois = uint32_t(rois.size());
       r.has_band = det->last_band(r.band);
+      r.map_source = map_source;
+      r.hints.assign(hints.begin(), hints.begin() + n_hints);
+      r.hint_us = hint_us;
+      r.tinfo = tinfo;
     });
     // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
     // pool buffer, or a V4L2 buffer when zero-copy).
@@ -1009,8 +1082,12 @@ CameraStatusData CameraPipeline::status() const {
       std::lock_guard lk(cfg_mu_);
       t.enabled = cfg_.tracking.enabled;
     }
+    {
+      std::lock_guard lk(cfg_mu_);
+      t.map.enabled = cfg_.tracking.enabled && cfg_.tracking.map_guided;
+    }
     std::vector<uint32_t> full, tracked, fallback;
-    int n1 = 0, tr1 = 0, full1 = 0;
+    int n1 = 0, tr1 = 0, full1 = 0, hinted1 = 0;
     double pf_sum = 0;
     {
       std::lock_guard lk(trk_mu_);
@@ -1022,6 +1099,19 @@ CameraStatusData CameraPipeline::status() const {
       t.research_rois = trk_research_rois_;
       t.resets = trk_resets_;
       t.last_reset_reason = trk_reset_reason_;
+      auto& mg = t.map;
+      mg.hint_new_tags = trk_hint_new_tags_;
+      if (s.streaming) {
+        const TrackingFrameInfo& li = trk_last_info_;
+        mg.source = trk_map_source_;
+        mg.hints = trk_hints_;
+        mg.hints_accepted = li.num_hints;
+        mg.hinted_tracks = li.hinted_tracks;
+        mg.hint_rois = li.hint_rois;
+        if (li.hinted_tracks > 0) mg.residual_px = li.hint_residual_px;
+        mg.confirmed = li.hints_confirmed;
+        mg.suspended = li.hints_suspended;
+      }
       for (size_t k = 0; k < trk_count_; ++k) {
         const TrkRec& r = trk_ring_[(trk_head_ + trk_ring_.size() - 1 - k) % trk_ring_.size()];
         const int64_t age = now - r.t;
@@ -1032,6 +1122,7 @@ CameraStatusData CameraPipeline::status() const {
           pf_sum += r.pixel_fraction;
           if (r.mode == TrackingMode::Tracked) ++tr1;
           else ++full1;
+          if (r.hinted) ++hinted1;
         }
       }
     }
@@ -1039,6 +1130,7 @@ CameraStatusData CameraPipeline::status() const {
       t.tracked_fraction = double(tr1) / n1;
       t.mean_pixel_fraction = pf_sum / n1;
       t.full_scans_per_s = double(full1);
+      t.map.hinted_fraction = double(hinted1) / n1;
     }
     auto pct = [](std::vector<uint32_t>& v, TrackingStatusData::Pct& o) {
       if (v.empty()) return;

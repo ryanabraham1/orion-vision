@@ -58,6 +58,65 @@ std::optional<double> HeadingBuffer::at(int64_t t) const {
   return wrap_angle(a.yaw + f * d);
 }
 
+// ---- robot pose buffer --------------------------------------------------------------------------
+
+void PoseBuffer::add(int64_t t, const PlanarPose& p) {
+  std::lock_guard lk(mu_);
+  if (n_ > 0) {
+    const S& last = ring_[(head_ + ring_.size() - 1) % ring_.size()];
+    if (t <= last.t) return;
+  }
+  ring_[head_] = {t, p};
+  head_ = (head_ + 1) % ring_.size();
+  n_ = std::min(n_ + 1, ring_.size());
+}
+
+void PoseBuffer::clear() {
+  std::lock_guard lk(mu_);
+  n_ = head_ = 0;
+}
+
+size_t PoseBuffer::size() const {
+  std::lock_guard lk(mu_);
+  return n_;
+}
+
+std::optional<PlanarPose> PoseBuffer::at(int64_t t) const {
+  std::lock_guard lk(mu_);
+  if (n_ == 0) return std::nullopt;
+  auto get = [&](size_t i) -> const S& { return ring_[(head_ + ring_.size() - n_ + i) % ring_.size()]; };
+  const S& newest = get(n_ - 1);
+  if (t >= newest.t) {
+    if (t - newest.t > 50000) return std::nullopt;
+    const double dt = double(t - newest.t) * 1e-6;
+    PlanarPose p = newest.p;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.yaw = wrap_angle(p.yaw + p.omega * dt);
+    return p;
+  }
+  const S& oldest = get(0);
+  if (t < oldest.t || newest.t - t > 1'000'000) return std::nullopt;
+  size_t lo = 0, hi = n_ - 1;
+  while (hi - lo > 1) {
+    size_t mid = (lo + hi) / 2;
+    if (get(mid).t <= t) lo = mid;
+    else hi = mid;
+  }
+  const S& a = get(lo);
+  const S& b = get(hi);
+  if (b.t - a.t > 200000) return std::nullopt;
+  const double f = double(t - a.t) / double(b.t - a.t);
+  PlanarPose p;
+  p.x = a.p.x + f * (b.p.x - a.p.x);
+  p.y = a.p.y + f * (b.p.y - a.p.y);
+  p.yaw = wrap_angle(a.p.yaw + f * wrap_angle(b.p.yaw - a.p.yaw));
+  p.vx = a.p.vx + f * (b.p.vx - a.p.vx);
+  p.vy = a.p.vy + f * (b.p.vy - a.p.vy);
+  p.omega = a.p.omega + f * (b.p.omega - a.p.omega);
+  return p;
+}
+
 // ---- schema -----------------------------------------------------------------------------------
 
 OrionNt::OrionNt(Nt4Client& nt, ClockSync& clock) : nt_(nt), clock_(clock) {}
@@ -76,7 +135,11 @@ void OrionNt::setup(const std::string& version) {
   s_quaternion_ = nt_.publish("/.schema/struct:Quaternion", "structschema", retained);
   nt_.subscribe({"/orion/robot/", "/orion/control/"}, true, true,
                 [this](const std::string& t, const NtValue& v) { on_value(t, v); });
-  nt_.on_connect([this] { send_schemas(); });
+  nt_.on_connect([this] {
+    // A new session may be a different robot / restarted clock: old robot state is void.
+    clear_robot_buffers();
+    send_schemas();
+  });
 }
 
 void OrionNt::send_schemas() {
@@ -118,7 +181,42 @@ CamTopics OrionNt::camera(const std::string& nick) {
   return c;
 }
 
+void OrionNt::clear_robot_buffers() {
+  heading_.clear();
+  robot_pose_.clear();
+}
+
 void OrionNt::on_value(const std::string& topic, const NtValue& v) {
+  if (topic == "/orion/robot/heading" || topic == "/orion/robot/pose") {
+    // Samples are placed in local time through the clock offset: after a clock step the stored
+    // local times are off by the step, so both buffers start over.
+    const uint32_t steps = clock_.state().steps;
+    if (steps != buf_clock_steps_) {
+      buf_clock_steps_ = steps;
+      clear_robot_buffers();
+    }
+  }
+  if (topic == "/orion/robot/pose") {
+    if ((v.type != NtType::DoubleArray && v.type != NtType::FloatArray) || (v.da.size() != 3 && v.da.size() != 6))
+      return;
+    int64_t local;
+    if (!clock_.to_local(v.server_ts, local)) return;
+    PlanarPose p;
+    p.x = v.da[0];
+    p.y = v.da[1];
+    p.yaw = v.da[2];
+    if (v.da.size() == 6) {
+      p.vx = v.da[3];
+      p.vy = v.da[4];
+      p.omega = v.da[5];
+    }
+    const double vals[6] = {p.x, p.y, p.yaw, p.vx, p.vy, p.omega};
+    for (double d : vals)
+      if (!std::isfinite(d) || std::fabs(d) > 1000) return;
+    robot_pose_.add(local, p);
+    pose_samples_.fetch_add(1);
+    return;
+  }
   if (topic == "/orion/robot/heading") {
     if ((v.type != NtType::DoubleArray && v.type != NtType::FloatArray) || v.da.empty()) return;
     int64_t local;

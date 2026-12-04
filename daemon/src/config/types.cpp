@@ -139,6 +139,11 @@ TrackingConfig TrackingCfg::to_library() const {
   t.lost_search_px = float(lost_search_px);
   t.max_frame_gap_us = max_frame_gap_us;
   t.max_missed_frames = max_missed_frames;
+  t.use_hints = map_guided;
+  t.hint_motion_margin = float(hint_motion_margin);
+  t.max_hint_work = float(max_hint_work);
+  t.hinted_scan_bands = hinted_scan_bands;
+  t.hint_suspend_frames = hint_suspend_frames;
   return t;
 }
 
@@ -175,7 +180,14 @@ json to_json(const TrackingCfg& t) {
           {"strictRerun", t.strict_rerun},
           {"lostSearchPx", t.lost_search_px},
           {"maxFrameGapUs", t.max_frame_gap_us},
-          {"maxMissedFrames", t.max_missed_frames}};
+          {"maxMissedFrames", t.max_missed_frames},
+          {"mapGuided", t.map_guided},
+          {"hintMotionMargin", t.hint_motion_margin},
+          {"maxHintWork", t.max_hint_work},
+          {"hintedScanBands", t.hinted_scan_bands},
+          {"hintSuspendFrames", t.hint_suspend_frames},
+          {"mapPosSigmaM", t.map_pos_sigma_m},
+          {"mapYawSigmaDeg", t.map_yaw_sigma_deg}};
 }
 
 json to_json(const CameraConfig& c) {
@@ -202,7 +214,9 @@ json to_json(const CameraConfig& c) {
         {"allowedIds", d.allowed_ids}}},
       {"pose",
        {{"tagSizeM", p.tag_size_m}, {"multiTag", p.multi_tag}, {"headingConstrained", p.heading_constrained},
-        {"maxAmbiguity", p.max_ambiguity}, {"maxTagDistanceM", p.max_tag_distance_m}}},
+        {"maxAmbiguity", p.max_ambiguity}, {"maxTagDistanceM", p.max_tag_distance_m},
+        {"modelSigmaPx", p.model_sigma_px}, {"headingSigmaDeg", p.heading_sigma_deg},
+        {"weightedSolve", p.weighted_solve}}},
       {"stream",
        {{"maxFps", c.stream.max_fps}, {"scale", c.stream.scale}, {"quality", c.stream.quality},
         {"overlay", c.stream.overlay}, {"preset", c.stream.preset}}},
@@ -264,6 +278,9 @@ CameraConfig camera_config_from_json(const json& j) {
       bad("pose.headingConstrained", "must be off, auto or always");
     o.max_ambiguity = num(*p, "maxAmbiguity", o.max_ambiguity, 0, 1, ctx);
     o.max_tag_distance_m = num(*p, "maxTagDistanceM", o.max_tag_distance_m, 0.1, 100, ctx);
+    o.model_sigma_px = num(*p, "modelSigmaPx", o.model_sigma_px, 0, 10, ctx);
+    o.heading_sigma_deg = num(*p, "headingSigmaDeg", o.heading_sigma_deg, 0, 45, ctx);
+    o.weighted_solve = boolean(*p, "weightedSolve", o.weighted_solve, ctx);
   }
   if (const json* s = get(j, "stream")) {
     require_object(*s, "stream.");
@@ -298,6 +315,13 @@ CameraConfig camera_config_from_json(const json& j) {
     o.lost_search_px = num(*t, "lostSearchPx", o.lost_search_px, 0, 4096, ctx);
     o.max_frame_gap_us = integer(*t, "maxFrameGapUs", int(o.max_frame_gap_us), 1000, 10'000'000, ctx);
     o.max_missed_frames = integer(*t, "maxMissedFrames", o.max_missed_frames, 0, 1000, ctx);
+    o.map_guided = boolean(*t, "mapGuided", o.map_guided, ctx);
+    o.hint_motion_margin = num(*t, "hintMotionMargin", o.hint_motion_margin, 0, 10, ctx);
+    o.max_hint_work = num(*t, "maxHintWork", o.max_hint_work, 0, 1, ctx);
+    o.hinted_scan_bands = integer(*t, "hintedScanBands", o.hinted_scan_bands, 0, 64, ctx);
+    o.hint_suspend_frames = integer(*t, "hintSuspendFrames", o.hint_suspend_frames, 0, 10000, ctx);
+    o.map_pos_sigma_m = num(*t, "mapPosSigmaM", o.map_pos_sigma_m, 0, 5, ctx);
+    o.map_yaw_sigma_deg = num(*t, "mapYawSigmaDeg", o.map_yaw_sigma_deg, 0, 45, ctx);
   }
   return c;
 }

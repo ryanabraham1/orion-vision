@@ -79,6 +79,40 @@ TEST_CASE("obs packet: layout matches docs/NT_SCHEMA.md byte for byte") {
   CHECK(rd<float>(b, t + 80) == 4.0f);   // alt_tx
 }
 
+TEST_CASE("obs packet: COVARIANCE flag carries the three i16 correlations in the former reserved bytes") {
+  ObsHeader h;
+  h.flags = kObsTimeSynced | kObsPoseValid | kObsCalibrated | kObsCovariance;
+  RobotPoseOut r;
+  r.valid = true;
+  r.covariance_valid = true;
+  r.std_x = 0.02;
+  r.std_y = 0.03;
+  r.std_theta = 0.01;
+  r.corr_xy = 0.5;
+  r.corr_xt = -1.7;   // clamped
+  r.corr_yt = NAN;    // never written as garbage
+  std::vector<uint8_t> b;
+  build_obs_packet(h, r, nullptr, nullptr, 0, b);
+  REQUIRE(b.size() == 140);
+  CHECK(b[1] == (kObsTimeSynced | kObsPoseValid | kObsCalibrated | kObsCovariance));
+  CHECK((b[1] & 0x20) != 0);
+  CHECK(rd<int16_t>(b, 32) == 16384);    // round(0.5 * 32767)
+  CHECK(rd<int16_t>(b, 34) == -32767);
+  CHECK(rd<int16_t>(b, 36) == 0);
+  CHECK(rd<uint16_t>(b, 38) == 0);
+  // Reconstruct cov(x, y) as a reader would.
+  const double cxy = rd<int16_t>(b, 32) / 32767.0 * rd<float>(b, 112) * rd<float>(b, 116);
+  CHECK(cxy == doctest::Approx(0.5 * 0.02 * 0.03).epsilon(1e-3));
+  // Without the flag (or without a valid pose) the bytes stay 0, as before 0.3.
+  h.flags = kObsPoseValid;
+  build_obs_packet(h, r, nullptr, nullptr, 0, b);
+  CHECK(rd<uint32_t>(b, 32) == 0u);
+  CHECK(rd<uint32_t>(b, 36) == 0u);
+  h.flags = kObsCovariance;
+  build_obs_packet(h, r, nullptr, nullptr, 0, b);
+  CHECK(rd<uint32_t>(b, 32) == 0u);
+}
+
 TEST_CASE("obs packet: invalid pose block is zeroed, alt fields NaN, never inf") {
   ObsHeader h;
   RobotPoseOut r;

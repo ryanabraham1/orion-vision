@@ -18,6 +18,8 @@ struct CameraModel {
   void undistort_normalized(double u, double v, double& xn, double& yn) const;
   /// Normalized (undistorted) -> distorted pixel.
   void distort_project(double xn, double yn, double& u, double& v) const;
+  /// Analytic Jacobian of distort_project at (xn, yn): J = d(u, v) / d(xn, yn).
+  void distort_jacobian(double xn, double yn, double J[2][2]) const;
   /// Pixel error scale: 1 normalized unit ≈ f pixels.
   double focal() const { return 0.5 * (fx + fy); }
 };

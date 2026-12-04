@@ -21,7 +21,21 @@ struct TagIn {
   int hamming = 0;
   float decision_margin = 0;
   double corners[4][2] = {};   // raw (distorted) pixels, detector order
+  /// Per-corner pixel covariance {xx, xy, yy} (px^2) from Detection::corner_cov. Anything that
+  /// is not finite and positive definite (e.g. all zero) means "unknown": the solver substitutes
+  /// the isotropic fallback kFallbackCornerSigmaPx (see sanitize_corner_cov()).
+  double corner_cov[4][3] = {};
 };
+
+/// Corner uncertainty assumed when the detector gives none (or garbage), px (1 sigma).
+constexpr double kFallbackCornerSigmaPx = 0.3;
+
+/// Usable 2x2 pixel covariance {xx, xy, yy} from a detector value: finite, positive definite,
+/// variances limited to [1e-6, 1e4] px^2. Returns false (and writes the isotropic fallback)
+/// when the input is unusable.
+bool sanitize_corner_cov(const double in[3], double out[3]);
+/// sqrt of the larger eigenvalue of a (sanitized) corner covariance, px.
+double corner_sd_px(const double cov[3]);
 
 struct TagOut {
   bool solved = false;
@@ -45,6 +59,15 @@ struct RobotPoseOut {
   double avg_distance_m = 0;
   double area_fraction = 0;
   double std_x = 0, std_y = 0, std_theta = 0;
+  /// COVARIANCE flag: std_* and corr_* below come from the propagated measurement covariance
+  /// (else the distance heuristic, corr_* = 0).
+  bool covariance_valid = false;
+  /// Propagated covariance of (x, y, yaw) of field->robot (m, m, rad), chi^2-inflated, BEFORE the
+  /// single-tag ambiguity inflation and the std clamps (heading-constrained: yaw row/col =
+  /// 1e6 / 0, the heading came from the gyro). Valid only with covariance_valid.
+  double cov[3][3] = {};
+  /// Correlations as published (docs/NT_SCHEMA.md corr_*): cov(a,b) = corr_ab * std_a * std_b.
+  double corr_xy = 0, corr_xt = 0, corr_yt = 0;
   double alt_x = NAN, alt_y = NAN, alt_yaw = NAN;
   int tags_used = 0;
   const char* reason = "";      // why invalid (debug)
@@ -56,6 +79,14 @@ struct PoseOptions {
   enum class Heading { Off, Auto, Always } heading = Heading::Auto;
   double max_ambiguity = 0.2;
   double max_tag_distance_m = 8.0;
+  /// Model error added in quadrature to every corner's covariance (px, isotropic): calibration
+  /// error, tag print / placement error — what the edge fit cannot see.
+  double model_sigma_px = 0.25;
+  /// Gyro heading uncertainty pushed into the heading-constrained xy covariance (rad, 1 sigma).
+  double heading_sigma_rad = 0.5 * M_PI / 180.0;
+  /// pose.weightedSolve. false: exactly the pre-0.3 solver (unit weights, no refinement of the
+  /// heading-constrained centre, distance-heuristic std devs, covariance_valid false).
+  bool weighted = true;
 };
 
 class PoseSolver {
@@ -66,7 +97,17 @@ class PoseSolver {
   void solve(const TagIn* tags, int n, std::optional<double> heading_yaw, TagOut* out, RobotPoseOut& robot);
 
  private:
-  bool lm_refine(Pose3& cam_T_obj, const Vec3* obj, const double (*img)[2], int n, int iters);
+  /// Weighted LM on the reprojection error; W[i] = 2x2 information {a, b, c} of point i
+  /// (normalized image units).
+  bool lm_refine(Pose3& cam_T_obj, const Vec3* obj, const double (*img)[2], const double (*W)[3], int n, int iters);
+  /// Information {a, b, c} (normalized units) of a corner at raw pixel `px` / undistorted `xn`.
+  void corner_information(const double px[2], const double xn[2], const double cov_px[3], double W[3]) const;
+  /// Covariance of the planar field->robot pose (x, y, yaw) for the solution cam_T_obj, with
+  /// cam_T_field = cam_T_obj * obj_T_field. false if singular / not finite.
+  bool planar_covariance(const Pose3& cam_T_obj, const Pose3& obj_T_field, const Vec3* obj, const double (*img)[2],
+                         const double (*W)[3], int n, double cov[3][3]) const;
+  /// Planar (x, y, yaw) of field->robot for a cv camera->field transform.
+  void planar_robot(const Pose3& cam_T_field, double out[3]) const;
 
   const CameraModel* model_ = nullptr;
   const FieldLayout* layout_ = nullptr;
@@ -74,6 +115,8 @@ class PoseSolver {
   PoseOptions opt_;
   // scratch (fixed capacity)
   std::array<double[4][2], kMaxTags> norm_{};
+  std::array<double[4][3], kMaxTags> winfo_{};
+  std::array<double[3], kMaxTags * 4> w_{};
   std::array<Vec3, kMaxTags * 4> obj_{};
   std::array<double[2], kMaxTags * 4> img_{};
 };

@@ -56,6 +56,12 @@ int TrackingDetector::detect(const ImageU8& image, int64_t, std::vector<Detectio
   return n;
 }
 
+// Hints only steer tracking windows; the stand-in has none, so they are ignored (num_hints 0).
+int TrackingDetector::detect(const ImageU8& image, int64_t timestamp_us, const TagHint*, size_t,
+                             std::vector<Detection>& out) {
+  return detect(image, timestamp_us, out);
+}
+
 void TrackingDetector::reset() { impl_->prev_ids.clear(); }
 
 const std::vector<Roi>& TrackingDetector::last_rois() const { return impl_->rois; }

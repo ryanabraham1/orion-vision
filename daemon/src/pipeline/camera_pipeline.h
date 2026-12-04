@@ -51,6 +51,11 @@ struct FrameResultData {
   bool has_band = false;
   Roi band;
   uint32_t tracking_tracks = 0;
+  // Map-guided detection on this frame (docs/API.md FrameResult.mapGuided*).
+  const char* map_source = "none";  // "robot_pose" | "vision_gyro" | "none"
+  std::vector<TagHint> hints;       // hints passed to the detector (empty if none)
+  uint32_t hint_us = 0;             // time spent generating them
+  TrackingFrameInfo tinfo;          // detector's per-frame info (hint fields)
 };
 
 /// docs/API.md TrackingStatus.
@@ -70,6 +75,18 @@ struct TrackingStatusData {
   uint64_t lost_tags = 0, research_rois = 0;   // totals since start
   std::string last_reset_reason;
   Pct full, tracked, fallback;
+  struct MapGuided {
+    bool enabled = false;          // = config.tracking.mapGuided (and tracking enabled)
+    std::string source = "none";   // latest frame: robot_pose | vision_gyro | none
+    uint32_t hints = 0;            // hints sent on the latest frame
+    uint32_t hints_accepted = 0;   // of which the detector used (0 while suspended)
+    uint32_t hinted_tracks = 0, hint_rois = 0;
+    uint64_t hint_new_tags = 0;    // total since start
+    std::optional<double> residual_px;
+    bool confirmed = false;
+    uint32_t suspended = 0;
+    std::optional<double> hinted_fraction;   // frames with hints / all frames, last 1 s
+  } map;
 };
 
 struct CameraStatusData {
@@ -217,6 +234,7 @@ class CameraPipeline {
     uint32_t detect_us = 0;
     float pixel_fraction = 0;
     TrackingMode mode = TrackingMode::Full;
+    bool hinted = false;
   };
   void note_tracking_reset(const char* reason);
   mutable std::mutex trk_mu_;
@@ -226,6 +244,10 @@ class CameraPipeline {
   uint32_t trk_tracks_ = 0;
   uint64_t trk_new_tags_ = 0, trk_resets_ = 0;
   uint64_t trk_lost_tags_ = 0, trk_research_rois_ = 0;
+  uint64_t trk_hint_new_tags_ = 0;
+  std::string trk_map_source_ = "none";
+  uint32_t trk_hints_ = 0;
+  TrackingFrameInfo trk_last_info_;
   std::atomic<bool> trk_reset_req_{false};
   std::string trk_req_reason_;   // guarded by trk_mu_
 

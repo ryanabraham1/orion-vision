@@ -77,6 +77,36 @@ field frame. The OpenCV optical frame is internal only.
 Sizes are fixed: total = 40 + 100 + 112·num_tags bytes. A reader must reject a payload whose
 length does not match or whose version is unknown.
 
+#### Uncertainty
+
+With `COVARIANCE` set, `std_*` and `corr_*` describe the covariance of (x, y, yaw) of the
+field → robot pose, as oriond computes it:
+
+* **Included:** each corner's pixel covariance from the detector's edge fit (an isotropic 0.3 px
+  fallback when the detector has none), plus a model term added in quadrature
+  (`pose.modelSigmaPx`, default 0.25 px: calibration and tag print / placement error), propagated
+  through the undistortion. The pose is the weighted least-squares solution; its covariance is
+  (JᵀWJ)⁻¹, multiplied by χ²/dof when the residuals are larger than the corners claimed (never
+  shrunk), and mapped to the robot's planar pose through the robot → camera transform.
+* **Single tag:** all three std devs are multiplied by `1 + 10·ambiguity`, because the local
+  covariance says nothing about the other IPPE solution.
+* **Heading-constrained** (`HEADING_CONSTRAINED`): `std_theta` = 1000 (the yaw came from your gyro;
+  do not feed it back) and both yaw correlations are 0. The x/y covariance includes the gyro
+  heading uncertainty (`pose.headingSigmaDeg`, default 0.5°) pushed through the camera's lever arm.
+* Std devs are clamped to [0.005, 1000]; correlations are unchanged by the clamp.
+* **Not included:** choosing the wrong IPPE solution (a flipped single-tag pose is wrong by far
+  more than its covariance; use `ambiguity`); time-sync error times robot speed (a 1 ms capture-time
+  error at 4 m/s is 4 mm, and more while turning); a wrong robot → camera transform or field layout;
+  rolling-shutter and motion blur effects that the edge fit does not see.
+
+Validated in simulation only (exact synthetic geometry, corner noise drawn from the stated
+covariances): the mean normalised estimation error squared is about 2.6–3.0 for 3 dof (ideal 3) and
+about 1.9 for the heading-constrained x/y (ideal 2), near and far (`daemon/tests/test_pose.cpp`).
+It has not been checked against real camera data yet.
+
+With `COVARIANCE` clear (pose not valid, `pose.weightedSolve` false, or a degenerate solve), the
+std devs are the distance heuristic used before 0.3 and `corr_*` are 0.
+
 ### Convenience / debugging topics (also capture-timestamped)
 
 | Topic | Type | Notes |

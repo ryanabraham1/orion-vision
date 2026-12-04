@@ -3,6 +3,7 @@ add_executable(test_daemon
   main.cpp
   test_time_sync.cpp
   test_pose.cpp
+  test_hints.cpp
   test_obs_packet.cpp
   test_config.cpp
   test_decode.cpp

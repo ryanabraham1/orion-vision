@@ -119,6 +119,11 @@ TEST_CASE("config: tracking defaults come from the detector library; parse, vali
   CHECK(def.tracking.max_frame_work == doctest::Approx(lib.max_frame_work));
   CHECK(def.tracking.strict_rerun == lib.strict_rerun);
   CHECK(def.tracking.lost_search_px == doctest::Approx(lib.lost_search_px));
+  CHECK(def.tracking.map_guided == lib.use_hints);
+  CHECK(def.tracking.hint_motion_margin == doctest::Approx(lib.hint_motion_margin));
+  CHECK(def.tracking.max_hint_work == doctest::Approx(lib.max_hint_work));
+  CHECK(def.tracking.hinted_scan_bands == lib.hinted_scan_bands);
+  CHECK(def.tracking.hint_suspend_frames == lib.hint_suspend_frames);
   CHECK(to_json(def.tracking)["maxFrameWork"].dump().size() <= 6);   // no float noise in the API
 
   // A config saved before tracking existed (no "tracking" key) loads with the defaults.
@@ -131,7 +136,9 @@ TEST_CASE("config: tracking defaults come from the detector library; parse, vali
   j["tracking"] = {{"enabled", false}, {"fullScanInterval", 30}, {"scanBands", 6}, {"bandOverlapPx", 100},
                    {"roiMargin", 0.75}, {"velocityMargin", 2.0}, {"minRoiPx", 48}, {"maxRois", 12},
                    {"maxRoiAreaFraction", 0.4}, {"maxFrameWork", 0.7}, {"strictRerun", true},
-                   {"lostSearchPx", 128.0}, {"maxFrameGapUs", 50000}, {"maxMissedFrames", 5}};
+                   {"lostSearchPx", 128.0}, {"maxFrameGapUs", 50000}, {"maxMissedFrames", 5},
+                   {"mapGuided", false}, {"hintMotionMargin", 0.2}, {"maxHintWork", 0.25}, {"hintedScanBands", 8},
+                   {"hintSuspendFrames", 10}, {"mapPosSigmaM", 0.2}, {"mapYawSigmaDeg", 3.0}};
   CameraConfig c = camera_config_from_json(j);
   CHECK_FALSE(c.tracking.enabled);
   CHECK(c.tracking.full_scan_interval == 30);
@@ -286,4 +293,48 @@ TEST_CASE("calibration store: per resolution, corrupt files ignored") {
   CHECK(st.list("cam0").size() == 1);
   CHECK(st.list("../etc").empty());
   fs::remove_tree(d);
+}
+
+TEST_CASE("config: pose uncertainty + map-guided tracking keys (defaults, old configs, validation)") {
+  // A config saved before these keys existed loads with the defaults.
+  json j = to_json(CameraConfig{});
+  for (const char* k : {"modelSigmaPx", "headingSigmaDeg", "weightedSolve"}) j["pose"].erase(k);
+  for (const char* k : {"mapGuided", "hintMotionMargin", "maxHintWork", "hintedScanBands", "hintSuspendFrames",
+                        "mapPosSigmaM", "mapYawSigmaDeg"})
+    j["tracking"].erase(k);
+  CameraConfig c = camera_config_from_json(j);
+  CHECK(c.pose.model_sigma_px == 0.25);
+  CHECK(c.pose.heading_sigma_deg == 0.5);
+  CHECK(c.pose.weighted_solve);
+  CHECK(c.tracking.map_guided);
+  CHECK(c.tracking.map_pos_sigma_m == 0.10);
+  CHECK(c.tracking.map_yaw_sigma_deg == 1.5);
+  CHECK(c.tracking.to_library().use_hints);
+  CHECK(c.tracking.hinted_scan_bands == TrackingConfig{}.hinted_scan_bands);
+  // Round trip and plumbing to the library.
+  j = to_json(CameraConfig{});
+  j["pose"]["weightedSolve"] = false;
+  j["pose"]["modelSigmaPx"] = 0.5;
+  j["tracking"]["mapGuided"] = false;
+  j["tracking"]["hintSuspendFrames"] = 7;
+  j["tracking"]["maxHintWork"] = 0.3;
+  c = camera_config_from_json(j);
+  CHECK_FALSE(c.pose.weighted_solve);
+  CHECK(c.pose.model_sigma_px == 0.5);
+  CHECK_FALSE(c.tracking.to_library().use_hints);
+  CHECK(c.tracking.to_library().hint_suspend_frames == 7);
+  CHECK(c.tracking.to_library().max_hint_work == doctest::Approx(0.3));
+  CHECK(to_json(camera_config_from_json(to_json(c))) == to_json(c));
+  // Validation names the field.
+  auto bad = [](const char* obj, const char* key, json v, const char* msg) {
+    json b = to_json(CameraConfig{});
+    b[obj][key] = v;
+    CHECK_THROWS_WITH_AS(camera_config_from_json(b), doctest::Contains(msg), ConfigError);
+  };
+  bad("pose", "weightedSolve", "yes", "pose.weightedSolve");
+  bad("pose", "modelSigmaPx", -1, "pose.modelSigmaPx");
+  bad("pose", "headingSigmaDeg", 90, "pose.headingSigmaDeg");
+  bad("tracking", "mapGuided", 1, "tracking.mapGuided");
+  bad("tracking", "mapPosSigmaM", 6, "tracking.mapPosSigmaM");
+  bad("tracking", "hintedScanBands", 65, "tracking.hintedScanBands");
 }
