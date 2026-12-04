@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -101,6 +102,8 @@ class App {
   /// Re-apply everything after an import.
   void reload_all();
   std::string nt_server_target() const;
+  /// Fault injection: replace the team candidate list (nullopt restores WPILib's list).
+  void set_test_candidates(std::optional<std::vector<discovery::Target>> c);
   std::shared_ptr<const FieldLayout> active_layout();
 
  private:
@@ -134,9 +137,10 @@ class App {
   SystemInfo last_sys_;
   bool last_nt_record_ = false, last_enabled_ = false;
   std::string nt_target_;
+  std::optional<std::vector<discovery::Target>> test_candidates_;   // fault injection only
 };
 
 /// "10.TE.AM.2" for a team number (1..25599).
-std::string team_to_address(int team);
+std::string team_to_address(int team);   // = discovery::team_to_address
 
 }  // namespace hyperion

@@ -1,7 +1,10 @@
 # Hyperion Vision — NetworkTables schema (v1)
 
-The daemon is an NT4 **client** (identity `hyperion-<hostname>`). Server: `10.TE.AM.2` derived from
-the team number, or an explicit host. All topics live under `/hyperion/`.
+The daemon is an NT4 **client** (identity `hyperion-<hostname>`). Server: an explicit host, or
+WPILib's `SetServerTeam` candidate list for the team number (`10.TE.AM.2`, `172.22.11.2`,
+`roboRIO-TEAM-FRC.local` / `.lan` / `.frc-field.local`, `172.26.0.1`, `172.27.0.1`, `172.30.0.1`,
+`robot.local`; see `docs/API.md` Settings), all tried on every reconnect, port 5810. All topics live
+under `/hyperion/`.
 `<cam>` is the camera's configured nickname (`[a-zA-Z0-9_-]+`).
 
 All timestamps on published values are **capture time in the server time base** (microseconds),
@@ -107,7 +110,8 @@ comparable with `Timer.getFPGATimestamp()`.
 
 NT's own ping shares a TCP/WebSocket queue with all other NT traffic, which inflates and skews
 round-trip times. `hyperionlib` therefore runs a tiny UDP responder on the robot, **port 5809**,
-on its own thread. The daemon uses it whenever it answers and falls back to NT4 time sync
+on its own thread, sent to the host the NT session is connected to (while NT is down: every
+candidate, keeping the first that answers). The daemon uses it whenever it answers and falls back to NT4 time sync
 otherwise (`Status.nt.syncSource` = `"udp"` or `"nt"`). The same min-RTT filter applies to both.
 
 All fields little-endian.

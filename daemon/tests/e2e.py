@@ -567,6 +567,16 @@ def api_errors(d):
     check(r.status_code == 400, "array body")
     r = d.put("/settings", {"teamNumber": "x"})
     check(r.status_code == 400 and "teamNumber" in r.json()["error"]["message"], r.text)
+    for team in (0, 25600):
+        r = d.put("/settings", {"teamNumber": team})
+        check(r.status_code == 400 and "teamNumber" in r.json()["error"]["message"], r.text)
+    before = d.get("/settings").json()["ntServer"]
+    for bad, why in (("10.2.54.256", "IPv4"), ("10.2.54", "IPv4"), ("10.2.54.2:0", "port"), ("robot:99999", "port"),
+                     ("::1", "brackets"), ("robot local", "character"), ("-robot.local", "'-'")):
+        r = d.put("/settings", {"ntServer": bad})
+        msg = r.json()["error"]["message"] if r.status_code == 400 else ""
+        check(r.status_code == 400 and "ntServer" in msg and why in msg, f"{bad!r}: {r.status_code} {r.text}")
+    check(d.get("/settings").json()["ntServer"] == before, "rejected ntServer left the setting unchanged")
     r = d.post("/system/reboot")
     check(r.status_code == 403, f"reboot as non-root must be 403 ({r.status_code})")
     check(d.post("/debug/fault", {}).status_code == 404, "fault endpoint absent without the flag")

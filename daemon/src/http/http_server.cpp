@@ -7,15 +7,19 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <regex>
 #include <set>
+#include <thread>
 
 #include "app/app.h"
 #include "app/json_api.h"
 #include "camera/fault.h"
 #include "core/fault_hooks.h"
+#include "nt/discovery.h"
 #include "core/fs.h"
 #include "core/log.h"
 #include "core/threads.h"
@@ -1010,6 +1014,89 @@ void HttpServer::routes() {
             else throw ConfigError("storage.diskFreeMb must be a non-negative integer or null");
           }
         }
+        if (body.contains("nt")) {
+          // {"nt": {"candidates": ["127.0.0.2:5810", ...] | null}}: replaces the team-number
+          // candidate list (keeping team mode semantics) so discovery can be tested on loopback.
+          const json& nt = body["nt"];
+          if (!nt.is_object()) throw ConfigError("nt must be an object");
+          if (nt.contains("candidates")) {
+            if (nt["candidates"].is_null()) {
+              app.set_test_candidates(std::nullopt);
+            } else {
+              if (!nt["candidates"].is_array() || nt["candidates"].empty())
+                throw ConfigError("nt.candidates must be a non-empty array of host[:port] strings, or null");
+              std::vector<discovery::Target> c;
+              for (const auto& v : nt["candidates"]) {
+                std::string err;
+                auto t = v.is_string() ? discovery::parse_server(v.get<std::string>(), err) : std::nullopt;
+                if (!t) throw ConfigError("nt.candidates: " + (v.is_string() ? err : std::string("not a string")));
+                c.push_back(*t);
+              }
+              app.set_test_candidates(std::move(c));
+            }
+          }
+          log::warn("FAULT INJECTION nt: {}", nt.dump());
+        }
+        if (body.contains("resolver")) {
+          // {"resolver": {"hang": [names], "fail": [names], "map": {name: [addrs]}} | null}:
+          // names in "hang" never resolve (the lookup blocks until the override is replaced),
+          // "fail" fail at once, "map" resolve to the given addresses; others use the system.
+          const json& r = body["resolver"];
+          static std::atomic<int> gen{0};
+          const int my = ++gen;
+          if (r.is_null()) {
+            discovery::Resolver::instance().set_override(nullptr);
+          } else {
+            if (!r.is_object()) throw ConfigError("resolver must be an object or null");
+            std::set<std::string> hang, fail;
+            std::map<std::string, std::vector<std::string>> map;
+            auto names = [&](const char* k, std::set<std::string>& out) {
+              if (!r.contains(k)) return;
+              if (!r[k].is_array()) throw ConfigError(std::string("resolver.") + k + " must be an array");
+              for (const auto& v : r[k]) {
+                if (!v.is_string()) throw ConfigError(std::string("resolver.") + k + " entries must be strings");
+                out.insert(v.get<std::string>());
+              }
+            };
+            names("hang", hang);
+            names("fail", fail);
+            if (r.contains("map")) {
+              if (!r["map"].is_object()) throw ConfigError("resolver.map must be an object");
+              for (const auto& [k, v] : r["map"].items()) {
+                if (!v.is_array()) throw ConfigError("resolver.map values must be arrays of addresses");
+                for (const auto& a : v) {
+                  if (!a.is_string() || !discovery::is_ip_literal(a.get<std::string>()))
+                    throw ConfigError("resolver.map values must be IP address strings");
+                  map[k].push_back(a.get<std::string>());
+                }
+              }
+            }
+            discovery::Resolver::instance().set_override(
+                [hang, fail, map, my](const std::string& h) -> std::optional<discovery::Resolver::Result> {
+                  discovery::Resolver::Result res;
+                  if (hang.count(h)) {
+                    // Blocks like a stuck mDNS query, until the override is replaced (or 10 min).
+                    for (int i = 0; i < 6000 && gen.load() == my; ++i)
+                      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    res.state = discovery::Resolver::Result::Failed;
+                    res.error = "resolve: hung lookup (fault injection)";
+                    return res;
+                  }
+                  if (fail.count(h)) {
+                    res.state = discovery::Resolver::Result::Failed;
+                    res.error = "resolve: Name or service not known (fault injection)";
+                    return res;
+                  }
+                  if (auto it = map.find(h); it != map.end()) {
+                    res.state = discovery::Resolver::Result::Ok;
+                    res.addrs = it->second;
+                    return res;
+                  }
+                  return std::nullopt;
+                });
+          }
+          log::warn("FAULT INJECTION resolver: {}", r.dump());
+        }
         if (body.contains("camera")) {
           if (!body["camera"].is_string()) throw ConfigError("camera must be a string");
           std::string id = body["camera"];
@@ -1017,6 +1104,8 @@ void HttpServer::routes() {
           knobs.erase("camera");
           knobs.erase("storage");
           knobs.erase("clearAll");
+          knobs.erase("nt");
+          knobs.erase("resolver");
           FaultRegistry::instance().apply(id, knobs);
           log::warn("FAULT INJECTION on {}: {}", id, knobs.dump());
           send_json(res, FaultRegistry::instance().describe(id));

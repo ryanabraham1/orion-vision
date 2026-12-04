@@ -1,5 +1,7 @@
 #include "config/types.h"
 
+#include "nt/discovery.h"
+
 #include <cmath>
 #include <format>
 
@@ -243,11 +245,18 @@ Settings settings_from_json(const json& j) {
   if (const json* n = get(j, "ntServer"); n && !n->is_null()) {
     if (!n->is_string()) bad("ntServer", "must be a string or null");
     std::string v = n->get<std::string>();
-    if (v.size() > 253) bad("ntServer", "too long");
-    for (char ch : v)
-      if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' || ch == ':' || ch == '_'))
-        bad("ntServer", "must be a host name, IPv4 address or host:port");
-    if (!v.empty()) s.nt_server = v;
+    if (v.size() > 300) bad("ntServer", "too long");
+    // "" = use the team number. Otherwise host name, IPv4 (leading zeros read as decimal and
+    // normalised: "10.02.54.2" -> "10.2.54.2"), "[IPv6]", each with an optional ":port".
+    bool blank = v.find_first_not_of(" \t") == std::string::npos;
+    if (blank) {
+      s.nt_server.reset();
+    } else {
+      std::string err;
+      auto t = discovery::parse_server(v, err);
+      if (!t) bad("ntServer", err);
+      s.nt_server = discovery::format_server(*t);
+    }
   }
   s.hostname = str(j, "hostname", s.hostname, 63, "");
   if (s.hostname.empty()) bad("hostname", "must not be empty");

@@ -69,6 +69,109 @@ std::string sha1_base64(const std::string& s) {
 
 // ---- connection ------------------------------------------------------------------------------
 
+static void tune_socket(int fd) {
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  // Detect a black-holed peer: TCP keepalive + bounded unacknowledged data time.
+  setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
+  int idle = 2, intvl = 1, cnt = 3;
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl);
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt);
+  unsigned int user_timeout = 3000;
+  setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, sizeof user_timeout);
+}
+
+static bool make_sockaddr(const std::string& addr, int port, sockaddr_storage& ss, socklen_t& len) {
+  std::memset(&ss, 0, sizeof ss);
+  auto* a4 = reinterpret_cast<sockaddr_in*>(&ss);
+  auto* a6 = reinterpret_cast<sockaddr_in6*>(&ss);
+  if (inet_pton(AF_INET, addr.c_str(), &a4->sin_addr) == 1) {
+    a4->sin_family = AF_INET;
+    a4->sin_port = htons(uint16_t(port));
+    len = sizeof *a4;
+    return true;
+  }
+  if (inet_pton(AF_INET6, addr.c_str(), &a6->sin6_addr) == 1) {
+    a6->sin6_family = AF_INET6;
+    a6->sin6_port = htons(uint16_t(port));
+    len = sizeof *a6;
+    return true;
+  }
+  return false;
+}
+
+int parallel_connect(std::vector<ConnectAttempt>& a, int timeout_ms, int& winner, const std::atomic<bool>* stop) {
+  winner = -1;
+  std::vector<int> fds(a.size(), -1);
+  auto finish = [&](int keep) {
+    for (size_t i = 0; i < fds.size(); ++i)
+      if (fds[i] >= 0 && int(i) != keep) ::close(fds[i]);
+    if (keep >= 0) {
+      winner = keep;
+      tune_socket(fds[size_t(keep)]);
+      return fds[size_t(keep)];
+    }
+    return -1;
+  };
+  for (size_t i = 0; i < a.size(); ++i) {
+    sockaddr_storage ss;
+    socklen_t len = 0;
+    if (!make_sockaddr(a[i].addr, a[i].port, ss, len)) {
+      a[i].error = "not a numeric address";
+      continue;
+    }
+    int fd = ::socket(ss.ss_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+      a[i].error = std::string("socket: ") + std::strerror(errno);
+      continue;
+    }
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&ss), len) == 0) {
+      fds[i] = fd;
+      return finish(int(i));
+    }
+    if (errno != EINPROGRESS) {
+      a[i].error = std::string("connect: ") + std::strerror(errno);
+      ::close(fd);
+      continue;
+    }
+    fds[i] = fd;
+  }
+  const int64_t deadline = mono_us() + int64_t(timeout_ms) * 1000;
+  for (;;) {
+    std::vector<pollfd> p;
+    std::vector<size_t> idx;
+    for (size_t i = 0; i < fds.size(); ++i)
+      if (fds[i] >= 0) {
+        p.push_back({fds[i], POLLOUT, 0});
+        idx.push_back(i);
+      }
+    if (p.empty()) return finish(-1);
+    int64_t left = (deadline - mono_us()) / 1000;
+    if (left <= 0 || (stop && stop->load())) break;
+    int pr = ::poll(p.data(), p.size(), int(std::min<int64_t>(left, 50)));
+    if (pr <= 0) continue;
+    int best = -1;
+    for (size_t k = 0; k < p.size(); ++k) {
+      if (!p[k].revents) continue;
+      size_t i = idx[k];
+      int soerr = 0;
+      socklen_t sl = sizeof soerr;
+      if (getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &soerr, &sl) == 0 && soerr == 0) {
+        if (best < 0 || a[i].tag < a[size_t(best)].tag) best = int(i);
+      } else {
+        a[i].error = std::string("connect: ") + std::strerror(soerr ? soerr : errno);
+        ::close(fds[i]);
+        fds[i] = -1;
+      }
+    }
+    if (best >= 0) return finish(best);
+  }
+  for (size_t i = 0; i < fds.size(); ++i)
+    if (fds[i] >= 0 && a[i].error.empty()) a[i].error = "connect timeout (no answer in " + std::to_string(timeout_ms) + " ms)";
+  return finish(-1);
+}
+
 static int connect_with_timeout(const std::string& host, int port, int timeout_ms, std::string& err) {
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
@@ -99,18 +202,7 @@ static int connect_with_timeout(const std::string& host, int port, int timeout_m
     fd = -1;
   }
   freeaddrinfo(res);
-  if (fd >= 0) {
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-    // Detect a black-holed peer: TCP keepalive + bounded unacknowledged data time.
-    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
-    int idle = 2, intvl = 1, cnt = 3;
-    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
-    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl);
-    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt);
-    unsigned int user_timeout = 3000;
-    setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, sizeof user_timeout);
-  }
+  if (fd >= 0) tune_socket(fd);
   return fd;
 }
 
@@ -120,6 +212,13 @@ bool WebSocketClient::connect(const std::string& host, int port, const std::stri
   close();
   int fd = connect_with_timeout(host, port, timeout_ms, err);
   if (fd < 0) return false;
+  return connect_fd(fd, host, port, path, protocols, timeout_ms, chosen, err);
+}
+
+bool WebSocketClient::connect_fd(int fd, const std::string& host, int port, const std::string& path,
+                                 const std::vector<std::string>& protocols, int timeout_ms, std::string& chosen,
+                                 std::string& err) {
+  close();
   std::random_device rd;
   uint8_t key_raw[16];
   for (auto& b : key_raw) b = uint8_t(rd());

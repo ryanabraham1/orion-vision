@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -13,6 +14,19 @@ namespace hyperion {
 
 std::string sha1_base64(const std::string& s);
 std::string base64_encode(const uint8_t* p, size_t n);
+
+/// One TCP connect attempt of parallel_connect().
+struct ConnectAttempt {
+  std::string addr;     // numeric IPv4 / IPv6 address
+  int port = 0;
+  int tag = 0;          // caller's index (candidate); lower wins ties
+  std::string error;    // set when this attempt failed
+};
+
+/// Starts non-blocking connects to every attempt at once and returns the fd of the first that
+/// completes (ties: lowest tag), closing the others; -1 if none succeeds within `timeout_ms`.
+/// A black-holed address therefore never delays a reachable one. `winner` = index into `a`.
+int parallel_connect(std::vector<ConnectAttempt>& a, int timeout_ms, int& winner, const std::atomic<bool>* stop = nullptr);
 
 class WebSocketClient {
  public:
@@ -25,6 +39,10 @@ class WebSocketClient {
   /// is returned in `chosen`. Times out after `timeout_ms`.
   bool connect(const std::string& host, int port, const std::string& path, const std::vector<std::string>& protocols,
                int timeout_ms, std::string& chosen, std::string& err);
+  /// HTTP upgrade on an already connected socket (takes ownership of `fd`). `host` is used for
+  /// the Host header.
+  bool connect_fd(int fd, const std::string& host, int port, const std::string& path,
+                  const std::vector<std::string>& protocols, int timeout_ms, std::string& chosen, std::string& err);
   void close();
   bool is_open() const { return fd_ >= 0 && !broken_; }
 

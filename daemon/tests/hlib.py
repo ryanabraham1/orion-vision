@@ -221,12 +221,12 @@ class Sse:
 class UdpTimeServer:
     """Python twin of robotlib HyperionTimeServer (docs/NT_SCHEMA.md "Preferred time sync")."""
 
-    def __init__(self, clock_us, port=0, epoch=None):
+    def __init__(self, clock_us, port=0, epoch=None, host="127.0.0.1"):
         self.clock_us = clock_us
         self.epoch = epoch if epoch is not None else random.getrandbits(32)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", port))
+        self.sock.bind((host, port))
         self.sock.settimeout(0.1)
         self.port = self.sock.getsockname()[1]
         self.pings = 0
@@ -277,13 +277,14 @@ class UdpTimeServer:
 class NtServer:
     """pyntcore NT4 server playing the roboRIO. server_now() is its time base (µs)."""
 
-    def __init__(self, port=None):
+    def __init__(self, port=None, host="127.0.0.1"):
         import ntcore  # noqa: PLC0415
         self.ntcore = ntcore
+        self.host = host
         self.port = port or free_port()
         self.inst = ntcore.NetworkTableInstance.create()
         self.persist = tempfile.mktemp(prefix="nt-persist-", suffix=".json")
-        self.inst.startServer(self.persist, "127.0.0.1", 0, self.port)
+        self.inst.startServer(self.persist, host, 0, self.port)
         self._subs = {}
 
     def server_now(self):

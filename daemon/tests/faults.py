@@ -36,7 +36,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hlib import (Daemon, NotTestable, NtServer, Results, Sse, TcpProxy, UdpTimeServer, check, decode_obs,  # noqa: E402
-                  finite_obs, free_port, quantile, wait_for)
+                  finite_obs, free_port, mono_us, quantile, wait_for)
 
 R = Results()
 METRICS: dict = {}
@@ -449,6 +449,225 @@ def nt_absent(binary, work):
         time.sleep(1.0)
         st = audit(rig, "cam0", rig.collect("cam0", 2.0), min_obs=90)
         return f"runs at {c['fps']:.0f} fps with no robot ({s['nt']['lastError']}); connected + NT-synced {t_conn:.1f}s after the server appeared; {fmt_st(st)}"
+    finally:
+        rig.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# Robot discovery (team-number candidate list). The daemon runs in team mode with the candidate
+# list replaced through /debug/fault {"nt": {"candidates": [...]}} so that the "robot" can live on
+# loopback aliases (127.0.0.2 / 127.0.0.3) and a black-holed address can be put first.
+BLACKHOLE = "10.255.255.1"      # private, unrouted here: SYNs go nowhere (or fail as unreachable)
+
+
+class DiscoveryRig:
+    def __init__(self, binary, work, name):
+        import ntcore  # noqa: PLC0415
+        self.now = ntcore._now
+        self.nt_port = free_port()
+        self.udp_port = free_port(socket.SOCK_DGRAM)
+        data = os.path.join(work, name)
+        os.makedirs(data, exist_ok=True)
+        self.d = Daemon(binary, data, fault=True, env={"HYPERION_TIMESYNC_PORT": str(self.udp_port)})
+        self.d.start()
+        self.nt = {}      # host -> NtServer
+        self.udp = {}     # host -> UdpTimeServer
+
+    def candidates(self, hosts):
+        r = self.d.post("/debug/fault", {"nt": {"candidates": hosts}})
+        check(r.status_code == 200, r.text)
+
+    def team_mode(self, team=9999):
+        r = self.d.put("/settings", {"ntServer": "", "teamNumber": team})
+        check(r.status_code == 200, r.text)
+
+    def start_nt(self, host):
+        self.nt[host] = NtServer(port=self.nt_port, host=host)
+
+    def stop_nt(self, host):
+        self.nt.pop(host).close()
+
+    def start_udp(self, host, shift_us):
+        self.udp[host] = UdpTimeServer(lambda: self.now() + shift_us, port=self.udp_port, host=host)
+
+    def nt_status(self):
+        return self.d.status()["nt"]
+
+    def wait_connected(self, host, timeout):
+        def ok():
+            s = self.nt_status()
+            return s["connected"] and s["connectedHost"] == host and s
+        return wait_for(ok, timeout, 0.02, what=f"NT connected to {host}")
+
+    def close(self):
+        rc = None
+        try:
+            if self.d.alive():
+                t0 = time.time()
+                rc = self.d.stop(timeout=10)
+                METRICS.setdefault("discovery_stop_s", []).append(round(time.time() - t0, 2))
+        finally:
+            for x in list(self.nt.values()) + list(self.udp.values()):
+                x.close()
+        return rc
+
+
+def cand(s, host):
+    return next(c for c in s["candidates"] if c["host"] == host)
+
+
+def disc_blackhole_first(binary, work):
+    rig = DiscoveryRig(binary, work, "disc-blackhole")
+    try:
+        rig.start_nt("127.0.0.2")
+        rig.team_mode()
+        times = []
+        for i in range(3):
+            # each round: the black-holed address first, the live robot second
+            t0 = time.time()
+            rig.candidates([f"{BLACKHOLE}:{rig.nt_port}", f"127.0.0.2:{rig.nt_port}"])
+            s = rig.wait_connected("127.0.0.2", 5)
+            times.append(time.time() - t0)
+            check(s["discovery"] == "team-test", s)
+            check(len(s["candidates"]) == 2 and s["candidates"][0]["host"] == BLACKHOLE, s["candidates"])
+            check(cand(s, "127.0.0.2")["connected"] and not cand(s, BLACKHOLE)["connected"], s["candidates"])
+            # move to a list without the black hole and back, so each round starts disconnected
+            rig.candidates([f"127.0.0.9:{rig.nt_port}"])
+            wait_for(lambda: not rig.nt_status()["connected"], 5, 0.02, what="disconnected")
+        worst = max(times)
+        check(worst < 1.2, f"black-holed first candidate delayed the live one: {['%.2f' % t for t in times]}")
+        # and after a robot reboot (server gone and back) with the black hole still first
+        rig.candidates([f"{BLACKHOLE}:{rig.nt_port}", f"127.0.0.2:{rig.nt_port}"])
+        rig.wait_connected("127.0.0.2", 5)
+        rig.stop_nt("127.0.0.2")
+        wait_for(lambda: not rig.nt_status()["connected"], 5, 0.02, what="disconnect noticed")
+        time.sleep(1.5)       # several failed rounds, backoff at its 1 s ceiling
+        s = rig.nt_status()
+        err = cand(s, BLACKHOLE)["lastError"] or ""
+        check("timeout" in err or "unreachable" in err, f"black hole error explained: {err!r}")
+        check("refused" in (cand(s, "127.0.0.2")["lastError"] or ""), s["candidates"])
+        t0 = time.time()
+        rig.start_nt("127.0.0.2")
+        rig.wait_connected("127.0.0.2", 5)
+        t_back = time.time() - t0
+        check(t_back < 2.0, f"reconnect after the robot came back took {t_back:.2f}s")
+        METRICS["discovery_blackhole_connect_s"] = [round(t, 3) for t in times]
+        return (f"connected past a black-holed first candidate in {', '.join('%.2fs' % t for t in times)}; "
+                f"after a robot restart in {t_back:.2f}s; black-hole error: {err}")
+    finally:
+        rig.close()
+
+
+def disc_server_moves(binary, work):
+    rig = DiscoveryRig(binary, work, "disc-moves")
+    try:
+        rig.team_mode()
+        rig.candidates([f"127.0.0.2:{rig.nt_port}", f"127.0.0.3:{rig.nt_port}"])
+        rig.start_nt("127.0.0.2")
+        s = rig.wait_connected("127.0.0.2", 5)
+        c0 = s["connects"]
+        moves = []
+        for src, dst in (("127.0.0.2", "127.0.0.3"), ("127.0.0.3", "127.0.0.2"), ("127.0.0.2", "127.0.0.3")):
+            rig.stop_nt(src)
+            rig.start_nt(dst)
+            t0 = time.time()
+            s = rig.wait_connected(dst, 8)
+            moves.append(time.time() - t0)
+            check(s["connectedAddress"] == f"{dst}:{rig.nt_port}", s)
+            check(cand(s, dst)["connected"] and not cand(s, src)["connected"], s["candidates"])
+        check(s["connects"] == c0 + 3, f"one reconnect per move ({s['connects'] - c0})")
+        # sticky: with both up, it stays on the one it has until that one fails
+        rig.start_nt("127.0.0.2")
+        time.sleep(3.0)
+        s = rig.nt_status()
+        check(s["connectedHost"] == "127.0.0.3" and s["connects"] == c0 + 3, f"stays on the connected host: {s}")
+        rig.stop_nt("127.0.0.3")
+        rig.wait_connected("127.0.0.2", 8)
+        worst = max(moves)
+        check(worst < 3.0, f"moves took {moves}")
+        return f"followed the server across 3 moves in {', '.join('%.2fs' % t for t in moves)}; sticky while connected"
+    finally:
+        rig.close()
+
+
+def disc_unresolvable(binary, work):
+    rig = DiscoveryRig(binary, work, "disc-unresolvable")
+    try:
+        # roboRIO-9999-FRC.local hangs forever (a stuck mDNS lookup), robot.local fails at once
+        r = rig.d.post("/debug/fault", {"resolver": {"hang": ["roboRIO-9999-FRC.local"], "fail": ["robot.local"],
+                                                     "map": {"robot.lan": ["127.0.0.3"]}}})
+        check(r.status_code == 200, r.text)
+        rig.start_nt("127.0.0.3")
+        rig.team_mode()
+        t0 = time.time()
+        rig.candidates([f"roboRIO-9999-FRC.local:{rig.nt_port}", f"robot.local:{rig.nt_port}",
+                        f"robot.lan:{rig.nt_port}"])
+        s = rig.wait_connected("robot.lan", 5)
+        t_conn = time.time() - t0
+        check(t_conn < 1.5, f"a hanging name delayed the connect: {t_conn:.2f}s")
+        check(s["connectedAddress"] == f"127.0.0.3:{rig.nt_port}", s)
+        time.sleep(0.5)
+        s = rig.nt_status()
+        hang_err = cand(s, "roboRIO-9999-FRC.local")["lastError"]
+        fail_err = cand(s, "robot.local")["lastError"]
+        check(hang_err and "resolving" in hang_err, s["candidates"])
+        check(fail_err and "resolve" in fail_err, s["candidates"])
+        check(cand(s, "robot.lan")["address"] == "127.0.0.3", s["candidates"])
+        lat = status_latency(rig.d)
+        check(lat < 0.5, f"API slowed down ({lat:.2f}s)")
+        # a settings change while the lookup still hangs must not block either
+        t1 = time.time()
+        r = rig.d.put("/settings", {"teamNumber": 9998})
+        check(r.status_code == 200 and time.time() - t1 < 1.0, f"settings PUT took {time.time() - t1:.2f}s")
+        # shutdown with the lookup still hanging
+        t2 = time.time()
+        rc = rig.d.stop(timeout=10)
+        t_stop = time.time() - t2
+        check(rc == 0, f"exit code {rc}")
+        check(t_stop < 3.0, f"shutdown blocked by a hung lookup: {t_stop:.2f}s")
+        return (f"connected to the third candidate in {t_conn:.2f}s while the first never resolves "
+                f"({hang_err}; {fail_err}); clean exit in {t_stop:.2f}s with the lookup still hung")
+    finally:
+        rig.close()
+
+
+def disc_timesync_follows(binary, work):
+    rig = DiscoveryRig(binary, work, "disc-timesync")
+    try:
+        # time servers on both robots' addresses, clocks 3 s apart; NT only on .3 (listed second)
+        shift = {"127.0.0.2": 0, "127.0.0.3": 3_000_000}
+        for h, sh in shift.items():
+            rig.start_udp(h, sh)
+        rig.start_nt("127.0.0.3")
+        rig.team_mode()
+        rig.candidates([f"127.0.0.2:{rig.nt_port}", f"127.0.0.3:{rig.nt_port}"])
+        rig.wait_connected("127.0.0.3", 5)
+
+        def offset_ok(host):
+            s = rig.nt_status()
+            if not (s["timeSynced"] and s["syncSource"] == "udp" and s["udpTarget"] == host):
+                return False
+            a = mono_us()
+            want = shift[host] + rig.now() - (a + mono_us()) / 2
+            return abs(s["offsetUs"] - want) < 5_000 and s
+
+        t0 = time.time()
+        s = wait_for(lambda: offset_ok("127.0.0.3"), 15, 0.05, what="UDP sync to the NT host (.3)")
+        t_a = time.time() - t0
+        off_a = s["offsetUs"]
+        p2 = rig.udp["127.0.0.2"].pings
+        time.sleep(1.0)
+        check(rig.udp["127.0.0.2"].pings == p2, "still probing the other time server while NT is up")
+        # the robot moves: NT now on .2; time sync must follow it
+        rig.stop_nt("127.0.0.3")
+        rig.start_nt("127.0.0.2")
+        rig.wait_connected("127.0.0.2", 8)
+        t1 = time.time()
+        s = wait_for(lambda: offset_ok("127.0.0.2"), 15, 0.05, what="UDP sync follows NT to .2")
+        t_b = time.time() - t1
+        check(abs((off_a - s["offsetUs"]) - 3_000_000) < 10_000, f"offset change {off_a - s['offsetUs']}")
+        return (f"synced to the NT host's time server in {t_a:.2f}s (the other answered too, 3 s off, and was "
+                f"ignored); followed the move to .2 in {t_b:.2f}s (offset -3.000 s)")
     finally:
         rig.close()
 
@@ -1461,6 +1680,10 @@ def main():
     try:
         # ---- independent daemons ---------------------------------------------------------------
         run("nt.absent: no robot at startup, robot appears later (NT sync fallback)", nt_absent, binary, work)
+        run("discovery.blackhole-first: dead first candidate does not delay the live one", disc_blackhole_first, binary, work)
+        run("discovery.server-moves: robot moves between candidates mid-run", disc_server_moves, binary, work)
+        run("discovery.unresolvable: a host name that never resolves", disc_unresolvable, binary, work)
+        run("discovery.timesync-follows: UDP time sync follows the NT host", disc_timesync_follows, binary, work)
         if any(want(n) for n in ("storage.", "power.")):
             srig = StorageRig(binary, work)
             try:

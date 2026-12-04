@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 #include <thread>
 
 #include "nt/time_sync.h"
@@ -65,19 +66,28 @@ class UdpTimeClient {
   ~UdpTimeClient() { stop(); }
   void start();
   void stop();
-  /// Host to ping (the NT server host). Thread-safe; "" disables.
-  void set_host(const std::string& host, int port = 5809);
+  /// Single host to ping. Thread-safe; "" disables.
+  void set_host(const std::string& host, int port = 5809) { set_hosts(host.empty() ? std::vector<std::string>{} : std::vector<std::string>{host}, port); }
+  /// Candidate hosts (the NT candidates). While no NT session is up, all of them are pinged and
+  /// the first that answers is used until it stays silent for 3 s.
+  void set_hosts(const std::vector<std::string>& hosts, int port = 5809);
+  /// Numeric address of the host the NT session is connected to; "" when NT is down. While set,
+  /// only this host is pinged, so time sync always follows the NT server.
+  void set_preferred(const std::string& addr);
   uint64_t pongs() const { return pongs_.load(); }
+  /// Numeric address currently used for sync ("" if none answers).
+  std::string current() const;
 
  private:
   void run();
   ClockSync& clock_;
   std::thread th_;
   std::atomic<bool> stop_{false};
-  std::mutex mu_;
-  std::string host_;
+  mutable std::mutex mu_;
+  std::vector<std::string> hosts_;
+  std::string preferred_;
+  std::string current_;
   int port_ = 5809;
-  uint64_t host_gen_ = 0;
   std::atomic<uint64_t> pongs_{0};
 };
 

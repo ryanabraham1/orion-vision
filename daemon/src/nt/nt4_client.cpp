@@ -54,11 +54,25 @@ Nt4Client::Nt4Client(ClockSync& clock, std::string client_name) : clock_(clock),
 Nt4Client::~Nt4Client() { stop(); }
 
 void Nt4Client::set_server(const std::string& host_port) {
-  std::lock_guard lk(mu_);
-  if (host_port != server_) {
-    server_ = host_port;
-    ++server_gen_;
+  if (host_port.empty()) return set_targets({}, "none");
+  std::string err;
+  auto t = discovery::parse_server(host_port, err);
+  if (!t) {
+    log::error("nt: invalid server '{}': {}", host_port, err);
+    return set_targets({}, "none");
   }
+  set_targets({*t}, "explicit");
+}
+
+void Nt4Client::set_targets(const std::vector<discovery::Target>& targets, const std::string& mode) {
+  std::lock_guard lk(mu_);
+  if (targets == targets_ && mode == mode_) return;
+  targets_ = targets;
+  mode_ = mode;
+  cand_.clear();
+  for (const auto& t : targets) cand_.push_back({t.host, t.port, "", "", 0});
+  penalty_until_.assign(targets.size(), 0);
+  ++server_gen_;
 }
 
 void Nt4Client::set_name(const std::string& client_name) {
@@ -127,6 +141,8 @@ NtStatus Nt4Client::status() const {
   std::lock_guard lk(mu_);
   NtStatus s = status_;
   s.connected = connected_;
+  s.mode = mode_;
+  s.candidates = cand_;
   return s;
 }
 
@@ -286,17 +302,21 @@ void Nt4Client::handle_binary(const uint8_t* p, size_t n) {
   }
 }
 
-void Nt4Client::session(const std::string& host, int port) {
+void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, const std::string& addr) {
   std::string chosen, err;
   std::string path;
   {
     std::lock_guard lk(mu_);
     path = "/nt/" + name_;
   }
-  if (!ws_.connect(host, port, path, {"v4.1.networktables.first.wpi.edu", "networktables.first.wpi.edu"}, 2000,
-                   chosen, err)) {
+  if (!ws_.connect_fd(fd, host, port, path, {"v4.1.networktables.first.wpi.edu", "networktables.first.wpi.edu"},
+                      handshake_timeout_ms, chosen, err)) {
     std::lock_guard lk(mu_);
-    if (status_.last_error != err) log::debug("nt: connect {}:{} failed: {}", host, port, err);
+    if (cand < cand_.size()) {
+      cand_[cand].last_error = "WebSocket upgrade: " + err;
+      penalty_until_[cand] = mono_us() + 10'000'000;
+    }
+    if (status_.last_error != err) log::debug("nt: upgrade {} ({}) failed: {}", host, addr, err);
     status_.last_error = err;
     return;
   }
@@ -310,12 +330,17 @@ void Nt4Client::session(const std::string& host, int port) {
     topics_.clear();
     status_.protocol = chosen;
     status_.last_error.clear();
+    status_.connected_host = host;
+    status_.connected_address = discovery::Target{addr, port}.str();
+    status_.server = discovery::Target{host, port}.str();
+    if (cand < cand_.size()) cand_[cand].last_error.clear();
     ++status_.connects;
   }
   clock_.on_nt_connected();
   send_time_ping();
   announce_all();   // sets connected_
-  log::info("nt: connected to {}:{} ({})", host, port, chosen == "networktables.first.wpi.edu" ? "NT4.0" : "NT4.1");
+  log::info("nt: connected to {}:{}{} ({})", host, port, host == addr ? "" : " (" + addr + ")", chosen == "networktables.first.wpi.edu" ? "NT4.0" : "NT4.1");
+  if (on_link_) on_link_(addr);
   if (on_connect_) on_connect_();
   last_ws_ping_ = mono_us();
   uint64_t gen;
@@ -348,9 +373,73 @@ void Nt4Client::session(const std::string& host, int port) {
   connected_ = false;
   ws_.close();
   clock_.on_nt_disconnected();
+  if (on_link_) on_link_("");
   log::warn("nt: disconnected from {}:{}: {}", host, port, err);
   std::lock_guard lk(mu_);
   status_.last_error = err;
+  status_.connected_host.clear();
+  status_.connected_address.clear();
+  if (cand < cand_.size()) cand_[cand].last_error = "session ended: " + err;
+}
+
+// One connect round over every candidate at once (WPILib's client also retries its whole
+// SetServerTeam list on every reconnect; connecting to all in parallel means one dead address,
+// e.g. a black-holed 10.TE.AM.2 on a USB-tethered robot, never delays a live one). Host names are
+// resolved on background threads and never block this loop. Returns true if a session ran.
+bool Nt4Client::attempt_cycle() {
+  std::vector<discovery::Target> targets;
+  std::vector<int64_t> penalty;
+  {
+    std::lock_guard lk(mu_);
+    targets = targets_;
+    penalty = penalty_until_;
+  }
+  auto& resolver = discovery::Resolver::instance();
+  const int64_t now = mono_us();
+  std::vector<std::string> resolve_err(targets.size());
+  std::vector<std::vector<std::string>> addrs(targets.size());
+  for (size_t i = 0; i < targets.size(); ++i) {
+    auto r = resolver.lookup(targets[i].host, 0);   // never waits: a hung name just stays pending
+    if (r.state == discovery::Resolver::Result::Ok) addrs[i] = r.addrs;
+    else resolve_err[i] = r.error;
+  }
+  std::vector<ConnectAttempt> attempts;
+  for (const auto& p : discovery::plan_round(targets, addrs, penalty, now))
+    attempts.push_back({p.addr, p.port, int(p.cand), ""});
+  int winner = -1;
+  int fd = attempts.empty() ? -1 : parallel_connect(attempts, connect_timeout_ms, winner, &stop_);
+  {
+    std::lock_guard lk(mu_);
+    if (targets != targets_) {   // changed meanwhile
+      if (fd >= 0) ::close(fd);
+      return false;
+    }
+    for (size_t i = 0; i < cand_.size(); ++i) {
+      if (!resolve_err[i].empty()) {
+        cand_[i].last_error = resolve_err[i];
+        cand_[i].last_attempt_us = now;
+      }
+      if (!addrs[i].empty()) cand_[i].address = addrs[i].front();
+    }
+    for (const auto& a : attempts) {
+      auto& c = cand_[size_t(a.tag)];
+      c.last_attempt_us = now;
+      if (!a.error.empty()) c.last_error = a.error + " (" + a.addr + ")";
+    }
+    if (fd < 0) {
+      status_.last_error = attempts.empty() ? (targets.size() == 1 ? resolve_err[0] : "no candidate resolved yet")
+                                            : (targets.size() == 1 ? attempts[0].error : "no candidate answered");
+    }
+  }
+  if (fd < 0) {
+    if (attempts.empty())   // nothing to connect to yet (names still resolving): don't spin
+      for (int w = 0; w < 200 && !stop_; w += 20) usleep(20000);
+    return false;
+  }
+  const auto& a = attempts[size_t(winner)];
+  const size_t cand = size_t(a.tag);
+  session(fd, cand, targets[cand].host, targets[cand].port, a.addr);
+  return true;
 }
 
 void Nt4Client::run() {
@@ -358,29 +447,20 @@ void Nt4Client::run() {
   pin_current_thread(background_cpus(available_cpus()));
   int backoff_ms = 100;
   while (!stop_) {
-    std::string server;
+    bool empty;
     {
       std::lock_guard lk(mu_);
-      server = server_;
+      empty = targets_.empty();
+      status_.mode = mode_;
+      if (!connected_ && !targets_.empty()) status_.server = targets_.front().str();
+      if (targets_.empty()) status_.server.clear();
     }
-    if (server.empty()) {
+    if (empty) {
       usleep(100000);
       continue;
     }
-    std::string host = server;
-    int port = 5810;
-    auto colon = server.rfind(':');
-    if (colon != std::string::npos && server.find(':') == colon) {
-      host = server.substr(0, colon);
-      port = std::atoi(server.c_str() + colon + 1);
-      if (port <= 0 || port > 65535) port = 5810;
-    }
-    {
-      std::lock_guard lk(mu_);
-      status_.server = host + ":" + std::to_string(port);
-    }
     const int64_t t0 = mono_us();
-    session(host, port);
+    attempt_cycle();
     if (mono_us() - t0 > 5'000'000) backoff_ms = 100;   // was a real session: retry quickly
     for (int waited = 0; waited < backoff_ms && !stop_; waited += 20) usleep(20000);
     backoff_ms = std::min(backoff_ms * 2, 1000);

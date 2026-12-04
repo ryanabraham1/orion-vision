@@ -13,6 +13,7 @@
 
 #include "json.hpp"
 #include "nt/clock_sync.h"
+#include "nt/discovery.h"
 #include "nt/websocket.h"
 
 namespace hyperion {
@@ -51,9 +52,22 @@ class NtBatch {
   std::vector<uint8_t> buf_;
 };
 
+/// Per-candidate discovery state (status API).
+struct NtCandidate {
+  std::string host;
+  int port = 0;
+  std::string address;           // last resolved numeric address ("" unresolved)
+  std::string last_error;        // why the last attempt failed ("" = none / connected)
+  int64_t last_attempt_us = 0;   // mono time of the last attempt, 0 = never
+};
+
 struct NtStatus {
   bool connected = false;
-  std::string server;            // host:port currently targeted
+  std::string server;            // host:port currently targeted (connected or first candidate)
+  std::string mode;              // "team" | "explicit" | "none"
+  std::vector<NtCandidate> candidates;
+  std::string connected_host;    // candidate host of the current session ("" when disconnected)
+  std::string connected_address; // numeric address:port of the current session
   std::string protocol;          // negotiated subprotocol
   std::string last_error;
   uint64_t connects = 0, malformed = 0, sent_frames = 0, dropped_frames = 0;
@@ -66,8 +80,11 @@ class Nt4Client {
   Nt4Client(ClockSync& clock, std::string client_name);
   ~Nt4Client();
 
-  /// Server host ("10.TE.AM.2", "robot.local", "127.0.0.1", "host:port"). "" = idle.
+  /// Single explicit server ("10.TE.AM.2", "robot.local", "host:port", "[v6]:port"). "" = idle.
   void set_server(const std::string& host_port);
+  /// Candidate servers, all tried at once on every (re)connect attempt; the first that answers
+  /// wins and is kept until the session fails. `mode` is reported in the status ("team" ...).
+  void set_targets(const std::vector<discovery::Target>& targets, const std::string& mode);
   /// Changes the client identity (`/nt/<name>`); reconnects if it differs.
   void set_name(const std::string& client_name);
   void start();
@@ -84,6 +101,12 @@ class Nt4Client {
   NtStatus status() const;
   /// Called (I/O thread) right after each (re)connect, after publishes are re-announced.
   void on_connect(std::function<void()> f) { on_connect_ = std::move(f); }
+  /// Called (I/O thread) with the numeric address of the server on connect, "" on disconnect.
+  void on_link(std::function<void(const std::string& addr)> f) { on_link_ = std::move(f); }
+  /// Per-attempt TCP connect timeout (all candidates are attempted in parallel).
+  int connect_timeout_ms = 500;
+  /// WebSocket upgrade timeout once TCP is connected.
+  int handshake_timeout_ms = 1500;
 
   /// Testing hook: max time with no bytes received before declaring the link dead.
   int64_t rx_timeout_us = 3'000'000;
@@ -99,7 +122,8 @@ class Nt4Client {
     Callback cb;
   };
   void run();
-  void session(const std::string& host, int port);
+  void session(int fd, size_t cand, const std::string& host, int port, const std::string& addr);
+  bool attempt_cycle();   // one parallel connect round; true if a session ran
   void handle_text(const uint8_t* p, size_t n);
   void handle_binary(const uint8_t* p, size_t n);
   void send_time_ping();
@@ -112,13 +136,17 @@ class Nt4Client {
   std::atomic<bool> stop_{false};
   std::atomic<bool> connected_{false};
   mutable std::mutex mu_;   // pubs_, subs_, status_, server_
-  std::string server_;
+  std::vector<discovery::Target> targets_;
+  std::string mode_ = "none";
+  std::vector<NtCandidate> cand_;
+  std::vector<int64_t> penalty_until_;   // handshake failures: skip while others remain
   uint64_t server_gen_ = 0;
   std::vector<Pub> pubs_;
   std::vector<Sub> subs_;
   NtStatus status_;
   std::map<int64_t, std::pair<std::string, std::string>> topics_;   // server topic id -> (name, type)
   std::function<void()> on_connect_;
+  std::function<void(const std::string&)> on_link_;
   int64_t last_ping_ = 0, last_ws_ping_ = 0;
   std::vector<uint8_t> scratch_;
 };

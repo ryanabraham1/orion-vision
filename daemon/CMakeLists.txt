@@ -105,6 +105,7 @@ add_library(hyperiond_core STATIC
   ${HD_SRC}/pose/ippe.cpp
   ${HD_SRC}/pose/pose_solver.cpp
   ${HD_SRC}/nt/msgpack.cpp
+  ${HD_SRC}/nt/discovery.cpp
   ${HD_SRC}/nt/websocket.cpp
   ${HD_SRC}/nt/time_sync.cpp
   ${HD_SRC}/nt/clock_sync.cpp

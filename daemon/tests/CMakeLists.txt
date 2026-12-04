@@ -9,6 +9,7 @@ add_executable(test_daemon
   test_v4l2_logic.cpp
   test_record.cpp
   test_misc.cpp
+  test_discovery.cpp
 )
 target_include_directories(test_daemon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/doctest)
 target_link_libraries(test_daemon PRIVATE hyperiond_core)

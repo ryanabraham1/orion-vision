@@ -80,6 +80,23 @@ TEST_CASE("config: strict validation names the field") {
   j = to_json(Settings{});
   j["ntServer"] = "robot.local; rm -rf /";
   CHECK_THROWS_AS(settings_from_json(j), ConfigError);
+  j["ntServer"] = "10.02.054.2";   // decimal, not octal; stored normalised
+  CHECK(settings_from_json(j).nt_server == std::optional<std::string>("10.2.54.2"));
+  j["ntServer"] = " roboRIO-254-FRC.local:5810 ";
+  CHECK(settings_from_json(j).nt_server == std::optional<std::string>("roboRIO-254-FRC.local"));
+  j["ntServer"] = "[::1]:5811";
+  CHECK(settings_from_json(j).nt_server == std::optional<std::string>("[::1]:5811"));
+  j["ntServer"] = "";
+  CHECK_FALSE(settings_from_json(j).nt_server);
+  j["ntServer"] = "10.2.54.256";
+  CHECK_THROWS_WITH_AS(settings_from_json(j), doctest::Contains("ntServer"), ConfigError);
+  j["ntServer"] = "fe80::1";
+  CHECK_THROWS_WITH_AS(settings_from_json(j), doctest::Contains("brackets"), ConfigError);
+  j = to_json(Settings{});
+  j["teamNumber"] = 0;
+  CHECK_THROWS_AS(settings_from_json(j), ConfigError);
+  j["teamNumber"] = 25599;
+  CHECK(settings_from_json(j).team_number == std::optional<int>(25599));
   CHECK(valid_camera_id("usb-0-1-1.0"));
   CHECK_FALSE(valid_camera_id("../x"));
   CHECK_FALSE(valid_camera_id(""));

@@ -46,6 +46,22 @@ type Status = {
     lastError: string | null;     // why the last connection attempt / session ended
     connects: number; malformed: number;   // sessions established; malformed messages dropped
     udpAlive: boolean;            // the UDP time server answered in the last 3 s
+    // additive, robot discovery:
+    discovery: "explicit" | "team" | "none" | string;   // "explicit" = ntServer set; "team" = candidate
+                                  // list from teamNumber (see Settings.teamNumber); "none" = neither set
+    candidates: {                 // every server tried, in order ([] when "none"); one entry for "explicit"
+      host: string;               // as configured / generated, e.g. "roboRIO-254-FRC.local"
+      port: number;
+      address: string | null;     // last resolved numeric address
+      connected: boolean;
+      lastError: string | null;   // why the last attempt at this candidate failed (resolve failure,
+                                  // "resolving (no answer yet)", connect refused / timeout, upgrade failure)
+      lastAttemptAgeMs: number | null;
+    }[];
+    connectedHost: string | null;     // candidate host of the current session
+    connectedAddress: string | null;  // "addr:port" actually connected ("[v6]:port" for IPv6)
+    udpTarget: string | null;         // address the UDP time sync currently talks to: the NT host while
+                                      // NT is connected, otherwise the candidate that answered
   };
   system: {
     cpuTempC: number | null; cpuLoad: number[];   // per core, 0..1
@@ -159,8 +175,18 @@ type FrameResult = {
 };
 
 type Settings = {
-  teamNumber: number | null;
-  ntServer: string | null;                // overrides teamNumber when set
+  teamNumber: number | null;              // 1..25599. With no ntServer, every reconnect attempt tries
+                                          // WPILib's SetServerTeam candidates in parallel: 10.TE.AM.2,
+                                          // 172.22.11.2, roboRIO-TEAM-FRC.local, roboRIO-TEAM-FRC.lan,
+                                          // roboRIO-TEAM-FRC.frc-field.local (2026 list), then 172.26.0.1,
+                                          // 172.27.0.1, 172.30.0.1, robot.local (added by the 2027 list);
+                                          // the first to answer wins and is kept until it fails.
+  ntServer: string | null;                // overrides teamNumber when set (null or "" = use teamNumber):
+                                          // "host", "a.b.c.d", "[v6]", each with optional ":port"
+                                          // (default 5810). Stored normalised: IPv4 leading zeros are
+                                          // decimal ("10.02.54.2" -> "10.2.54.2", never octal) and a
+                                          // default ":5810" is dropped. Malformed values (bad octet or
+                                          // port, invalid host name characters, unbracketed IPv6) -> 400.
   hostname: string;                       // device name: NT client identity `hyperion-<hostname>` (applied
                                           // immediately, NT reconnects). It does NOT change the OS hostname
                                           // (Status.hostname), which needs root and is set by the OS image.
@@ -275,4 +301,8 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
   fpsDivisor?, corrupt?: "none"|"corrupt"|"truncate"|"zero"|"wrongsize", corruptEvery?,
   corruptCount?, timestamps?: "none"|"zero"|"backwards"|"jump", timestampJumpUs?, failOpen?,
   failControls?, extraDelayMs?, identity?: { name?, usbPath? }, storage?: { enospc?: boolean,
-  diskFreeMb?: number | null }, clearAll?: boolean }`. Used by `daemon/tests/faults.py`.
+  diskFreeMb?: number | null }, clearAll?: boolean, nt?: { candidates: string[] | null },
+  resolver?: { hang?: string[], fail?: string[], map?: { [name: string]: string[] } } | null }`.
+  `nt.candidates` replaces the team-number candidate list (`discovery: "team-test"`; null restores
+  it); `resolver` makes the named hosts hang forever, fail, or resolve to the given addresses
+  (null removes the override). Used by `daemon/tests/faults.py`.

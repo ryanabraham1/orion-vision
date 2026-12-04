@@ -6,11 +6,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "core/log.h"
 #include "core/threads.h"
 #include "core/time.h"
+#include "nt/discovery.h"
 
 namespace hyperion {
 
@@ -144,13 +146,20 @@ void UdpTimeClient::stop() {
   if (th_.joinable()) th_.join();
 }
 
-void UdpTimeClient::set_host(const std::string& host, int port) {
+void UdpTimeClient::set_hosts(const std::vector<std::string>& hosts, int port) {
   std::lock_guard lk(mu_);
-  if (host != host_ || port != port_) {
-    host_ = host;
-    port_ = port;
-    ++host_gen_;
-  }
+  hosts_ = hosts;
+  port_ = port;
+}
+
+void UdpTimeClient::set_preferred(const std::string& addr) {
+  std::lock_guard lk(mu_);
+  preferred_ = addr;
+}
+
+std::string UdpTimeClient::current() const {
+  std::lock_guard lk(mu_);
+  return current_;
 }
 
 static void put_le64(uint8_t* p, int64_t v) {
@@ -165,66 +174,91 @@ static int64_t get_le64(const uint8_t* p) {
 void UdpTimeClient::run() {
   set_thread_name("hy-udptime");
   pin_current_thread(background_cpus(available_cpus()));
-  int fd = -1;
-  uint64_t gen = UINT64_MAX;
-  sockaddr_storage addr{};
-  socklen_t addrlen = 0;
-  int64_t next_ping = 0, next_resolve = 0;
+  // IPv4 only: the robot time server binds IPv4 (roboRIO / SystemCore addresses are IPv4).
+  int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (fd < 0) {
+    log::error("udp time sync: socket: {}", std::strerror(errno));
+    return;
+  }
+  auto& resolver = discovery::Resolver::instance();
+  std::string locked;                 // address that answered while NT was down
+  int64_t locked_last_rx = 0;
+  std::string last_target;
+  int64_t next_ping = 0;
   while (!stop_) {
-    std::string host;
+    std::vector<std::string> hosts;
+    std::string preferred;
     int port;
-    uint64_t g;
     {
       std::lock_guard lk(mu_);
-      host = host_;
+      hosts = hosts_;
+      preferred = preferred_;
       port = port_;
-      g = host_gen_;
     }
+    if (in_addr tmp; !preferred.empty() && inet_pton(AF_INET, preferred.c_str(), &tmp) != 1)
+      preferred.clear();   // NT reached over IPv6: the time server is IPv4-only, search the candidates
     const int64_t now = mono_us();
-    if (host.empty()) {
-      if (fd >= 0) ::close(fd);
-      fd = -1;
-      usleep(100000);
-      continue;
-    }
-    if (g != gen || (fd < 0 && now >= next_resolve)) {
-      if (fd >= 0) ::close(fd);
-      fd = -1;
-      gen = g;
-      addrinfo hints{};
-      hints.ai_family = AF_INET;
-      hints.ai_socktype = SOCK_DGRAM;
-      addrinfo* res = nullptr;
-      if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) == 0 && res) {
-        std::memcpy(&addr, res->ai_addr, res->ai_addrlen);
-        addrlen = socklen_t(res->ai_addrlen);
-        fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        freeaddrinfo(res);
-      } else {
-        next_resolve = now + 2'000'000;
-        usleep(200000);
-        continue;
+    if (!locked.empty() && now - locked_last_rx > 3'000'000) locked.clear();
+    // Who to ping: the NT server's address; else the host that answered; else every candidate.
+    std::vector<std::string> targets;
+    if (!preferred.empty()) targets = {preferred};
+    else if (!locked.empty()) targets = {locked};
+    else
+      for (const auto& h : hosts) {
+        auto r = resolver.lookup(h, 0);   // never blocks
+        for (const auto& a : r.addrs) {
+          in_addr tmp;
+          if (inet_pton(AF_INET, a.c_str(), &tmp) == 1 && std::find(targets.begin(), targets.end(), a) == targets.end())
+            targets.push_back(a);
+        }
       }
+    const std::string active = !preferred.empty() ? preferred : locked;
+    if (active != last_target) {
+      last_target = active;
+      next_ping = 0;   // new host: ping right away
+      std::lock_guard lk(mu_);
+      current_ = active;
     }
-    if (fd < 0) {
+    if (targets.empty()) {
       usleep(100000);
       continue;
     }
     if (now >= next_ping) {
       uint8_t ping[16] = {'H', 'Y', 'T', 'S', 1, 1, 0, 0};
-      put_le64(ping + 8, mono_us());
-      ::sendto(fd, ping, sizeof ping, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&addr), addrlen);
-      next_ping = now + clock_.udp_interval_us();
+      for (const auto& t : targets) {
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(uint16_t(port));
+        if (inet_pton(AF_INET, t.c_str(), &sa.sin_addr) != 1) continue;
+        put_le64(ping + 8, mono_us());
+        ::sendto(fd, ping, sizeof ping, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&sa), sizeof sa);
+      }
+      // searching (no host yet): probe every 250 ms
+      next_ping = now + (active.empty() ? 250'000 : clock_.udp_interval_us());
     }
     pollfd p{fd, POLLIN, 0};
     int wait_ms = int(std::max<int64_t>(1, std::min<int64_t>(100, (next_ping - mono_us()) / 1000)));
     if (::poll(&p, 1, wait_ms) <= 0) continue;
     for (;;) {
       uint8_t buf[64];
-      ssize_t n = ::recv(fd, buf, sizeof buf, MSG_DONTWAIT);
+      sockaddr_in from{};
+      socklen_t fl = sizeof from;
+      ssize_t n = ::recvfrom(fd, buf, sizeof buf, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &fl);
       const int64_t t_recv = mono_us();
       if (n < 0) break;
       if (n != 32 || std::memcmp(buf, "HYTS", 4) != 0 || buf[4] != 1 || buf[5] != 2) continue;   // ignore junk
+      char fa[INET_ADDRSTRLEN] = {};
+      inet_ntop(AF_INET, &from.sin_addr, fa, sizeof fa);
+      const std::string src = fa;
+      if (!preferred.empty() && src != preferred) continue;   // a reply from another host: not ours
+      if (preferred.empty()) {
+        if (locked.empty()) {
+          locked = src;
+          log::info("udp time sync: robot time server answered at {}", src);
+        }
+        if (src != locked) continue;
+        locked_last_rx = t_recv;
+      }
       SyncSample s;
       s.t_send_local = get_le64(buf + 8);
       s.server_time = get_le64(buf + 16);
@@ -235,7 +269,7 @@ void UdpTimeClient::run() {
       pongs_.fetch_add(1);
     }
   }
-  if (fd >= 0) ::close(fd);
+  ::close(fd);
 }
 
 }  // namespace hyperion

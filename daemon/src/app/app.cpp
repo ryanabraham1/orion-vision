@@ -49,21 +49,7 @@ std::vector<EventBus::Event> EventBus::since(uint64_t after, std::chrono::millis
 
 // ---- helpers ---------------------------------------------------------------------------------------
 
-std::string team_to_address(int team) {
-  if (team < 1 || team > 25599) return "";
-  return "10." + std::to_string(team / 100) + "." + std::to_string(team % 100) + ".2";
-}
-
-static std::string host_of(const std::string& host_port) {
-  // "host", "host:port", "[v6]:port"
-  if (!host_port.empty() && host_port[0] == '[') {
-    auto e = host_port.find(']');
-    return e == std::string::npos ? host_port : host_port.substr(1, e - 1);
-  }
-  auto c = host_port.find(':');
-  if (c != std::string::npos && host_port.find(':', c + 1) == std::string::npos) return host_port.substr(0, c);
-  return host_port;
-}
+std::string team_to_address(int team) { return discovery::team_to_address(team); }
 
 // ---- app -------------------------------------------------------------------------------------------
 
@@ -105,6 +91,8 @@ bool App::start(std::string& err) {
   hnt_ = std::make_unique<HyperionNt>(*nt_, clock_);
   hnt_->setup(HYPERION_VERSION);
   udp_ = std::make_unique<UdpTimeClient>(clock_);
+  // UDP time sync follows the host the NT session is connected to.
+  nt_->on_link([this](const std::string& addr) { udp_->set_preferred(addr); });
   udp_->start();
   nt_->start();
   apply_settings();
@@ -137,23 +125,59 @@ void App::stop() {
 
 std::string App::nt_server_target() const { return nt_target_; }
 
+void App::set_test_candidates(std::optional<std::vector<discovery::Target>> c) {
+  {
+    std::lock_guard lk(cams_mu_);
+    test_candidates_ = std::move(c);
+  }
+  apply_settings();
+}
+
 void App::apply_settings(bool reload_layout) {
   Settings s = config_->settings();
-  std::string target;
-  if (s.nt_server && !s.nt_server->empty()) target = *s.nt_server;
-  else if (s.team_number) target = team_to_address(*s.team_number);
+  // Robot discovery: an explicit ntServer wins; otherwise the team number gives WPILib's
+  // candidate list (see nt/discovery.cpp), all tried in parallel on every reconnect attempt.
+  std::vector<discovery::Target> targets;
+  std::string mode = "none";
+  if (s.nt_server && !s.nt_server->empty()) {
+    std::string err;
+    if (auto t = discovery::parse_server(*s.nt_server, err)) {
+      targets = {*t};
+      mode = "explicit";
+    } else {
+      log::error("ntServer '{}' is invalid ({}); not connecting", *s.nt_server, err);
+    }
+  } else if (s.team_number) {
+    targets = discovery::team_targets(*s.team_number);
+    mode = "team";
+    std::lock_guard lk(cams_mu_);
+    if (test_candidates_) {
+      targets = *test_candidates_;
+      mode = "team-test";
+    }
+  }
   // settings.hostname is the device name: it sets the NT client identity hyperion-<name> (applied
   // live, reconnecting). The OS hostname (status.hostname) is not changed: that needs root and
   // belongs to the OS image.
   nt_->set_name("hyperion-" + (s.hostname.empty() ? hostname() : s.hostname));
-  if (target != nt_target_) {
-    log::info("NT server: {}", target.empty() ? "(none configured)" : target);
-    nt_target_ = target;
-    nt_->set_server(target);
+  std::string target_key = mode;
+  for (const auto& t : targets) target_key += " " + t.str();
+  if (target_key != nt_target_) {
+    if (targets.empty()) log::info("NT server: (none configured)");
+    else if (mode == "explicit") log::info("NT server: {}", targets[0].str());
+    else {
+      std::string list;
+      for (const auto& t : targets) list += (list.empty() ? "" : ", ") + t.host;
+      log::info("NT server candidates (team {}): {}", s.team_number ? *s.team_number : 0, list);
+    }
+    nt_target_ = target_key;
+    nt_->set_targets(targets, mode);
     // Test-only override of the UDP time-server port (the spec port is 5809).
     int udp_port = 5809;
     if (const char* e = std::getenv("HYPERION_TIMESYNC_PORT")) udp_port = std::clamp(std::atoi(e), 1, 65535);
-    udp_->set_host(target.empty() ? "" : host_of(target), udp_port);
+    std::vector<std::string> hosts;
+    for (const auto& t : targets) hosts.push_back(t.host);
+    udp_->set_hosts(hosts, udp_port);
   }
   recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality);
   std::string ln = s.field_layout.empty() ? FieldLayoutStore::kDefault : s.field_layout;
@@ -323,6 +347,18 @@ json App::status_json() {
     }
   }
   NtStatus ns = nt_->status();
+  const std::string udp_target = udp_->current();
+  json cands = json::array();
+  {
+    const int64_t now_us = mono_us();
+    for (const auto& c : ns.candidates)
+      cands.push_back({{"host", c.host},
+                       {"port", c.port},
+                       {"address", c.address.empty() ? json(nullptr) : json(c.address)},
+                       {"connected", !ns.connected_host.empty() && c.host == ns.connected_host && ns.connected},
+                       {"lastError", c.last_error.empty() ? json(nullptr) : json(c.last_error)},
+                       {"lastAttemptAgeMs", c.last_attempt_us ? json((now_us - c.last_attempt_us) / 1000) : json(nullptr)}});
+  }
   ClockState cs = clock_.state();
   Settings s = config_->settings();
   SystemInfo si;
@@ -345,7 +381,7 @@ json App::status_json() {
       {"simdBackend", Detector::simd_backend()},
       {"nt",
        {{"connected", ns.connected},
-        {"server", nt_target_},
+        {"server", ns.server},
         {"teamNumber", s.team_number ? json(*s.team_number) : json(nullptr)},
         {"timeSynced", cs.synced},
         {"syncSource", cs.source == SyncSource::None ? json(nullptr) : json(sync_source_name(cs.source))},
@@ -358,7 +394,12 @@ json App::status_json() {
         {"lastError", ns.last_error.empty() ? json(nullptr) : json(ns.last_error)},
         {"connects", ns.connects},
         {"malformed", ns.malformed},
-        {"udpAlive", cs.udp_alive}}},
+        {"udpAlive", cs.udp_alive},
+        {"discovery", ns.mode},
+        {"candidates", cands},
+        {"connectedHost", ns.connected_host.empty() ? json(nullptr) : json(ns.connected_host)},
+        {"connectedAddress", ns.connected_address.empty() ? json(nullptr) : json(ns.connected_address)},
+        {"udpTarget", udp_target.empty() ? json(nullptr) : json(udp_target)}}},
       {"system",
        {{"cpuTempC", si.cpu_temp_c ? json(*si.cpu_temp_c) : json(nullptr)},
         {"cpuLoad", si.cpu_load},
