@@ -106,6 +106,33 @@ type CameraStatus = {
   counters: { framesCaptured: number; framesProcessed: number; corruptFrames: number; badTimestamps: number;
               reconnects: number; stalls: number; published: number };
   decoder: string;            // JPEG decoder backend, e.g. "libjpeg-turbo" ("mpp" if a hardware decoder is added)
+  tracking: TrackingStatus;   // additive: temporal tag tracking (see CameraConfig.tracking)
+};
+
+// additive. Rates / fractions / percentiles are over the frames of the last 1 s (detectUs: last
+// 5 s), null when there were none (camera not streaming).
+type TrackingStatus = {
+  enabled: boolean;                       // = config.tracking.enabled
+  mode: "full" | "tracked" | "fallback_full" | null;   // how the latest frame was processed
+  lastFallbackReason: "disabled" | "unsupported" | "first_frame" | "size_changed" | "time_gap" |
+      "time_backwards" | "no_tracks" | "interval" | "too_many_rois" | "roi_area" | "tag_lost" |
+      "not_provable" | string | null;     // why the most recent full / fallback_full frame ran in full
+  trackedFraction: number | null;         // frames with mode "tracked" / all frames
+  meanPixelFraction: number | null;       // pixels the detector processed / image pixels (1 = full frame;
+                                          // > 1 possible on fallback_full frames)
+  numTracks: number;                      // tags tracked after the latest frame
+  fullScansPerS: number | null;           // frames with mode full or fallback_full, per second
+  newTags: number;                        // tags first found (not tracked before), since the stream started
+  resets: number;                         // tracking resets by the daemon since the stream started
+  lastResetReason: string | null;         // "stream_start" | "reconnect" | "mode_change" | "controls" |
+                                          // "frame_gap" | "clock_step" | "calibration" | "allowed_ids" |
+                                          // "detector_config" | "tracking_config" | …
+  detectUs: {                             // detector wall time per frame by mode (whole call, including a
+                                          // fallback's window attempt + full re-run)
+    full: { p50: number; p99: number; n: number } | null;
+    tracked: { p50: number; p99: number; n: number } | null;
+    fallbackFull: { p50: number; p99: number; n: number } | null;
+  };
 };
 
 type VideoMode = { width: number; height: number; fps: number; format: "MJPG"|"YUYV"|"GREY"|"NV12"|"UYVY"|string };
@@ -147,6 +174,25 @@ type CameraConfig = {
     maxTagDistanceM: number;
   };
   stream: { maxFps: number; scale: number; quality: number; overlay: boolean };
+  // additive: temporal tag tracking. Results are identical to full-frame detection for every tag
+  // already being tracked; only the first sighting of a NEW tag can come a few frames later. A
+  // config without this object loads with the defaults below. Applied live (no stream restart;
+  // tracking restarts with a full scan). Out-of-range values -> 400 naming the field.
+  tracking: {
+    enabled: boolean;                     // the user-facing switch (default true); false = every
+                                          // frame is a full-frame detect, exactly as before
+    // advanced tuning (defaults come from the detector library and may change):
+    fullScanInterval: number;             // 0..10000 frames between forced full scans; 0 = none (default 0)
+    scanBands: number;                    // 0..64 rotating bands scanned on tracked frames; 0 = off (default 4)
+    bandOverlapPx: number;                // 0..4096 (default 192)
+    roiMargin: number;                    // 0..10, window margin in tag sides (default 0.5)
+    velocityMargin: number;               // 0..10, window margin in predicted motion (default 1.5)
+    minRoiPx: number;                     // 8..4096 minimum window side in px (default 64)
+    maxRois: number;                      // 1..256 windows before a full scan is used instead (default 32)
+    maxRoiAreaFraction: number;           // 0.01..1 window area fraction above which a full scan is used (default 0.6)
+    maxFrameGapUs: number;                // 1000..10000000 capture-time gap that forces a full scan (default 100000)
+    maxMissedFrames: number;              // 0..1000 frames a vanished tag keeps its window (default 3)
+  };
 };
 
 type Camera = { id: string; status: CameraStatus; config: CameraConfig;
@@ -172,6 +218,8 @@ type FrameResult = {
                // (headingConstrained / ambiguity / stdDevs [x m, y m, θ rad] are additive)
   timingsUs: { decode: number; detect: number; pose: number; total: number };
   captureServerTimeUs: number; timeSynced: boolean;   // additive: robot-time capture stamp (as on NT)
+  trackingMode: "full" | "tracked" | "fallback_full";   // additive: how this frame was detected
+  pixelFraction: number;                  // additive: detector pixels / image pixels for this frame
 };
 
 type Settings = {

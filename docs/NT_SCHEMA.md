@@ -80,6 +80,7 @@ length does not match or whose version is unknown.
 | `/orion/<cam>/fps` | `double` | 5 Hz |
 | `/orion/<cam>/latency_ms` | `double` | capture → publish, 5 Hz |
 | `/orion/<cam>/connected` | `boolean` | |
+| `/orion/<cam>/tracking_mode` | `string` | every processed frame: `"full"`, `"tracked"` or `"fallback_full"` (temporal tag tracking; see `docs/API.md` `TrackingStatus`) |
 | `/orion/<cam>/recording/frame_index` | `int` | every recorded frame, capture-timestamped |
 | `/orion/<cam>/recording/file` | `string` | basename of the current recording, `""` when idle |
 | `/orion/status/version` | `string` | |
