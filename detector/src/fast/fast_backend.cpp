@@ -350,7 +350,7 @@ class FastBackend final : public Backend {
     t.num_quads = static_cast<uint32_t>(qidx_.size());
     t.quads_us = us_since(t0);
 
-    // 8. refine + decode (+ sub-pixel)
+    // 8. refine + decode
     t0 = Clock::now();
     const int nq = static_cast<int>(qidx_.size());
     dets_.reserve_discard(static_cast<size_t>(nq) + 1);
@@ -370,7 +370,6 @@ class FastBackend final : public Backend {
         if (!ds.ok) continue;
         // Upstream (+0.5) -> OpenCV convention, then into full-image coordinates.
         to_opencv(ds.d, ox, oy);
-        if (dp_.subpixel_refine) subpixel_refine_detection(Img{img.data, img.width, img.height, img.stride}, *fam_, ds.d);
       }
     });
     t.decode_us = us_since(t0);
@@ -385,6 +384,16 @@ class FastBackend final : public Backend {
       dedup_detections(tmp_);
       out.resize(first);
       out.insert(out.end(), tmp_.begin(), tmp_.end());
+    }
+
+    // 10. sub-pixel refinement of the surviving detections (independent per tag)
+    if (dp_.subpixel_refine && out.size() > first) {
+      t0 = Clock::now();
+      const Img fim{img.data, img.width, img.height, img.stride};
+      Detection* d0 = out.data() + first;
+      pool_.run(static_cast<int>(out.size() - first),
+                [&](int task, int) { subpixel_refine_detection(fim, *fam_, d0[task]); });
+      t.refine_us = us_since(t0);
     }
   }
 
