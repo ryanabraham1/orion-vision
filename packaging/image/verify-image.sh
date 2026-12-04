@@ -24,13 +24,15 @@ done
 . "$META"
 IMG="$(realpath "$IMG")"; TARBALL="$(realpath "$TARBALL")"
 W="$(mktemp -d)"; R="$W/root"; mkdir -p "$R" "$W/rel"
-LOOP=""; PORT=15800; OPID=""
+LOOP=""; LOOP2=""; PORT=15800; OPID=""
 tar -xzf "$TARBALL" -C "$W/rel"; REL="$(dirname "$(find "$W/rel" -maxdepth 2 -name install.sh | head -1)")"
 EXPECT_VER="$(tr -d '[:space:]' < "$REL/VERSION")"; EXPECT_VER="${EXPECT_VER#v}"
 
 cleanup() {
   set +e
   [ -n "$OPID" ] && kill "$OPID" 2>/dev/null
+  mountpoint -q "$W/card" && { for i in 1 2 3 4 5; do umount -R "$W/card" 2>/dev/null && break; sleep 1; done; umount -Rl "$W/card" 2>/dev/null; }
+  [ -n "$LOOP2" ] && losetup -d "$LOOP2"
   mountpoint -q "$R" && { for i in 1 2 3 4 5; do umount -R "$R" 2>/dev/null && break; sleep 1; done; umount -Rl "$R" 2>/dev/null; }
   [ -n "$LOOP" ] && losetup -d "$LOOP"
   rm -rf "$W"
@@ -181,6 +183,7 @@ c_netplan() {
   echo "default = DHCP + IPv4 link-local; 'orion-set-ip 1234' = 10.12.34.11/24 via 10.12.34.1 (netplan generate ok)"
 }
 check "netplan generate: DHCP and team-1234 static" c_netplan
+for m in dhcp 1234; do echo "  networkd config generated for '$m':"; sed 's/^/    | /' "$R"/tmp/np-$m/run/systemd/network/*.network; done
 check "mDNS: avahi only (resolved mDNS off), service file" sh -c "grep -q 'MulticastDNS=no' '$R/etc/systemd/resolved.conf.d/10-orion.conf' && grep -q '_http._tcp' '$R/etc/avahi/services/orion.service' && test -x '$R/usr/sbin/avahi-daemon' && echo ok"
 check "Wi-Fi/Bluetooth blacklisted + rfkill unit" sh -c "grep -q 'blacklist brcmfmac' '$R/etc/modprobe.d/orion-no-radio.conf' && grep -q 'rfkill block' '$R/etc/systemd/system/orion-radio-off.service' && echo ok"
 
@@ -210,6 +213,39 @@ check "orion-set-ip helper installed" test -x "$R/usr/local/sbin/orion-set-ip"
 check "v4l2-ctl installed" test -x "$R/usr/bin/v4l2-ctl"
 c_free() { local kb; kb="$(df --output=avail -k "$R" | tail -1)"; [ "$kb" -ge 102400 ] && echo "$((kb/1024)) MiB free on the root filesystem (image headroom)" || { echo "only $((kb/1024)) MiB free"; return 1; }; }
 check "free space on root filesystem >= 100 MiB" c_free
+
+
+# ------------------------------------------------------------------ first-boot expansion, simulated
+echo "== first-boot root expansion (simulated on a 16 GiB 'card')"
+# Runs the image's own /usr/lib/armbian/armbian-resize-filesystem (the script its systemd unit runs at
+# boot) inside a chroot of a copy of the image that was stretched to 16 GiB, then checks the result.
+c_expand() {
+  local card="$W/card.img" C="$W/card" cap=$((16 * 1024 * 1024 * 1024)) i
+  mkdir -p "$C"
+  cp --sparse=always "$IMG" "$card" && truncate -s "$cap" "$card" || return 1
+  LOOP2="$(losetup -P -f --show "$card")"; udevadm settle 2>/dev/null; [ -b "${LOOP2}p1" ] || { sleep 1; partprobe "$LOOP2" 2>/dev/null; }
+  mount "${LOOP2}p1" "$C" || return 1
+  mount -t proc proc "$C/proc"; mount --rbind /sys "$C/sys"; mount --make-rslave "$C/sys"
+  mount --rbind /dev "$C/dev"; mount --make-rslave "$C/dev"; mount -t tmpfs tmpfs "$C/run"; mount -t tmpfs tmpfs "$C/tmp"
+  local log="$W/expand.log" rc=0
+  chroot "$C" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /usr/lib/armbian/armbian-resize-filesystem start > "$log" 2>&1 || rc=$?
+  local again=no; [ -e "$C/run/resize2fs-reboot" ] && again=yes
+  sed 's/^/    | /' "$log" | tail -25 > "$W/expand.tail"
+  sync; umount -R "$C"; sleep 1; partprobe "$LOOP2" 2>/dev/null
+  [ "$rc" = 0 ] || { echo "armbian-resize-filesystem exited $rc"; tail -5 "$log"; return 1; }
+  sfdisk --verify "$card" >/dev/null 2>&1 || { echo "partition table invalid after expansion"; sfdisk --verify "$card" 2>&1 | tail -3; return 1; }
+  local psz bsz fsb
+  psz="$(blockdev --getsize64 "${LOOP2}p1")"
+  e2fsck -fn "${LOOP2}p1" >/dev/null 2>&1 || { echo "fsck not clean after expansion"; return 1; }
+  fsb="$(dumpe2fs -h "${LOOP2}p1" 2>/dev/null | awk -F: '/^Block count/{gsub(/ /,"",$2);print $2}')"; bsz="$(dumpe2fs -h "${LOOP2}p1" 2>/dev/null | awk -F: '/^Block size/{gsub(/ /,"",$2);print $2}')"
+  [ $(( fsb * bsz )) -gt $(( cap * 95 / 100 )) ] || { echo "filesystem only $((fsb*bsz/1048576)) MiB of $((cap/1048576)) MiB"; return 1; }
+  [ "$(sgdisk -i1 "$card" | sed -n 's/^Partition first sector: \([0-9]*\).*/\1/p')" = "$PART_START" ] || { echo "partition start moved"; return 1; }
+  [ "$(blkid -s UUID -o value "${LOOP2}p1")" = "$(blkid -s UUID -o value "$P1")" ] || { echo "filesystem UUID changed (root=UUID= would break)"; return 1; }
+  echo "root grew to $((fsb*bsz/1048576)) MiB of $((cap/1048576)) MiB; table valid, fsck clean, UUID kept; second boot needed: $again"
+}
+check "armbian-resize-filesystem on a 16 GiB card" c_expand
+[ -f "$W/expand.tail" ] && { echo "  resize log (tail):"; cat "$W/expand.tail"; }
 
 # ------------------------------------------------------------------ report
 IMGSZ="$(stat -c %s "$IMG")"; USED="$(df --output=used -k "$R" | tail -1)"

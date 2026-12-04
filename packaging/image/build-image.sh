@@ -137,21 +137,33 @@ mount -t proc proc "$MNT/proc"; mount --rbind /sys "$MNT/sys"; mount --make-rsla
 mount --rbind /dev "$MNT/dev"; mount --make-rslave "$MNT/dev"; mount -t tmpfs tmpfs "$MNT/run"
 mv -T "$MNT/etc/resolv.conf" "$MNT/etc/resolv.conf.orion-bak"
 cp -L /etc/resolv.conf "$MNT/etc/resolv.conf"
-mkdir -p "$MNT/tmp/orion-image"
-cp -r "$HERE/customize.sh" "$HERE/files" "$MNT/tmp/orion-image/"
-cp "$TARBALL" "$MNT/tmp/orion-image/release.tar.gz"
+B="$MNT/root/.orion-image-build"; mkdir -p "$B"
+cp -r "$HERE/customize.sh" "$HERE/files" "$B/"
+cp "$TARBALL" "$B/release.tar.gz"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-chroot "$MNT" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  /bin/bash /tmp/orion-image/customize.sh --tarball /tmp/orion-image/release.tar.gz --generalize \
-  --image-version "$TAG" --board "$BOARD" --base-image "$FILE" --base-sha256 "$SHA" --git-sha "$GIT_SHA" --build-date "$BUILD_DATE"
-rm -rf "$MNT/tmp/orion-image"
+inchroot() { chroot "$MNT" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"; }
+customize() {
+  inchroot /bin/bash /root/.orion-image-build/customize.sh --tarball /root/.orion-image-build/release.tar.gz --generalize \
+    --image-version "$TAG" --board "$BOARD" --base-image "$FILE" --base-sha256 "$SHA" --git-sha "$GIT_SHA" --build-date "$BUILD_DATE"
+}
+snapshot() {  # state that customize.sh writes, to prove a second run changes nothing
+  inchroot /bin/sh -c 'cd / && sha256sum etc/fstab boot/armbianEnv.txt etc/hostname etc/hosts etc/netplan/*.yaml etc/ssh/sshd_config.d/*.conf etc/systemd/journald.conf.d/*.conf etc/systemd/resolved.conf.d/*.conf etc/modprobe.d/orion-no-radio.conf etc/avahi/services/orion.service etc/systemd/system/orion*.service etc/systemd/system/orion-performance.service.d/*.conf etc/systemd/system/systemd-networkd-wait-online.service.d/*.conf etc/default/cpufrequtils usr/local/sbin/orion-set-ip etc/update-motd.d/05-orion opt/orion/bin/* etc/udev/rules.d/99-orion.rules; ls -l etc/systemd/system/*.wants etc/systemd/system/default.target | grep -v " total "; grep "^orion:" etc/passwd etc/group; ls etc/cron.d'
+}
+customize
+snapshot > "$WORK/snap1.txt"
+stamp "3b/8 run customize.sh a second time: it must be idempotent"
+customize
+snapshot > "$WORK/snap2.txt"
+diff -u "$WORK/snap1.txt" "$WORK/snap2.txt" || { echo "ERROR: customize.sh is not idempotent (diff above)" >&2; exit 1; }
+echo "customize.sh second run changed nothing ($(wc -l < "$WORK/snap1.txt") state lines compared)"
+rm -rf "$B"
 df -h "$MNT"
 umount_all || { echo "cannot unmount the image" >&2; exit 1; }
 findmnt -rn -S "$P1" && { echo "still mounted" >&2; exit 1; }
 e2fsck -f -n "$P1"
 
 # ---- 5. shrink: minimum + headroom, zero the free space -------------------------------------
-stamp "4/8 shrink filesystem to minimum + ${HEADROOM_MB} MiB"
+stamp "4/8 shrink filesystem (ext4 cannot go below its own minimum; see docs/IMAGE.md) to minimum + ${HEADROOM_MB} MiB"
 e2fsck -f -y "$P1" || [ $? -le 1 ]
 fsinfo "after customizing"
 PART_BLK="$(( $(blockdev --getsize64 "$P1") / $(dumpe2fs -h "$P1" 2>/dev/null | awk -F: '/^Block size/{gsub(/ /,"",$2);print $2}') ))"

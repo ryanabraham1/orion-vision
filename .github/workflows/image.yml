@@ -127,7 +127,7 @@ jobs:
   publish:
     name: attach to release
     needs: [plan, build]
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.attach_to_release)
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.attach_to_release) || github.event_name == 'push'  # TEMPORARY-PUSH-TRIGGER
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -147,5 +147,6 @@ jobs:
           for f in *.img.xz; do
             [ "$(stat -c %s "$f")" -lt 2147483648 ] || { echo "::error::$f is 2 GiB or larger; GitHub rejects release assets that big"; exit 1; }
           done
+          if [ "${{ github.event_name }}" = push ]; then echo "DRY RUN (push test): would upload $(ls ./*.img.xz | wc -l) images to $TAG"; exit 0; fi  # TEMPORARY-PUSH-TRIGGER
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.img.xz ./*.img.xz.sha256
           ls -l
