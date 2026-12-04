@@ -392,7 +392,8 @@ bool same_info(const TrackingFrameInfo& a, const TrackingFrameInfo& b) {
          a.research_rois == b.research_rois && a.num_hints == b.num_hints && a.hinted_tracks == b.hinted_tracks &&
          a.hint_rois == b.hint_rois && a.hint_new_tags == b.hint_new_tags &&
          a.hint_residual_px == b.hint_residual_px && a.hints_confirmed == b.hints_confirmed &&
-         a.hints_suspended == b.hints_suspended;
+         a.hints_suspended == b.hints_suspended && a.hints_trusted == b.hints_trusted &&
+         a.trust_break_reason == b.trust_break_reason;
 }
 
 // 6b. Without hints (none passed, an empty list, or use_hints = false) the tracker is exactly the
@@ -571,6 +572,129 @@ void test_hint_band_switching() {
   CHECK(switches >= 4);
   CHECK(worst <= tc.hinted_scan_bands);
 }
+// 7. Map-trusted mode (trust_hints): reported tags stay bit-identical to the full frame; trusted
+// frames search windows only (no band) and cost less; an unhinted tag seen by a full scan, or
+// hints going away, breaks trust; off is exactly the hinted tracker; zero work when the map
+// predicts nothing.
+void test_trust_mode() {
+  DetectorConfig cfg;
+  cfg.backend = DetectorBackend::Fast;
+  TrackingConfig base, tr;
+  tr.trust_hints = true;
+  tr.trusted_full_scan_interval = 15;
+  tr.trust_suspend_frames = 6;
+  synth::HintSpec hs;
+  hs.mode = "pose";
+  hs.pos_bias_m = 0.02, hs.yaw_bias_deg = 0.3;
+  static const TagHint none{};
+  double px_base = 0, px_trust = 0;
+  int frames = 0, trusted = 0, full_tags = 0, both = 0, breaks = 0;
+  for (const char* motion : {"drive", "spin", "static"}) {
+    Seq s = render("typical", motion, 60, 800, 600, 4242);
+    Detector full(cfg);
+    TrackingDetector a(cfg, base), b(cfg, tr);
+    std::vector<Detection> fd, oa, ob;
+    std::vector<TagHint> hv;
+    for (size_t i = 0; i < s.frames.size(); ++i) {
+      s.renderer->hints(static_cast<int>(i), hs, 0, hv);
+      const TagHint* hp = hv.empty() ? &none : hv.data();
+      full.detect(s.frames[i].view(), fd);
+      a.detect(s.frames[i].view(), s.ts[i], hp, hv.size(), oa);
+      b.detect(s.frames[i].view(), s.ts[i], hp, hv.size(), ob);
+      const TrackingFrameInfo& fi = b.last_frame_info();
+      CHECK(!a.last_frame_info().hints_trusted && a.last_frame_info().trust_break_reason == TrustBreak::None);
+      for (const Detection& d : ob) {
+        bool ok = false;
+        for (const Detection& f : fd) ok = ok || same_detection(d, f);
+        CHECK_MSG(ok, "%s frame %zu: tag %d not identical to full frame", motion, i, d.id);
+      }
+      if (fi.hints_trusted && fi.mode == TrackingMode::Tracked) CHECK(fi.band == -1);
+      if (fi.hints_trusted && fi.mode == TrackingMode::Full)
+        CHECK_MSG(fi.reason != TrackingFallback::NoTracks, "trusted frame %zu fell back for no tracks", i);
+      breaks += fi.trust_break_reason != TrustBreak::None;
+      ++frames;
+      trusted += fi.hints_trusted;
+      px_base += a.last_frame_info().pixel_fraction;
+      px_trust += fi.pixel_fraction;
+      full_tags += static_cast<int>(fd.size());
+      for (const Detection& f : fd)
+        for (const Detection& d : ob) both += d.id == f.id;
+    }
+  }
+  std::printf("trust mode: %d frames, %d trusted, pixel share %.3f hinted vs %.3f trusted, tags %d of %d, break frames %d\n",
+              frames, trusted, px_base / frames, px_trust / frames, both, full_tags, breaks);
+  CHECK(trusted > frames / 2);
+  CHECK(px_trust < 0.8 * px_base);
+  CHECK(both >= 0.9 * full_tags);
+
+  // Unmapped tags (no hint): a full scan that reports one never leaves the tracker trusted, and
+  // hints withheld break trust with NoHints for trust_suspend_frames.
+  {
+    Seq s = render("typical", "static", 50, 800, 600, 4242);
+    synth::HintSpec hu = hs;
+    hu.unmapped_every = 2;
+    TrackingDetector b(cfg, tr), c(cfg, tr);
+    std::vector<Detection> ob, oc;
+    std::vector<TagHint> hv, hm;
+    int unhinted_full = 0, nohint_break = -1, retrusted = -1;
+    bool prev_unh_full = false;
+    for (size_t i = 0; i < s.frames.size(); ++i) {
+      s.renderer->hints(static_cast<int>(i), hu, 0, hm);
+      b.detect(s.frames[i].view(), s.ts[i], hm.empty() ? &none : hm.data(), hm.size(), ob);
+      const TrackingFrameInfo fb = b.last_frame_info();
+      bool unh = false;
+      for (const Detection& d : ob) {
+        bool h = false;
+        for (const TagHint& x : hm) h = h || x.id == d.id;
+        unh = unh || !h;
+      }
+      if (fb.mode != TrackingMode::Tracked && unh) {
+        ++unhinted_full;
+        if (fb.hints_trusted) CHECK(fb.trust_break_reason == TrustBreak::UnhintedTag);
+      }
+      if (prev_unh_full) CHECK_MSG(!fb.hints_trusted, "frame %zu trusted right after an unhinted tag", i);
+      prev_unh_full = fb.mode != TrackingMode::Tracked && unh;
+
+      s.renderer->hints(static_cast<int>(i), hs, 0, hv);
+      const bool withhold = i == 20;
+      if (withhold) c.detect(s.frames[i].view(), s.ts[i], oc);
+      else c.detect(s.frames[i].view(), s.ts[i], hv.empty() ? &none : hv.data(), hv.size(), oc);
+      const TrackingFrameInfo fc = c.last_frame_info();
+      if (i == 19) CHECK(fc.hints_trusted);
+      if (i == 20) {
+        CHECK(!fc.hints_trusted && fc.trust_break_reason == TrustBreak::NoHints);
+        nohint_break = static_cast<int>(i);
+      }
+      if (i > 20 && i <= 20 + 6) CHECK_MSG(!fc.hints_trusted, "trusted again at frame %zu, inside the suspension", i);
+      if (i > 26 && retrusted < 0 && fc.hints_trusted) retrusted = static_cast<int>(i);
+    }
+    std::printf("trust breaking: %d full scans reported an unhinted tag; hints withheld at %d, trusted again at %d\n",
+                unhinted_full, nohint_break, retrusted);
+    CHECK(unhinted_full > 0);
+    CHECK(retrusted > 26);
+  }
+
+  // trust_hints = false is exactly the hinted tracker (covered by `a` above being the default
+  // config); a blank scene with an empty prediction costs nothing once trusted.
+  {
+    const int W = 800, H = 600;
+    std::vector<uint8_t> buf(static_cast<size_t>(W) * H + 64, 128);
+    ImageU8 img{buf.data(), W, H, W};
+    TrackingDetector b(cfg, tr);
+    std::vector<Detection> out;
+    int zero = 0, fulls = 0;
+    for (int i = 0; i < 40; ++i) {
+      b.detect(img, 1000000 + i * 16667, &none, 0, out);
+      const TrackingFrameInfo& fi = b.last_frame_info();
+      CHECK(out.empty());
+      if (i > 0) CHECK(fi.hints_trusted);
+      zero += fi.mode == TrackingMode::Tracked && fi.pixel_fraction == 0.0f;
+      fulls += fi.mode != TrackingMode::Tracked;
+    }
+    std::printf("trust mode, nothing predicted: %d of 40 frames did no detection work, %d full scans\n", zero, fulls);
+    CHECK(zero >= 36 && fulls <= 4);
+  }
+}
 
 }  // namespace
 
@@ -584,5 +708,6 @@ int main() {
   test_hint_entering_tag();
   test_hint_suspension();
   test_hint_band_switching();
+  test_trust_mode();
   TEST_MAIN_END();
 }

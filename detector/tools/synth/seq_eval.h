@@ -45,6 +45,11 @@ struct SeqStats {
   double hints_sum = 0, hinted_tracks_sum = 0, hint_rois_sum = 0, hint_residual_sum = 0;
   int hint_residual_n = 0;
   int hint_new_tags = 0, confirmed_frames = 0, suspended_frames = 0;
+  // Map-trusted mode: frames run trusted, frames on which trust was broken (by TrustBreak), and
+  // full-frame tags missing from a trusted frame's result, split by whether the tag had a hint.
+  int trusted_frames = 0, trust_breaks[4] = {};
+  int trusted_missed_hinted = 0, trusted_missed_unhinted = 0;
+  int unhinted_unseen_max = 0;  // longest run of frames an unhinted tag stayed unreported
   void add(const SeqStats& o);
 };
 

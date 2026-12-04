@@ -121,14 +121,38 @@ struct TrackingConfig {
   /// Speculative windows (hinted tags that are not tracked) may add at most this fraction of the
   /// image's pixels per frame; the ones that do not fit (largest uncertainty first) are skipped.
   /// They never force a full scan and never count as lost tags.
-  float max_hint_work = 0.15f;
+  float max_hint_work = 0.25f;
   /// Rotating-band count used instead of scan_bands while the hints are confirmed (see
   /// TrackingFrameInfo::hints_confirmed): the map then predicts new tags, so the band is only the
   /// safety net and may be thinner. 0 = always scan_bands.
   int hinted_scan_bands = 12;
   /// After a hint-predicted track was not found in its window, hints are ignored for this many
-  /// frames (a wrong pose / map must cost no more than tracking without hints).
+  /// frames (a wrong pose / map must cost no more than tracking without hints). "Not found" means
+  /// proven wrong: the tag was found elsewhere (outside what the hinted window could prove), or
+  /// the hint disagreed with the track's own prediction by more than the lost-tag re-search
+  /// radius; a tag that is simply gone (occluded, left the view) does not suspend the hints.
   int hint_suspend_frames = 30;
+
+  // ---- Map-trusted mode (experimental, opt-in). RELAXES the completeness guarantee: while the
+  // hints are trusted, only the tracked windows and the hinted windows are searched - no rotating
+  // band, and no full scan because nothing is tracked. A tag the hints do not predict (wrong
+  // pose, tag not in the layout) is then not seen until the next safety scan. Every tag that IS
+  // reported is still bit-identical to the full-frame result.
+  /// true: enable map-trusted mode. Needs use_hints and hints passed to detect().
+  bool trust_hints = false;
+  /// While trusted, a full-frame safety scan runs every this many frames (0 = never; the other
+  /// fallback triggers still apply). It checks the hints: see TrustBreak.
+  int trusted_full_scan_interval = 30;
+  /// After trust is broken, frames of ordinary (untrusted) behaviour before it can be re-earned.
+  int trust_suspend_frames = 60;
+};
+
+/// Why map-trusted mode was left (TrackingFrameInfo::trust_break_reason).
+enum class TrustBreak : uint8_t {
+  None = 0,
+  UnhintedTag = 1,  // a full scan reported a tag that had no hint
+  HintWrong = 2,    // a hinted tag was not where the hints put it (lost, or hints suspended)
+  NoHints = 3,      // detect() was called without (accepted) hints
 };
 
 /// Where the caller expects a tag in this frame (map-guided detection): the daemon projects the
@@ -214,10 +238,17 @@ struct TrackingFrameInfo {
   /// position (px): how well the hints explained the motion. 0 if none.
   float hint_residual_px = 0.0f;
   /// The hints agreed with this frame: at least one hinted tag was found, every reported tag had
-  /// a hint, and none was lost. The NEXT tracked frame then uses hinted_scan_bands.
+  /// a hint, and none was lost (and no speculative window was dropped for the work budget, i.e.
+  /// the hints covered every predicted new tag). The NEXT tracked frame then uses
+  /// hinted_scan_bands.
   bool hints_confirmed = false;
   /// Hints are being ignored after a miss (frames left).
   uint32_t hints_suspended = 0;
+  /// This frame ran in map-trusted mode (TrackingConfig::trust_hints): windows only, or a safety
+  /// full scan (mode Full, reason Interval).
+  bool hints_trusted = false;
+  /// Set on the frame that left map-trusted mode, and kept while trust is suspended.
+  TrustBreak trust_break_reason = TrustBreak::None;
 };
 
 class TrackingDetector {

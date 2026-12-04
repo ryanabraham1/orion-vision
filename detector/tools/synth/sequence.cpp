@@ -249,6 +249,7 @@ void SequenceRenderer::hints(int i, const HintSpec& hs, int ref_frame, std::vect
   const M3 RcT = transpose(rot_y(yaw));
   const double W = spec_.width, H = spec_.height;
   for (const TagSpec& tw : tags_) {
+    if (hs.unmapped_every > 0 && tw.id % hs.unmapped_every == 0) continue;  // not in the layout
     Pose p;
     const double d[3] = {tw.pose.t[0] - x, tw.pose.t[1], tw.pose.t[2] - z};
     p.R = mul(RcT, tw.pose.R);

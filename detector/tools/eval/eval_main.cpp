@@ -236,6 +236,11 @@ void print_hint_stats(const char* name, const SeqStats& s) {
               name, s.hints_sum / f, s.hinted_tracks_sum / f, s.hint_rois_sum / f, s.hint_new_tags,
               s.hint_residual_n ? s.hint_residual_sum / s.hint_residual_n : 0.0, s.confirmed_frames / f,
               s.suspended_frames / f);
+  if (s.trusted_frames || s.trust_breaks[1] || s.trust_breaks[2] || s.trust_breaks[3])
+    std::printf("%-16s trusted %.2f breaks unhinted %d wrong %d nohints %d | missed on trusted frames: hinted %d "
+                "unhinted %d (longest unhinted tag unseen %d frames)\n",
+                name, s.trusted_frames / f, s.trust_breaks[1], s.trust_breaks[2], s.trust_breaks[3],
+                s.trusted_missed_hinted, s.trusted_missed_unhinted, s.unhinted_unseen_max);
 }
 
 void print_seq_stats(const char* name, const SeqStats& s, double fps) {
@@ -294,6 +299,7 @@ int run_sequences(int argc, char** argv) {
       hs.time_jitter_s = ms * 1e-3;
     }
     else if (a == "--hint-wrong-ids") hs.wrong_ids = true;
+    else if (a == "--hint-unmapped") hs.unmapped_every = std::atoi(next().c_str());
     else if (a == "--a") { if (!tools::apply_opt(cfg, next())) return 2; }
     else if (a == "--t") { if (!tools::apply_tracking_opt(tc, next())) return 2; }
     else {

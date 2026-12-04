@@ -78,6 +78,9 @@ inline bool apply_tracking_opt(TrackingConfig& c, const std::string& list) {
     else if (k == "max_hint_work") c.max_hint_work = static_cast<float>(d);
     else if (k == "hinted_bands") c.hinted_scan_bands = static_cast<int>(d);
     else if (k == "hint_suspend") c.hint_suspend_frames = static_cast<int>(d);
+    else if (k == "trust_hints") c.trust_hints = d != 0;
+    else if (k == "trust_interval") c.trusted_full_scan_interval = static_cast<int>(d);
+    else if (k == "trust_suspend") c.trust_suspend_frames = static_cast<int>(d);
     else return false;
     pos = comma + 1;
   }

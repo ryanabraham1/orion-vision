@@ -44,6 +44,11 @@ void SeqStats::add(const SeqStats& o) {
   hint_new_tags += o.hint_new_tags;
   confirmed_frames += o.confirmed_frames;
   suspended_frames += o.suspended_frames;
+  trusted_frames += o.trusted_frames;
+  for (int i = 0; i < 4; ++i) trust_breaks[i] += o.trust_breaks[i];
+  trusted_missed_hinted += o.trusted_missed_hinted;
+  trusted_missed_unhinted += o.trusted_missed_unhinted;
+  unhinted_unseen_max = std::max(unhinted_unseen_max, o.unhinted_unseen_max);
   for (const auto& n : o.notes)
     if (notes.size() < 20) notes.push_back(n);
   for (const auto& n : o.diag)
@@ -76,6 +81,8 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
   std::vector<Detection> fd, td, prev_td;
   std::vector<TagHint> hv;
   const bool use_hints = hs.mode != "none";
+  TrustBreak prev_break = TrustBreak::None;
+  std::map<int, int> unseen;  // unhinted tag id -> consecutive frames in full frame but unreported
   int ref_frame = 0;  // gyro mode: last frame with a detection (vision pose fix)
   struct Episode {
     int start = -1;
@@ -89,7 +96,9 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
     auto t0 = Clock::now();
     full.detect(img.view(), fd);
     auto t1 = Clock::now();
-    if (use_hints) trk.detect(img.view(), seq.timestamp_us(i), hv.data(), hv.size(), td);
+    // Non-null even when empty: "pose known, no tag predicted" (map-trusted mode).
+    static const TagHint no_hint{};
+    if (use_hints) trk.detect(img.view(), seq.timestamp_us(i), hv.empty() ? &no_hint : hv.data(), hv.size(), td);
     else trk.detect(img.view(), seq.timestamp_us(i), td);
     auto t2 = Clock::now();
     if (!td.empty()) ref_frame = i;
@@ -112,6 +121,10 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
     }
     st.confirmed_frames += fi.hints_confirmed;
     st.suspended_frames += fi.hints_suspended > 0;
+    st.trusted_frames += fi.hints_trusted;
+    if (fi.trust_break_reason != TrustBreak::None && prev_break == TrustBreak::None)
+      ++st.trust_breaks[static_cast<int>(fi.trust_break_reason)];
+    prev_break = fi.trust_break_reason;
     char note[256];
     // (b) identity of everything the tracker reports.
     for (const Detection& d : td) {
@@ -135,11 +148,25 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
       ++st.full_tags;
       const bool in_t = has(td, f.id);
       st.both_tags += in_t;
+      bool f_hinted = false;
+      for (const TagHint& hh : hv) f_hinted = f_hinted || hh.id == f.id;
+      if (fi.hints_trusted && !in_t) ++(f_hinted ? st.trusted_missed_hinted : st.trusted_missed_unhinted);
+      if (use_hints && !f_hinted) {
+        int& u = unseen[f.id];
+        u = in_t ? 0 : u + 1;
+        st.unhinted_unseen_max = std::max(st.unhinted_unseen_max, u);
+      }
       Episode& e = ep[f.id];
       if (e.start < 0) e = Episode{i, false};
       if (!e.done && in_t) {
         st.delays.push_back(i - e.start);
         e.done = true;
+        if (i - e.start > 10 && st.diag.size() < 10) {
+          std::snprintf(note, sizeof note, "%s/%s seed %llu: slow new tag %d, in full frame from frame %d, reported at %d (hints %u, hint windows %u, band %d)",
+                        spec.scene.c_str(), spec.motion.c_str(), (unsigned long long)spec.seed, f.id, e.start, i,
+                        fi.num_hints, fi.hint_rois, fi.band);
+          st.diag.push_back(note);
+        }
       }
       if (!in_t && has(prev_td, f.id)) {
         ++st.tracked_lost;

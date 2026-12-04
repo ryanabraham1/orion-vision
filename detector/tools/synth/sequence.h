@@ -49,6 +49,9 @@ struct HintSpec {
   double pos_bias_m = 0.05, yaw_bias_deg = 1.0, time_jitter_s = 0.001;
   double claim_pos_m = 0.05, claim_yaw_deg = 1.0;
   bool wrong_ids = false;  // adversarial: every hint carries another tag's id
+  /// > 0: tags whose id is a multiple of this get no hint (a tag that is not in the field layout;
+  /// exercises map-trusted mode).
+  int unmapped_every = 0;
 };
 
 class SequenceRenderer {

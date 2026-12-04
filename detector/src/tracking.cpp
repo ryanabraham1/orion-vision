@@ -123,7 +123,7 @@ struct TrackingDetector::Impl {
   Roi band_roi;
   bool has_band = false;
   std::vector<Detection> raw, unprov, full_raw, raw2, unprov2;
-  std::vector<uint8_t> used, in_view;
+  std::vector<uint8_t> used, in_view, in_view_plain;
   std::vector<size_t> lost;
   std::vector<double> gvx, gvy;
   double gv[2] = {0, 0};  // global image velocity (px/us, median over tracks with velocity)
@@ -136,15 +136,23 @@ struct TrackingDetector::Impl {
   std::vector<double> pred_plain;  // 3 per track
   std::vector<double> pred_c;      // 8 per track: predicted corners (hint residual)
   // Per track: 0 plain; 1 hint-predicted window; 2 hint-predicted but plain window (hinted out of
-  // view); 3 hint and own prediction disagree: union of both windows.
+  // view); 3 hint and own prediction disagree: plain window (the hinted one kept in hint_win).
   std::vector<uint8_t> hinted;
   std::vector<Roi> hint_win;  // per track with hinted == 3: the hinted window alone
+  std::vector<Roi> rois_plain;  // hinted frames: the windows tracking without hints would use
 
   // Map-guided hints of the current frame (validated copy; empty when ignored).
   std::vector<TagHint> hints;
   bool use_hints_now = false;
   bool prev_confirmed = false;  // previous frame confirmed the hints
+  bool spec_dropped = false;    // a speculative window did not fit the work budget this frame
   uint32_t suspend_left = 0;
+  // Map-trusted mode (TrackingConfig::trust_hints).
+  bool hints_given = false;    // this frame came with a usable prediction (possibly zero hints)
+  bool trusted = false;        // trust earned (a full scan agreed with the hints) and not broken
+  bool trusted_frame = false;  // this frame runs trusted: no band, no NoTracks full scan
+  uint32_t trust_suspend = 0;  // frames before trust can be re-earned
+  TrustBreak brk = TrustBreak::None;
   struct SpecCand {
     Roi r;
     float unc;
@@ -174,6 +182,7 @@ struct TrackingDetector::Impl {
     shown.reserve(kTrackReserve + 1);
     used.reserve(kTrackReserve * 4);
     in_view.reserve(kTrackReserve);
+    in_view_plain.reserve(kTrackReserve);
     lost.reserve(kTrackReserve);
     gvx.reserve(kTrackReserve);
     gvy.reserve(kTrackReserve);
@@ -182,6 +191,7 @@ struct TrackingDetector::Impl {
     pred_c.reserve(kTrackReserve * 8);
     hinted.reserve(kTrackReserve);
     hint_win.reserve(kTrackReserve);
+    rois_plain.reserve(kTrackReserve + 1);
     hints.reserve(kHintReserve);
     spec_cand.reserve(kHintReserve);
     spec.reserve(kHintReserve);
@@ -203,6 +213,41 @@ struct TrackingDetector::Impl {
     hints.clear();
     prev_confirmed = false;
     suspend_left = 0;
+    hints_given = false;
+    trusted = trusted_frame = false;
+    trust_suspend = 0;
+    brk = TrustBreak::None;
+  }
+
+  void break_trust(TrustBreak why) {
+    trusted = false;
+    trust_suspend = static_cast<uint32_t>(std::max(0, tc.trust_suspend_frames));
+    brk = why;
+  }
+
+  // After a full scan: do the hints explain everything it reported? A reported tag without a
+  // hint, or one outside the window its hint would have been searched in, means the map / pose
+  // cannot be trusted. Earns trust when they agree, breaks it when they do not.
+  void check_trust(const std::vector<Detection>& out, double W, double H) {
+    if (!tc.trust_hints || !hints_given) return;
+    TrustBreak bad = TrustBreak::None;
+    for (const Detection& d : out) {
+      const TagHint* hh = hint_rec(d.id);
+      if (!hh) {
+        bad = TrustBreak::UnhintedTag;
+        break;
+      }
+      Roi r;
+      double x0, y0, x1, y1;
+      bbox(d.corners, x0, y0, x1, y1);
+      if (!hint_window(*hh, W, H, r) || x0 < r.x0 || y0 < r.y0 || x1 > r.x1 || y1 > r.y1) bad = TrustBreak::HintWrong;
+    }
+    if (bad != TrustBreak::None) {
+      if (trusted || trust_suspend == 0) break_trust(bad);  // also a failed attempt to (re-)earn it
+    } else if (!trusted && trust_suspend == 0) {
+      trusted = true;
+      brk = TrustBreak::None;
+    }
   }
 
   // Constant-velocity prediction of the corners of `tr` at time `ts`. Returns the predicted
@@ -488,8 +533,11 @@ struct TrackingDetector::Impl {
   void take_hints(const TagHint* h, size_t n) {
     hints.clear();
     use_hints_now = false;
-    if (!tc.use_hints || !h || n == 0) return;
+    hints_given = false;
+    if (!tc.use_hints || !h) return;
     if (suspend_left > 0) return;
+    hints_given = true;  // non-null with n == 0: "pose known, no tag predicted" (map-trusted mode)
+    if (n == 0) return;
     for (size_t i = 0; i < n && hints.size() < kHintReserve; ++i) {
       const TagHint& x = h[i];
       bool ok = x.id >= 0;
@@ -546,6 +594,12 @@ struct TrackingDetector::Impl {
       finish(t0);
       return;
     }
+    // Map-trusted mode: leave it when this frame has no usable prediction.
+    if (trust_suspend > 0) --trust_suspend;
+    else if (!trusted) brk = TrustBreak::None;
+    if (!tc.trust_hints) trusted = false, trust_suspend = 0, brk = TrustBreak::None;
+    if (trusted && !hints_given) break_trust(suspended || suspend_left > 0 ? TrustBreak::HintWrong : TrustBreak::NoHints);
+    trusted_frame = trusted;
     TrackingFallback why = TrackingFallback::None;
     if (!tc.enabled) why = TrackingFallback::Disabled;
     else if (!backend->exact_supported()) why = TrackingFallback::Unsupported;
@@ -554,6 +608,20 @@ struct TrackingDetector::Impl {
     else if (have_ts && ts <= last_ts) why = TrackingFallback::TimeBackwards;
     else if (have_ts && ts - last_ts > tc.max_frame_gap_us) why = TrackingFallback::TimeGap;
     else if (pending != TrackingFallback::None) why = pending;
+    else if (trusted_frame) {
+      // No full scan because nothing is tracked (the hinted windows are the search); a safety scan
+      // every trusted_full_scan_interval frames. A track seen once that has no hint cannot be
+      // predicted: full scan, as untrusted.
+      const uint32_t n = since_full + 1;
+      if ((tc.trusted_full_scan_interval > 0 && n >= static_cast<uint32_t>(tc.trusted_full_scan_interval)) ||
+          (tc.full_scan_interval > 0 && n >= static_cast<uint32_t>(tc.full_scan_interval)))
+        why = TrackingFallback::Interval;
+      else if (std::any_of(tracks.begin(), tracks.end(),
+                           [&](const Track& t) { return t.active() && !t.has_prev && !(t.hv && hint_for(t.id)); }))
+        why = TrackingFallback::FirstFrame;
+    } else if (tc.trust_hints && hints_given && trust_suspend == 0 && tc.trusted_full_scan_interval > 0 &&
+               since_full + 1 >= static_cast<uint32_t>(tc.trusted_full_scan_interval))
+      why = TrackingFallback::Interval;  // not trusted (yet / any more): a full scan to (re-)earn it
     else if (std::none_of(tracks.begin(), tracks.end(), [](const Track& t) { return t.active(); }))
       why = TrackingFallback::NoTracks;
     // Tracks but no motion known yet (all seen once, e.g. right after a full scan that started
@@ -572,6 +640,9 @@ struct TrackingDetector::Impl {
       hints.clear();  // ignored
       use_hints_now = false;
       prev_confirmed = false;
+      trusted = trusted_frame = false;
+      trust_suspend = 0;
+      brk = TrustBreak::None;
       run_full(img, out);  // plain Detector behaviour; no tracking state kept
       tracks.clear();
       need_full = true;
@@ -587,7 +658,10 @@ struct TrackingDetector::Impl {
     if (why != TrackingFallback::None) {
       const bool tried = info.num_rois > 0 || info.band >= 0;
       frame_full(img, ts, out, tried ? TrackingMode::FallbackFull : TrackingMode::Full, why);
+      check_trust(out, img.width, img.height);
     }
+    info.hints_trusted = trusted_frame;
+    info.trust_break_reason = brk;
     last_ts = ts;
     have_ts = true;
     info.num_hints = static_cast<uint32_t>(hints.size());
@@ -654,85 +728,168 @@ struct TrackingDetector::Impl {
 
   static double roi_area(const Roi& r) { return static_cast<double>(r.x1 - r.x0) * (r.y1 - r.y0); }
 
+  // Band k of nb (with the overlap), full image width.
+  Roi band_rect(int k, int nb, double W, double H) const {
+    const double bh = H / nb, ov = 0.5 * std::max(0, tc.band_overlap_px) * px_scale;
+    Roi b;
+    b.x0 = 0;
+    b.x1 = static_cast<int>(W);
+    b.y0 = static_cast<int>(std::floor(std::max(0.0, k * bh - ov)));
+    b.y1 = static_cast<int>(std::ceil(std::min(H, (k + 1) * bh + ov)));
+    return b;
+  }
+
+  // Area of the windows not inside band b (a window inside the band is redundant: it already
+  // carries the exactness pad, and the band's left / right sides are image edges); with
+  // `drop`, removes them from v.
+  static double outside_area(std::vector<Roi>& v, const Roi* b, bool drop) {
+    double a = 0;
+    size_t n = 0;
+    for (const Roi& r : v) {
+      if (b && r.y0 >= b->y0 && r.y1 <= b->y1) continue;
+      a += roi_area(r);
+      if (drop) v[n++] = r;
+    }
+    if (drop) v.resize(n);
+    return a;
+  }
+
   // Windows (+ band) only. Returns None on success (out filled), else the fallback reason.
+  //
+  // Hints never decide whether a frame is a full scan and never take budget from the re-search:
+  // every fallback decision (max_rois, area, work bound) is made on the windows tracking without
+  // hints would use (plain prediction for every track) and the nominal scan_bands band. The
+  // hint-predicted windows (and the thinner hinted band) are used only if they, plus a re-search
+  // reserve for every hint-predicted track, fit max_frame_work; otherwise the frame runs exactly
+  // as without hints (the speculative windows still use what budget is left).
   TrackingFallback try_tracked(const ImageU8& img, int64_t ts, std::vector<Detection>& out) {
     compute_predictions(ts, use_hints_now);
+    const int sb = trusted_frame ? 0 : tc.scan_bands;  // map-trusted: windows only
     rois.clear();
+    rois_plain.clear();
     in_view.assign(tracks.size(), 0);
+    in_view_plain.assign(tracks.size(), 0);
     hint_win.resize(tracks.size());
     const double W = img.width, H = img.height;
-    uint32_t nhinted = 0;
     bool hint_miss = false;
+    double reserve = 0;
     for (size_t i = 0; i < tracks.size(); ++i) {
       Pred o;
       predict_track(i, ts, use_hints_now, o);
       Roi r;
       bool ok = track_window(i, o, W, H, r);
+      Roi rp = r;
+      bool okp = ok;
       if (o.hinted) {
         Pred q;
         predict_track(i, ts, false, q);
-        Roi rq;
-        const bool okq = track_window(i, q, W, H, rq);
+        const bool okq = track_window(i, q, W, H, rp);
+        okp = okq;
         if (!ok) {
           // A hint never declares an exit: the plain window (matching still accepts both
           // predictions; the track does not count as hint-predicted).
-          r = rq;
+          r = rp;
           ok = okq;
           hinted[i] = 2;
         } else if (okq) {
           // The hint disagrees with the track's own prediction (its quad + pad is not inside the
-          // hinted window): search both, so a wrong hint never loses the tag; where it is found
-          // tells which was right (below).
+          // hinted window): use the plain window, exactly as without hints, so a wrong hint can
+          // neither lose the tag nor take work budget from the re-search; where the tag is found
+          // tells whether the hint was wrong (below).
           double x0, y0, x1, y1;
           bbox(q.p, x0, y0, x1, y1);
           if (!(x0 - kExactPad >= r.x0 && y0 - kExactPad >= r.y0 && x1 + kExactPad <= r.x1 &&
                 y1 + kExactPad <= r.y1)) {
             hint_win[i] = r;
-            r = Roi{std::min(r.x0, rq.x0), std::min(r.y0, rq.y0), std::max(r.x1, rq.x1), std::max(r.y1, rq.y1)};
+            // Map-trusted: the hints are the better prediction; search both windows.
+            r = trusted_frame ? Roi{std::min(r.x0, rp.x0), std::min(r.y0, rp.y0), std::max(r.x1, rp.x1), std::max(r.y1, rp.y1)}
+                              : rp;
             hinted[i] = 3;
           }
         }
       }
       hint_miss = hint_miss || (tracks[i].active() && o.implausible);
+      if (okp) {
+        in_view_plain[i] = 1;
+        rois_plain.push_back(rp);
+      }
       if (!ok) continue;
-      nhinted += hinted[i] == 1 || hinted[i] == 3;
       in_view[i] = 1;
       rois.push_back(r);
+      Roi rr;
+      (void)rr;  // (a re-search reserve per hint-predicted track left the hinted windows almost unused)
+    }
+    // Fallback decisions: the plain windows (merge pairs whose union is not larger than the two
+    // together; limits) and the nominal band.
+    // Map-trusted (with hints): the hint-predicted windows decide instead, and need no reserve.
+    const bool plain_decides = !(trusted_frame && use_hints_now);
+    merge_rois(rois_plain);
+    double area = 0;
+    for (const Roi& r : rois_plain) area += roi_area(r);
+    if (plain_decides && static_cast<int>(rois_plain.size()) > tc.max_rois) return TrackingFallback::TooManyRois;
+    if (plain_decides && area > tc.max_roi_area_fraction * W * H) return TrackingFallback::RoiAreaTooLarge;
+    // Band position in nominal units (band_next counts bands of band_count).
+    const int k_nom = sb > 0 ? (band_count > 0 && band_count != sb
+                                               ? static_cast<int>(static_cast<int64_t>(band_next) * sb / band_count)
+                                               : band_next) % sb
+                                        : 0;
+    Roi b_nom{};
+    if (sb > 0) b_nom = band_rect(k_nom, sb, W, H);
+    const double work_plain =
+        sb > 0 ? outside_area(rois_plain, &b_nom, false) + roi_area(b_nom) : area;
+    if (plain_decides && work_plain > tc.max_frame_work * W * H) return TrackingFallback::RoiAreaTooLarge;
+
+    // Hint-predicted windows and the hinted band, if they and the re-search reserve fit.
+    uint32_t nhinted = 0;
+    for (size_t i = 0; i < tracks.size(); ++i) nhinted += in_view[i] && hinted[i] == 1;
+    int nb = sb;
+    bool use_hinted = false;
+    Roi b{};
+    if (use_hints_now) {
+      const int nbh = sb > 0 && prev_confirmed && tc.hinted_scan_bands > 0 ? tc.hinted_scan_bands : sb;
+      merge_rois();
+      double ah = 0;
+      for (const Roi& r : rois) ah += roi_area(r);
+      double work = ah;
+      Roi bh{};
+      if (nbh > 0) {
+        const int kh = (band_count > 0 && band_count != nbh
+                            ? static_cast<int>(static_cast<int64_t>(band_next) * nbh / band_count)
+                            : band_next) % nbh;
+        bh = band_rect(kh, nbh, W, H);
+        work = outside_area(rois, &bh, false) + roi_area(bh);
+      }
+      if (!plain_decides) {
+        if (static_cast<int>(rois.size()) > tc.max_rois) return TrackingFallback::TooManyRois;
+        if (ah > tc.max_roi_area_fraction * W * H) return TrackingFallback::RoiAreaTooLarge;
+        use_hinted = true;
+        nb = nbh;
+      } else if (static_cast<int>(rois.size()) <= tc.max_rois && ah <= tc.max_roi_area_fraction * W * H &&
+                 work + reserve <= tc.max_frame_work * W * H) {
+        use_hinted = true;
+        nb = nbh;
+      }
+    }
+    if (!use_hinted) {
+      // Exactly as without hints; hint-predicted tracks get their plain window (matching still
+      // accepts both predictions).
+      rois.swap(rois_plain);
+      in_view.swap(in_view_plain);
+      for (size_t i = 0; i < tracks.size(); ++i)
+        if (hinted[i] == 1) hinted[i] = 2;
+      nhinted = 0;
     }
     info.hinted_tracks = nhinted;
-    // Windows only: merge pairs whose union is not larger than the two together; limits.
-    merge_rois();
-    double area = 0;
-    for (const Roi& r : rois) area += roi_area(r);
-    if (static_cast<int>(rois.size()) > tc.max_rois) return TrackingFallback::TooManyRois;
-    if (area > tc.max_roi_area_fraction * W * H) return TrackingFallback::RoiAreaTooLarge;
-    Roi b{};
     bool band = false;
-    // Band count in force: hinted_scan_bands while the previous frame confirmed the hints.
-    const int nb = tc.scan_bands > 0 && use_hints_now && prev_confirmed && tc.hinted_scan_bands > 0
-                       ? tc.hinted_scan_bands
-                       : tc.scan_bands;
     if (nb > 0) {
       // Count changed: keep the scan position (rounded down: overlap, never a gap), so the
       // whole image is covered within one rotation of the count now in force.
       if (band_count > 0 && band_count != nb) band_next = static_cast<int>(static_cast<int64_t>(band_next) * nb / band_count);
       band_count = nb;
       const int k = band_next % nb;
-      const double bh = H / nb, ov = 0.5 * std::max(0, tc.band_overlap_px) * px_scale;
-      b.x0 = 0;
-      b.x1 = img.width;
-      b.y0 = static_cast<int>(std::floor(std::max(0.0, k * bh - ov)));
-      b.y1 = static_cast<int>(std::ceil(std::min(H, (k + 1) * bh + ov)));
-      // A window inside the band is redundant (it already carries the exactness pad, and the
-      // band's left / right sides are image edges).
-      size_t n = 0;
-      for (const Roi& r : rois)
-        if (!(r.y0 >= b.y0 && r.y1 <= b.y1)) rois[n++] = r;
-      rois.resize(n);
-      area = 0;
-      for (const Roi& r : rois) area += roi_area(r);
-      area += roi_area(b);
-      if (area > tc.max_frame_work * W * H) return TrackingFallback::RoiAreaTooLarge;
+      b = band_rect(k, nb, W, H);
+      area = outside_area(rois, &b, true) + roi_area(b);
+      if (area > tc.max_frame_work * W * H) return TrackingFallback::RoiAreaTooLarge;  // not reached
       shown.assign(rois.begin(), rois.end());
       band_roi = b;
       has_band = true;
@@ -740,6 +897,8 @@ struct TrackingDetector::Impl {
       rois.push_back(b);
       info.band = k;
     } else {
+      area = 0;
+      for (const Roi& r : rois) area += roi_area(r);
       if (area > tc.max_frame_work * W * H) return TrackingFallback::RoiAreaTooLarge;
       shown.assign(rois.begin(), rois.end());
     }
@@ -750,7 +909,7 @@ struct TrackingDetector::Impl {
     raw.clear();
     unprov.clear();
     DetectorTimings t{};
-    backend->detect_exact(img, rois.data(), rois.size(), raw, unprov, t);
+    if (!rois.empty()) backend->detect_exact(img, rois.data(), rois.size(), raw, unprov, t);  // none: trusted, nothing tracked
     add_timings(timings, t);
     dedup_raw();
 
@@ -769,6 +928,7 @@ struct TrackingDetector::Impl {
       return TrackingFallback::TagLost;
     }
     research_shown.clear();
+    spec_dropped = false;
     if (!lost.empty()) research(img, ts, area);
     // A hint-predicted track missing from its window but found by the re-search: the hint was
     // wrong (a tag that is really gone - occluded, left - says nothing about the hints). Like an
@@ -861,7 +1021,9 @@ struct TrackingDetector::Impl {
     info.hint_new_tags = hint_added;
     drop_stale_coasting();
     tracks.swap(next);
-    set_confirmed(out, !lost.empty());
+    // A speculative window dropped for budget: the hints did not cover every predicted new tag,
+    // so the thinner hinted band would not be safe (a large new tag no longer fits in one band).
+    set_confirmed(out, !lost.empty() || spec_dropped);
     return TrackingFallback::None;
   }
 
@@ -872,6 +1034,7 @@ struct TrackingDetector::Impl {
     spec.clear();
     spec_ids.clear();
     spec_cand.clear();
+    spec_dropped = false;
     const double W = img.width, H = img.height;
     for (const TagHint& hh : hints) {
       // Not for tags with an active or candidate track (they have their window); a coasting track
@@ -888,11 +1051,16 @@ struct TrackingDetector::Impl {
     std::sort(spec_cand.begin(), spec_cand.end(), [](const SpecCand& a, const SpecCand& b) {
       return a.unc != b.unc ? a.unc < b.unc : a.id < b.id;
     });
-    double budget = std::min(static_cast<double>(tc.max_hint_work) * W * H, tc.max_frame_work * W * H - spent);
+    // Map-trusted: the hinted windows are the only search for new tags, so only the frame bound.
+    double budget = std::min(trusted_frame ? 1e300 : static_cast<double>(tc.max_hint_work) * W * H,
+                             tc.max_frame_work * W * H - spent);
     rois.clear();
     for (const SpecCand& c : spec_cand) {
       const double a = roi_area(c.r);
-      if (a > budget) continue;
+      if (a > budget) {
+        spec_dropped = true;
+        continue;
+      }
       budget -= a;
       spent += a;
       rois.push_back(c.r);
@@ -923,27 +1091,40 @@ struct TrackingDetector::Impl {
   // Bounded same-frame re-search of an enlarged neighbourhood around each lost track (`lost`),
   // within the remaining work budget. `spent` = pixels already processed this frame. Tracks
   // still not found make the next frame a full scan.
+  // Re-search window of track i: last + plain predicted box grown by max(lost_search_px, side,
+  // motion) + 4 acc + pad (plain constant-velocity prediction: a wrong hint never shrinks it).
+  bool research_roi(size_t i, int64_t ts, double W, double H, Roi& r) const {
+    double p[4][2], acc = 0;
+    const double motion = predict(tracks[i], ts, p, &acc, gv_valid ? gv : nullptr);
+    double x0, y0, x1, y1, a0, b0, a1, b1;
+    bbox(p, x0, y0, x1, y1);
+    bbox(tracks[i].c, a0, b0, a1, b1);
+    const double side = std::max(a1 - a0, b1 - b0);
+    x0 = std::min(x0, a0), y0 = std::min(y0, b0), x1 = std::max(x1, a1), y1 = std::max(y1, b1);
+    const double m = std::max({tc.lost_search_px * px_scale, side, motion}) + 4.0 * acc + kExactPad;
+    r.x0 = static_cast<int>(std::floor(std::max(0.0, x0 - m)));
+    r.y0 = static_cast<int>(std::floor(std::max(0.0, y0 - m)));
+    r.x1 = static_cast<int>(std::ceil(std::min(W, x1 + m)));
+    r.y1 = static_cast<int>(std::ceil(std::min(H, y1 + m)));
+    return r.x1 > r.x0 && r.y1 > r.y0;
+  }
+
   void research(const ImageU8& img, int64_t ts, double spent) {
     const double W = img.width, H = img.height;
     double budget = tc.max_frame_work * W * H - spent;
     rois.clear();
     bool skipped = false;
+    // Hint-predicted tracks first: their re-search is what the hinted windows reserved budget for.
+    // (In place: std::stable_partition may allocate.)
+    for (size_t k = 0, front = 0; k < lost.size(); ++k)
+      if (hinted[lost[k]] == 1) {
+        std::rotate(lost.begin() + static_cast<long>(front), lost.begin() + static_cast<long>(k),
+                    lost.begin() + static_cast<long>(k) + 1);
+        ++front;
+      }
     for (size_t i : lost) {
-      // Plain constant-velocity prediction: a wrong hint never shrinks the re-search.
-      double p[4][2], acc = 0;
-      const double motion = predict(tracks[i], ts, p, &acc, gv_valid ? gv : nullptr);
-      double x0, y0, x1, y1, a0, b0, a1, b1;
-      bbox(p, x0, y0, x1, y1);
-      bbox(tracks[i].c, a0, b0, a1, b1);
-      const double side = std::max(a1 - a0, b1 - b0);
-      x0 = std::min(x0, a0), y0 = std::min(y0, b0), x1 = std::max(x1, a1), y1 = std::max(y1, b1);
-      const double m = std::max({tc.lost_search_px * px_scale, side, motion}) + 4.0 * acc + kExactPad;
       Roi r;
-      r.x0 = static_cast<int>(std::floor(std::max(0.0, x0 - m)));
-      r.y0 = static_cast<int>(std::floor(std::max(0.0, y0 - m)));
-      r.x1 = static_cast<int>(std::ceil(std::min(W, x1 + m)));
-      r.y1 = static_cast<int>(std::ceil(std::min(H, y1 + m)));
-      if (r.x1 <= r.x0 || r.y1 <= r.y0) continue;
+      if (!research_roi(i, ts, W, H, r)) continue;
       const double a = static_cast<double>(r.x1 - r.x0) * (r.y1 - r.y0);
       if (a > budget) {
         skipped = true;
@@ -989,7 +1170,8 @@ struct TrackingDetector::Impl {
   // Merge two windows when their bounding box is not larger than the two areas together (heavy
   // overlap); otherwise overlapping windows stay separate (a tag found in both comes out
   // identical twice and is de-duplicated).
-  void merge_rois() {
+  void merge_rois() { merge_rois(rois); }
+  static void merge_rois(std::vector<Roi>& rois) {
     auto area = [](const Roi& r) { return static_cast<double>(r.x1 - r.x0) * (r.y1 - r.y0); };
     bool merged = true;
     while (merged) {
