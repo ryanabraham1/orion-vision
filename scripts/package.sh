@@ -17,6 +17,9 @@ for b in oriond orion-bench; do
 done
 [ -d tools ] && { mkdir -p "$STAGE/share"; cp -r tools "$STAGE/share/tools"; }
 cp packaging/install.sh packaging/orion.service "$STAGE/"
+cp LICENSE "$STAGE/"
+mkdir -p "$STAGE/share/licenses"
+for d in detector daemon calib; do [ -f "$d/THIRD_PARTY.md" ] && cp "$d/THIRD_PARTY.md" "$STAGE/share/licenses/THIRD_PARTY-$d.md"; done
 echo "$VERSION" > "$STAGE/VERSION"
 tar -C build/stage -czf "dist/orion-vision-$VERSION-linux-arm64.tar.gz" "orion-vision-$VERSION"
 ls -lh "dist/orion-vision-$VERSION-linux-arm64.tar.gz"
