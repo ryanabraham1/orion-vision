@@ -437,9 +437,4 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
   return true;
 }
 
-void subpixel_refine_detection(const Img& full, Detection& det) {
-  (void)full;
-  (void)det;
-}
-
 }  // namespace hyperion::detail::fast

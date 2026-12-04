@@ -177,6 +177,6 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
                        Quad& q, Detection& det);
 
 /// Additional sub-pixel corner refinement on a decoded detection (OpenCV convention in and out).
-void subpixel_refine_detection(const Img& full, Detection& det);
+void subpixel_refine_detection(const Img& full, const FamilyInfo& fam, Detection& det);
 
 }  // namespace hyperion::detail::fast

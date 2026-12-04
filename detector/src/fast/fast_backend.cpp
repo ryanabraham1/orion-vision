@@ -370,7 +370,7 @@ class FastBackend final : public Backend {
         if (!ds.ok) continue;
         // Upstream (+0.5) -> OpenCV convention, then into full-image coordinates.
         to_opencv(ds.d, ox, oy);
-        if (dp_.subpixel_refine) subpixel_refine_detection(Img{img.data, img.width, img.height, img.stride}, ds.d);
+        if (dp_.subpixel_refine) subpixel_refine_detection(Img{img.data, img.width, img.height, img.stride}, *fam_, ds.d);
       }
     });
     t.decode_us = us_since(t0);
