@@ -47,6 +47,11 @@ constexpr double kBowMinLength = 48;  // px; shorter edges are fitted as straigh
 // px; 1-sigma corner uncertainty above which a corner on a short (straight-fitted) edge keeps
 // its refine_edges position.
 constexpr double kMaxCornerSd = 0.12;
+// A corner keeps its sub-pixel position regardless of kMaxCornerSd only if both of its edges
+// are at least this long (large tags, where lens bow makes the straight refine_edges corner
+// unreliable and model mismatch inflates the uncertainty). Was kBowMinLength (48): on 50-70 px
+// edges a poorly constrained fit (sd 0.2-0.6 px) could then move a good corner by 1 px.
+constexpr double kFallbackExemptLength = 160;  // px
 
 struct EdgeFit {
   // Edge frame: origin o, unit tangent e, unit normal n (towards white).
@@ -724,16 +729,18 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
     }
   }
   // Per-corner fallback: a corner whose fitted position is uncertain (few samples, an acute
-  // corner, noise) keeps the refine_edges position -- but only if one of its edges is short,
-  // where lens distortion is negligible and the straight-line refine_edges corner is a sound
-  // fallback. Between two long edges of a large distorted tag the refine_edges corner can be
+  // corner, noise) keeps the refine_edges position -- unless both of its edges are long
+  // (>= kFallbackExemptLength). On shorter edges lens distortion is negligible and the
+  // straight-line refine_edges corner is a sound fallback. Between two long edges of a large distorted tag the refine_edges corner can be
   // pixels off (and the model mismatch inflates sd), so the bowed sub-pixel fit is kept.
   // Chosen on the differential suite (2000 scenes, 6816 tags: tags > 0.3 px worse than the
   // reference 7 -> 0, RMSE 0.1193 -> 0.1189 px) and checked on the accuracy gate (all-tag RMSE
   // 0.351 without fallback, 0.358 with, 0.663 reference; JPEG / 250+ px buckets unchanged).
+  // Exemption length 48 -> 160 px (2000-frame gate: RMSE 0.406 -> 0.402, 250+ px unchanged;
+  // differential: worst fast-minus-reference 0.46 -> 0.30 px on the CI aarch64 scene set).
   bool any_fallback = false;
   for (int k = 0; k < 4; ++k) {
-    const bool short_edges = F[(k + 3) & 3].len < kBowMinLength || F[k].len < kBowMinLength;
+    const bool short_edges = F[(k + 3) & 3].len < kFallbackExemptLength || F[k].len < kFallbackExemptLength;
     if (short_edges && !(sd[k] <= kMaxCornerSd)) nc[k][0] = c[k][0], nc[k][1] = c[k][1], any_fallback = true;
   }
   if (any_fallback && !homography_from_corners(nc, H)) return;

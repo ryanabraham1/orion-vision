@@ -51,7 +51,7 @@ std::vector<DamageType> damage_types() {
                  const bool vertical = r() & 1;
                  for (int y = 0; y < im.height; ++y)
                    for (int x = 0; x < im.width; ++x)
-                     im.row(y)[x] = clamp8(im.row(y)[x] + amp * std::sin(2 * M_PI * (vertical ? x : y) / period));
+                     im.row(y)[x] = clamp8(im.row(y)[x] + amp * detmath::sin(2 * M_PI * (vertical ? x : y) / period));
                }, true});
   d.push_back({"saturated", [](synth::Gray8& im, const synth::Gray8&, Rng& r) {
                  const double g = 2.0 + static_cast<double>(r() % 6);
@@ -84,9 +84,10 @@ std::vector<DamageType> damage_types() {
                        (r() & 1) ? 255 : 0;
                }, true});
   d.push_back({"extreme_noise", [](synth::Gray8& im, const synth::Gray8&, Rng& r) {
-                 std::normal_distribution<double> nd(0, 15 + static_cast<double>(r() % 40));
+                 const double sd = 15 + static_cast<double>(r() % 40);
+                 synth::Normal nd;  // portable (std::normal_distribution differs between libraries)
                  for (int y = 0; y < im.height; ++y)
-                   for (int x = 0; x < im.width; ++x) im.row(y)[x] = clamp8(im.row(y)[x] + nd(r));
+                   for (int x = 0; x < im.width; ++x) im.row(y)[x] = clamp8(im.row(y)[x] + sd * nd(r));
                }, true});
   d.push_back({"row_glitches", [](synth::Gray8& im, const synth::Gray8&, Rng& r) {
                  // Duplicated / dropped rows and horizontally shifted (torn) rows.

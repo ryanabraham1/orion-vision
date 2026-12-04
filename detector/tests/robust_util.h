@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "hyperion/detector.h"
+#include "detmath.h"
+#include "prng.h"
 #include "synth.h"
 
 namespace hyperion::robust {
@@ -111,7 +113,9 @@ struct Scene {
 /// clutter shapes, gamma, blur, noise, optional JPEG.
 inline Scene random_scene(uint64_t seed, const SceneParams& sp) {
   std::mt19937_64 r(seed * 0x9E3779B97F4A7C15ull + 12345);
-  auto uni = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(r); };
+  // Portable draws (synth/prng.h), one per full expression, portable maths: the scene must be the
+  // same on every compiler / standard library / architecture (CI runs this suite on aarch64).
+  auto uni = [&](double a, double b) { return synth::uni(r, a, b); };
   const int W = sp.width, H = sp.height;
   synth::Camera cam = synth::Camera::from_hfov(W, H, 70.0);
   synth::ImageF f(W, H, static_cast<float>(uni(0.25, 0.6)));
@@ -123,31 +127,34 @@ inline Scene random_scene(uint64_t seed, const SceneParams& sp) {
       const int nv = 3 + static_cast<int>(r() % 4);
       for (int k = 0; k < nv; ++k) {
         const double a = 2 * M_PI * k / nv + uni(-0.3, 0.3);
-        poly.push_back({cx + rx * std::cos(a), cy + ry * std::sin(a)});
+        poly.push_back({cx + rx * detmath::cos(a), cy + ry * detmath::sin(a)});
       }
       synth::fill_polygon(f, poly, v);
     } else {
-      synth::fill_ellipse(f, cx, cy, rx, ry, uni(0, M_PI), v);
+      const double rot = uni(0, M_PI);
+      synth::fill_ellipse(f, cx, cy, rx, ry, rot, v);
     }
   }
   Scene s;
   const int ntags = sp.min_tags + static_cast<int>(r() % static_cast<uint64_t>(sp.max_tags - sp.min_tags + 1));
   std::vector<std::array<double, 3>> placed;  // centre + radius
   for (int t = 0; t < ntags * 4 && static_cast<int>(s.gt.size()) < ntags; ++t) {
-    const double side = std::exp(uni(std::log(sp.min_side), std::log(sp.max_side)));
+    const double side = detmath::exp(uni(detmath::log(sp.min_side), detmath::log(sp.max_side)));
     const double rad = side * 0.85 + 4;
     const double u = uni(sp.allow_partial ? 0 : rad, sp.allow_partial ? W : W - rad);
     const double v = uni(sp.allow_partial ? 0 : rad, sp.allow_partial ? H : H - rad);
     if (u < 0 || v < 0 || u > W || v > H) continue;
     bool overlap = false;
-    for (auto& p : placed) overlap |= std::hypot(p[0] - u, p[1] - v) < p[2] + rad + 4;
+    for (auto& p : placed) overlap |= detmath::hypot(p[0] - u, p[1] - v) < p[2] + rad + 4;
     if (overlap) continue;
     synth::TagSpec ts;
     ts.id = static_cast<int>(r() % 587);
     ts.size = 0.1651;
     const double Z = cam.fx * ts.size / side;
-    ts.pose = synth::Pose::make((u - cam.cx) / cam.fx * Z, (v - cam.cy) / cam.fy * Z, Z, uni(0, sp.max_tilt), uni(0, 180),
-                                uni(0, 360));
+    const double tilt = uni(0, sp.max_tilt);
+    const double tilt_dir = uni(0, 180);
+    const double roll = uni(0, 360);
+    ts.pose = synth::Pose::make((u - cam.cx) / cam.fx * Z, (v - cam.cy) / cam.fy * Z, Z, tilt, tilt_dir, roll);
     ts.black = static_cast<float>(uni(0.03, 0.12));
     ts.white = static_cast<float>(uni(0.7, 0.95));
     synth::TagGT g;
@@ -164,7 +171,10 @@ inline Scene random_scene(uint64_t seed, const SceneParams& sp) {
   const double blur = uni(0, sp.max_blur);
   if (blur > 0.2) synth::gaussian_blur(f, blur);
   s.img = synth::Gray8(W, H);
-  synth::to_gray8(f, s.img, uni(0.9, 1.1), uni(1.0, 1.8), uni(0, sp.max_noise), 0.0, r);
+  const double gain = uni(0.9, 1.1);
+  const double gamma = uni(1.0, 1.8);
+  const double noise = uni(0, sp.max_noise);
+  synth::to_gray8(f, s.img, gain, gamma, noise, 0.0, r);
   if (sp.min_jpeg > 0 && (r() % 3 == 0)) synth::jpeg_roundtrip(s.img, static_cast<int>(uni(sp.min_jpeg, 95)));
   return s;
 }
