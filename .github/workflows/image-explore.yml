@@ -1,0 +1,40 @@
+name: image-explore
+on:
+  push:
+    branches: [image-build]
+    paths: ['.github/workflows/image-explore.yml']
+jobs:
+  explore:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Inspect base image
+        run: |
+          set -x
+          B=https://github.com/PhotonVision/opi-image-generator/releases/download/v2027.0.1
+          N=Armbian-unofficial_26.8.8_Orangepi5_trixie_vendor_6.1.172_minimal.img.xz
+          curl -fsSL -o base.xz $B/$N
+          echo "51d7bdfac123d214e6570f8074ac46b05503442cd145664bcd789fe93d31b21e  base.xz" | sha256sum -c
+          xz -dc base.xz > base.img; ls -l base.img
+          sudo sfdisk -d base.img || true
+          sudo sfdisk -l base.img
+          L=$(sudo losetup -P --find --show base.img); sudo lsblk -f $L
+          sudo mkdir -p /mnt/r; sudo mount ${L}p1 /mnt/r
+          R=/mnt/r
+          df -h $R; cat $R/etc/os-release $R/etc/fstab $R/etc/hostname $R/etc/hosts; cat $R/boot/armbianEnv.txt; ls $R/boot | head -50
+          echo "--- enabled units"; ls $R/etc/systemd/system/*.wants/ $R/etc/systemd/system | head -150
+          echo "--- armbian units"; ls $R/lib/systemd/system | grep -i -E 'armbian|resize|firstrun|cloud|ssh|network|avahi|chrony|timesync|bluez|wpa' 
+          for f in armbian-resize-filesystem armbian-firstrun; do echo "=== $f"; cat $R/lib/systemd/system/$f.service; done
+          echo "=== resize script"; cat $R/usr/lib/armbian/armbian-resize-filesystem
+          echo "=== firstrun script"; cat $R/usr/lib/armbian/armbian-firstrun
+          echo "=== firstlogin script"; cat $R/usr/lib/armbian/armbian-firstlogin | head -150
+          ls -la $R/root $R/etc/armbian* $R/var/lib/armbian 2>&1 | head -50
+          echo "--- ssh keys / machine-id"; ls -la $R/etc/ssh/; cat $R/etc/machine-id | wc -c; ls -la $R/var/lib/dbus/ 
+          echo "--- network"; ls -R $R/etc/netplan $R/etc/NetworkManager $R/etc/network 2>&1 | head -40; cat $R/etc/netplan/* 2>/dev/null
+          echo "--- passwd"; cat $R/etc/passwd | tail -8; ls $R/home
+          echo "--- packages"; sudo chroot $R dpkg-query -W -f '${Package} ${Installed-Size}\n' | sort -k2 -n -r | head -60
+          sudo chroot $R dpkg-query -W -f '${Package}\n' | tr '\n' ' '
+          echo; echo "--- journald/ sysctl/ misc"; cat $R/etc/systemd/journald.conf.d/* $R/etc/systemd/journald.conf 2>&1 | grep -v '^#' | head -30; ls $R/etc/default; cat $R/etc/default/armbian-* 2>&1 | head -40
+          cat $R/etc/apt/sources.list $R/etc/apt/sources.list.d/* 2>&1 | head -20
+          ls $R/etc/cron.d $R/etc/cron.daily; ls $R/etc/apt/apt.conf.d
+          cat $R/etc/systemd/system/multi-user.target.wants/* 2>/dev/null | head -0
+          sudo umount $R; sudo losetup -d $L
