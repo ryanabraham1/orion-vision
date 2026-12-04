@@ -445,6 +445,7 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
   det.id = id;
   det.hamming = hamming;
   det.decision_margin = margin;
+  det.corner_cov_fitted = 0;  // set by the sub-pixel stage; the rest gets the fallback
   const double theta = rotation * M_PI / 2.0;
   const double c = detmath::cos(theta), s = detmath::sin(theta);
   // det->H = H * R, R = [c -s 0; s c 0; 0 0 1]

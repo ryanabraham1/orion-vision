@@ -13,6 +13,8 @@ static bool same(const std::vector<Detection>& a, const std::vector<Detection>& 
     if (a[i].id != b[i].id || a[i].hamming != b[i].hamming || a[i].decision_margin != b[i].decision_margin) return false;
     if (std::memcmp(a[i].corners, b[i].corners, sizeof a[i].corners) != 0) return false;
     if (std::memcmp(a[i].homography, b[i].homography, sizeof a[i].homography) != 0) return false;
+    if (std::memcmp(a[i].corner_cov, b[i].corner_cov, sizeof a[i].corner_cov) != 0) return false;
+    if (a[i].corner_cov_fitted != b[i].corner_cov_fitted) return false;
   }
   return true;
 }

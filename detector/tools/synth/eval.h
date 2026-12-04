@@ -13,6 +13,12 @@ struct FrameResult {
   // Per GT tag: index of the matching detection or -1; corner errors (px) when matched.
   std::vector<int> gt_match;
   std::vector<std::array<double, 4>> gt_err;
+  // Per matched corner: squared Mahalanobis error under Detection::corner_cov, and whether the
+  // covariance came from the edge fit (corner_cov_fitted bit); side of the GT tag.
+  std::vector<std::array<double, 4>> gt_m2;
+  std::vector<uint8_t> gt_fitted;
+  // Per matched corner: error vector and the covariance (for calibration dumps).
+  std::vector<std::array<double, 4 * 5>> gt_cov;  // ex, ey, cxx, cxy, cyy per corner
   int false_pos = 0;   // detections not on any GT tag (or duplicates)
   int wrong_id = 0;    // detections on a GT tag with a different id
   double detect_us = 0;
@@ -28,6 +34,7 @@ struct BucketStats {
   int gt = 0, found = 0, false_pos = 0, wrong_id = 0;
   std::vector<double> err;         // all matched corner errors (own set)
   std::vector<double> err_common;  // corner errors on tags found by both backends being compared
+  std::vector<double> m2_fit, m2_fb;  // squared Mahalanobis corner errors (fitted / fallback cov)
   double recall() const { return gt ? static_cast<double>(found) / gt : 1.0; }
 };
 

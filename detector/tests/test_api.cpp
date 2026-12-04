@@ -1,4 +1,5 @@
 // API-level behaviour common to all backends.
+#include <cmath>
 #include <cstring>
 
 #include "check.h"
@@ -6,7 +7,61 @@
 
 using namespace orion;
 
+namespace {
+// Detection::corner_cov contract: finite, symmetric positive definite, 1-sigma within the clamp
+// [0.02, 5] px on both axes; fitted bits only where the sub-pixel stage ran.
+int check_cov(const std::vector<Detection>& v, bool may_fit) {
+  int fitted = 0;
+  for (const Detection& d : v)
+    for (int k = 0; k < 4; ++k) {
+      const double a = d.corner_cov[k][0], b = d.corner_cov[k][1], c = d.corner_cov[k][2];
+      CHECK(std::isfinite(a) && std::isfinite(b) && std::isfinite(c));
+      CHECK(a > 0 && c > 0 && a * c - b * b > 0);
+      const double m = 0.5 * (a + c), r = std::sqrt(0.25 * (a - c) * (a - c) + b * b);
+      CHECK_MSG(m - r >= 0.02 * 0.02 * 0.999 && m + r <= 25.0 * 1.001, "eig %g %g", m - r, m + r);
+      fitted += (d.corner_cov_fitted >> k) & 1;
+    }
+  for (const Detection& d : v) CHECK(may_fit || d.corner_cov_fitted == 0);
+  CHECK(v.empty() || v[0].corner_cov_fitted < 16);
+  return fitted;
+}
+}  // namespace
+
 int main() {
+  // Corner covariance on every backend / path.
+  {
+    auto s = test::make_scene(640, 480, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 60}});
+    std::vector<Detection> full, roi;
+    for (auto be : {DetectorBackend::Reference, DetectorBackend::Fast})
+      for (bool sub : {true, false})
+        for (bool refine : {true, false}) {
+          DetectorConfig cfg;
+          cfg.backend = be;
+          cfg.subpixel_refine = sub;
+          cfg.refine_edges = refine;
+          Detector det(cfg);
+          det.detect(s.img.view(), full);
+          CHECK(full.size() == 3);
+          const bool fast_sub = be == DetectorBackend::Fast && sub;
+          const int nf = check_cov(full, fast_sub);
+          std::printf("corner cov: backend %s subpixel %d refine %d: %d of %zu corners fitted\n", det.backend_name(),
+                      sub, refine, nf, 4 * full.size());
+          if (fast_sub && refine) CHECK(nf > 0);
+          // ROI path: a tag deep inside its window has the full-frame covariance.
+          Roi r{40, 40, 260, 260};
+          det.detect(s.img.view(), &r, 1, roi);
+          check_cov(roi, fast_sub);
+          if (be == DetectorBackend::Fast) {
+            CHECK(roi.size() == 1);
+            for (const Detection& d : roi)
+              for (const Detection& f : full)
+                if (f.id == d.id) {
+                  CHECK(std::memcmp(d.corner_cov, f.corner_cov, sizeof d.corner_cov) == 0);
+                  CHECK(d.corner_cov_fitted == f.corner_cov_fitted);
+                }
+          }
+        }
+  }
   for (auto be : {DetectorBackend::Reference, DetectorBackend::Fast}) {
     DetectorConfig cfg;
     cfg.backend = be;

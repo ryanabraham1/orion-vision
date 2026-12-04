@@ -495,7 +495,10 @@ class FastBackend final : public Backend {
       for (size_t i = 0; i < tmp_.size(); ++i)
         for (size_t j = 0; j < tmp_.size() && prov_[i]; ++j)
           if (j != i && tmp_[j].id == tmp_[i].id && quads_overlap(tmp_[i].corners, tmp_[j].corners)) prov_[i] = 0;
-      for (size_t i = 0; i < tmp_.size(); ++i) (prov_[i] ? out : *unprov).push_back(tmp_[i]);
+      for (size_t i = 0; i < tmp_.size(); ++i) {
+        if (!prov_[i]) fill_fallback_corner_cov(tmp_[i], dp_.refine_edges, false);  // never sub-pixel refined
+        (prov_[i] ? out : *unprov).push_back(tmp_[i]);
+      }
     } else {
       for (int i = 0; i < nq; ++i)
         if (dets_[i].ok) out.push_back(dets_[i].d);
@@ -517,6 +520,9 @@ class FastBackend final : public Backend {
                 [&](int task, int) { subpixel_refine_detection(fim, *fam_, d0[task]); });
       t.refine_us = us_since(t0);
     }
+    // Corners without a fitted covariance (sub-pixel off / failed / per-corner fallback).
+    for (size_t i = first; i < out.size(); ++i)
+      fill_fallback_corner_cov(out[i], dp_.refine_edges, dp_.subpixel_refine);
   }
 
   static void to_opencv(Detection& d, int ox, int oy) {

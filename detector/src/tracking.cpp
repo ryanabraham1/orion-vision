@@ -66,7 +66,8 @@ bool identical(const Detection& a, const Detection& b) {
   return a.id == b.id && a.hamming == b.hamming && a.decision_margin == b.decision_margin &&
          std::memcmp(a.corners, b.corners, sizeof a.corners) == 0 &&
          std::memcmp(a.center, b.center, sizeof a.center) == 0 &&
-         std::memcmp(a.homography, b.homography, sizeof a.homography) == 0;
+         std::memcmp(a.homography, b.homography, sizeof a.homography) == 0 &&
+         std::memcmp(a.corner_cov, b.corner_cov, sizeof a.corner_cov) == 0 && a.corner_cov_fitted == b.corner_cov_fitted;
 }
 
 void add_timings(DetectorTimings& a, const DetectorTimings& b) {

@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "backend.h"
 #include "config_opts.h"
 #include "eval.h"
 #include "seq_eval.h"
@@ -33,6 +34,12 @@ struct Opts {
   std::string only;  // bucket prefix filter for printing
   int show_misses = 15;
   int worst = 0;
+  bool cov = false;            // print the corner-covariance consistency table
+  double cov_lo = 0, cov_hi = 0;  // --cov-check: fail unless lo <= overall mean m2 (A) <= hi
+  bool cov_raw = false;        // uncalibrated model (k = 1, sigma0 = 0) for calibration
+  bool cov_raw_sat = false;    // k = 1, sigma0 = saturation feature (calibration)
+  bool cov_raw_blur = false;   // k = 1, sigma0 = edge blur (calibration: recovers the blur)
+  std::string cov_dump;        // per-corner records of A for calibration
   DetectorConfig a, b;
 };
 
@@ -42,10 +49,77 @@ void usage(const char* argv0) {
                "          [--a key=val]... [--b key=val]... [--json FILE] [--only PREFIX] [--misses N]\n"
                "  A defaults to backend=fast, B to backend=reference. Keys: backend threads decimate\n"
                "  sigma refine subpixel sharpening max_hamming min_margin min_side min_wb_diff\n"
-               "  min_cluster max_nmaxima critical_angle max_mse family\n",
+               "  min_cluster max_nmaxima critical_angle max_mse family\n"
+               "  Corner covariance: --cov (consistency table), --cov-check LO,HI (fail unless the mean\n"
+               "  squared Mahalanobis corner error of A over all corners is in [LO, HI]), --cov-raw\n"
+               "  (uncalibrated model), --cov-dump FILE (per-corner records of A)\n",
                argv0);
 }
 }  // namespace
+
+// ---- --cov: corner-covariance consistency ------------------------------------------------------
+// For a calibrated 2-D Gaussian error the squared Mahalanobis distance m2 is chi-square(2): mean 2,
+// median 1.386, 95 % of corners inside m2 <= 5.991.
+struct CovSummary {
+  size_t n = 0;
+  double mean = 0, median = 0, in95 = 0, mean_trim = 0;
+};
+CovSummary summarize_m2(std::vector<double> v) {
+  CovSummary s;
+  s.n = v.size();
+  if (v.empty()) return s;
+  std::sort(v.begin(), v.end());
+  double sum = 0, sum_t = 0;
+  size_t in = 0, nt = 0;
+  for (double x : v) {
+    sum += x;
+    in += x <= 5.991;
+    if (x <= 100) sum_t += x, ++nt;  // without gross outliers (> 10 sigma)
+  }
+  s.mean = sum / v.size();
+  s.mean_trim = nt ? sum_t / nt : 0;
+  s.median = v[v.size() / 2];
+  s.in95 = static_cast<double>(in) / v.size();
+  return s;
+}
+
+// Returns false if --cov-check bounds are given and the overall mean of A is outside them.
+bool print_cov(DatasetStats& sa, DatasetStats& sb, double lo, double hi) {
+  std::printf("\ncorner covariance consistency (m2 = squared Mahalanobis error vs GT; calibrated: mean 2, median "
+              "1.39, 95%% inside m2<=5.99;\n  mean<=100 = mean without gross outliers > 10 sigma)\n");
+  std::printf("%-24s | %-44s | %-44s | %-30s\n", "bucket", "A fitted: n mean mean<=100 median in95",
+              "A fallback: n mean mean<=100 median in95", "B (reference): n mean median in95");
+  auto cell = [](const CovSummary& c) {
+    static char buf[8][96];
+    static int k = 0;
+    char* b = buf[k++ & 7];
+    if (!c.n) std::snprintf(b, 96, "%6s", "-");
+    else std::snprintf(b, 96, "%6zu %8.2f %6.2f %6.2f %5.3f", c.n, c.mean, c.mean_trim, c.median, c.in95);
+    return b;
+  };
+  for (auto& [name, A] : sa.buckets) {
+    BucketStats& B = sb.buckets[name];
+    std::vector<double> ball = B.m2_fb;
+    ball.insert(ball.end(), B.m2_fit.begin(), B.m2_fit.end());
+    const CovSummary b = summarize_m2(ball);
+    std::printf("%-24s | %-44s | %-44s | %6zu %8.2f %6.2f %5.3f\n", name.c_str(), cell(summarize_m2(A.m2_fit)),
+                cell(summarize_m2(A.m2_fb)), b.n, b.mean, b.median, b.in95);
+  }
+  BucketStats& all = sa.buckets["all"];
+  std::vector<double> v = all.m2_fit;
+  v.insert(v.end(), all.m2_fb.begin(), all.m2_fb.end());
+  const CovSummary c = summarize_m2(v);
+  const orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
+  std::printf("A all corners: n %zu mean m2 %.3f (without > 10 sigma: %.3f) median %.3f in95 %.4f | model k %.3f "
+              "sigma0 %.3f + %.3f * blur + %.3f * sat, fallback sd %.3f + %.5f * side (after sub-pixel: %.3f + %.5f * side)\n",
+              c.n, c.mean, c.mean_trim, c.median, c.in95, m.fit_scale, m.fit_floor, m.fit_floor_blur, m.fit_floor_sat, m.fb_a, m.fb_b, m.fb_fit_a, m.fb_fit_b);
+  if (hi > lo) {
+    const bool ok = c.mean >= lo && c.mean <= hi;
+    std::printf("CORNER COVARIANCE CHECK: %s (mean m2 %.3f, band [%.2f, %.2f])\n", ok ? "PASS" : "FAIL", c.mean, lo, hi);
+    return ok;
+  }
+  return true;
+}
 
 // ---- --sequence: temporal tracking vs per-frame full detection --------------------------------
 double pct(std::vector<int> v, double p) {
@@ -207,9 +281,39 @@ int main(int argc, char** argv) {
     else if (a == "--only") o.only = next();
     else if (a == "--misses") o.show_misses = std::atoi(next().c_str());
     else if (a == "--worst") o.worst = std::atoi(next().c_str());
+    else if (a == "--cov") o.cov = true;
+    else if (a == "--cov-raw") o.cov_raw = true;
+    else if (a == "--cov-raw-blur") o.cov_raw_blur = true;
+    else if (a == "--cov-raw-sat") o.cov_raw_sat = true;
+    else if (a == "--cov-dump") o.cov_dump = next();
+    else if (a == "--cov-check") {
+      o.cov = true;
+      if (std::sscanf(next().c_str(), "%lf,%lf", &o.cov_lo, &o.cov_hi) != 2) { usage(argv[0]); return 2; }
+    }
     else if (a == "--a") { if (!tools::apply_opt(o.a, next())) { usage(argv[0]); return 2; } }
     else if (a == "--b") { if (!tools::apply_opt(o.b, next())) { usage(argv[0]); return 2; } }
     else { usage(argv[0]); return 2; }
+  }
+  if (o.cov_raw) {
+    orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
+    m.fit_scale = 1.0;
+    m.fit_floor = 0.0;
+    m.fit_floor_blur = 0.0;
+    m.fit_floor_sat = 0.0;
+  }
+  if (o.cov_raw_blur) {  // cov = propagated + s^2 I: a second raw run recovers the blur per corner
+    orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
+    m.fit_scale = 1.0;
+    m.fit_floor = 0.0;
+    m.fit_floor_blur = 1.0;
+    m.fit_floor_sat = 0.0;
+  }
+  if (o.cov_raw_sat) {  // cov = propagated + saturation^2 I
+    orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
+    m.fit_scale = 1.0;
+    m.fit_floor = 0.0;
+    m.fit_floor_blur = 0.0;
+    m.fit_floor_sat = 1.0;
   }
   int nframes = o.generate;
   if (!o.dataset.empty()) {
@@ -352,5 +456,24 @@ int main(int argc, char** argv) {
     std::fclose(js);
   }
   std::printf("ACCURACY GATE: %s\n", all_ok ? "PASS" : "FAIL");
-  return (o.gate && !all_ok) ? 1 : 0;
+  bool cov_ok = true;
+  if (o.cov) cov_ok = print_cov(sa, sb, o.cov_lo, o.cov_hi);
+  if (!o.cov_dump.empty()) {
+    if (FILE* f = std::fopen(o.cov_dump.c_str(), "w")) {
+      std::fprintf(f, "frame scenario lens side tilt occluded fitted ex ey cxx cxy cyy\n");
+      for (int i = 0; i < nframes; ++i)
+        for (size_t g = 0; g < meta[i].gt.size(); ++g) {
+          if (ra[i].gt_match[g] < 0) continue;
+          for (int k = 0; k < 4; ++k) {
+            const auto& c = ra[i].gt_cov[g];
+            std::fprintf(f, "%d %s %s %.3f %.2f %d %d %.6g %.6g %.6g %.6g %.6g\n", i, scenario_name(meta[i].meta.scenario),
+                         lens_name(meta[i].meta.lens), meta[i].gt[g].side_px, meta[i].gt[g].tilt_deg,
+                         meta[i].gt[g].occluded ? 1 : 0, (ra[i].gt_fitted[g] >> k) & 1, c[5 * k], c[5 * k + 1],
+                         c[5 * k + 2], c[5 * k + 3], c[5 * k + 4]);
+          }
+        }
+      std::fclose(f);
+    }
+  }
+  return ((o.gate && !all_ok) || !cov_ok) ? 1 : 0;
 }

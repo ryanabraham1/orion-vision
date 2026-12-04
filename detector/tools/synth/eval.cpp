@@ -22,6 +22,9 @@ FrameResult match_frame(const Frame& f, const std::vector<Detection>& dets) {
   FrameResult r;
   r.gt_match.assign(f.gt.size(), -1);
   r.gt_err.assign(f.gt.size(), {0, 0, 0, 0});
+  r.gt_m2.assign(f.gt.size(), {0, 0, 0, 0});
+  r.gt_fitted.assign(f.gt.size(), 0);
+  r.gt_cov.assign(f.gt.size(), {});
   for (size_t d = 0; d < dets.size(); ++d) {
     const Detection& det = dets[d];
     int hit = -1;
@@ -43,8 +46,16 @@ FrameResult match_frame(const Frame& f, const std::vector<Detection>& dets) {
       continue;
     }
     r.gt_match[hit] = static_cast<int>(d);
-    for (int k = 0; k < 4; ++k)
-      r.gt_err[hit][k] = std::hypot(det.corners[k][0] - f.gt[hit].corners[k][0], det.corners[k][1] - f.gt[hit].corners[k][1]);
+    for (int k = 0; k < 4; ++k) {
+      const double ex = det.corners[k][0] - f.gt[hit].corners[k][0], ey = det.corners[k][1] - f.gt[hit].corners[k][1];
+      r.gt_err[hit][k] = std::hypot(ex, ey);
+      const double a = det.corner_cov[k][0], b = det.corner_cov[k][1], c = det.corner_cov[k][2];
+      const double dt = a * c - b * b;
+      r.gt_m2[hit][k] = dt > 0 ? (c * ex * ex - 2 * b * ex * ey + a * ey * ey) / dt : 1e30;
+      const double v[5] = {ex, ey, a, b, c};
+      for (int j = 0; j < 5; ++j) r.gt_cov[hit][5 * k + j] = v[j];
+    }
+    r.gt_fitted[hit] = det.corner_cov_fitted;
   }
   return r;
 }
@@ -80,6 +91,7 @@ void accumulate(DatasetStats& s, const Frame& f, const FrameResult& r, const Fra
       if (r.gt_match[g] >= 0) {
         ++st.found;
         for (double e : r.gt_err[g]) st.err.push_back(e);
+        for (int k = 0; k < 4; ++k) (r.gt_fitted[g] & (1u << k) ? st.m2_fit : st.m2_fb).push_back(r.gt_m2[g][k]);
         if (other && other->gt_match[g] >= 0)
           for (double e : r.gt_err[g]) st.err_common.push_back(e);
       }

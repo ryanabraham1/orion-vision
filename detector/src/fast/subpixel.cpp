@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "backend.h"
 #include "detmath.h"
 #include "fast/fast_internal.h"
 
@@ -59,6 +60,8 @@ struct EdgeFit {
   double a = 0, d = 0, k = 0, s = 0.7, lo = 0, hi = 0;
   // Parameter covariance of (a, d) from the final (Huber-weighted) normal equations.
   double var_a = 0, var_d = 0, cov_ad = 0;
+  // ... and of the bow k with a and d (0 for straight edges): corner covariance only.
+  double var_k = 0, cov_ak = 0, cov_dk = 0;
   double len = 0;  // edge length (px)
   // Variance of the edge's normal offset at an image point (linearised).
   double var_r(double x, double y) const {
@@ -77,6 +80,22 @@ struct EdgeFit {
     double t, u;
     to_frame(x, y, t, u);
     return u * detmath::cos(a) - t * detmath::sin(a) - d + k * t * t;
+  }
+  // Variance of the normal offset including the bow parameter (corner covariance; var_r above
+  // is kept as is because the per-corner fallback decision depends on it).
+  double var_r_full(double x, double y) const {
+    double t, u;
+    to_frame(x, y, t, u);
+    const double g = -u * detmath::sin(a) - t * detmath::cos(a), t2 = t * t;  // dr/da, dr/dk
+    return var_d + g * g * var_a - 2 * g * cov_ad + t2 * t2 * var_k + 2 * g * t2 * cov_ak - 2 * t2 * cov_dk;
+  }
+  // Gradient of r in image coordinates.
+  void grad_r(double x, double y, double& gx, double& gy) const {
+    double t, u;
+    to_frame(x, y, t, u);
+    const double rt = -detmath::sin(a) + 2 * k * t, ru = detmath::cos(a);
+    gx = rt * ex + ru * nx;
+    gy = rt * ey + ru * ny;
   }
   // u of the edge curve at position t (frame coordinates).
   double u_at(double t) const { return (d + t * detmath::sin(a) - k * t * t) / detmath::cos(a); }
@@ -371,6 +390,19 @@ void fit_edge(const EdgeSamples& S, EdgeFit& f, bool with_bow, int iters) {
       f.var_a = f.var_d = 1e6;
       f.cov_ad = 0;
     }
+    f.var_k = f.cov_ak = f.cov_dk = 0;
+    if (with_bow && ok0 && ok1) {
+      double C5[kNP] = {};
+      C5[5] = 1;
+      std::memcpy(A, fin.JtJ, sizeof A);
+      if (solve_spd(A, C5, na)) {
+        f.var_k = s2 * C5[5];
+        f.cov_ak = s2 * C0[5];
+        f.cov_dk = s2 * C1[5];
+      } else {
+        f.var_k = 1e6;
+      }
+    }
   }
   f.a = p[0];
   f.d = p[1];
@@ -570,7 +602,7 @@ bool corners_from_edges(const EdgeFit F[4], const double (*c)[2], double max_mov
 // shrink = (w_white - w_black) / 4 from purely local measurements (the homography only places
 // the samples; lens distortion changes both widths alike). Per side; false if no evidence.
 bool estimate_shrink(const Img& im, const FamilyInfo& fam, int id, const double H[9], const EdgeFit F[4],
-                     double shrink[4], bool have[4]) {
+                     double shrink[4], bool have[4], double var_shrink[4]) {
   const int W = fam.width_at_border;
   if (fam.reversed_border || W < 5 || id < 0 || id >= fam.ncodes) return false;
   const uint64_t code = fam.codes[static_cast<size_t>(id)];
@@ -660,8 +692,9 @@ bool estimate_shrink(const Img& im, const FamilyInfo& fam, int id, const double 
     double p[kNP] = {0, 0, 0, detmath::log(std::max(0.3, f.s)), sl / cl, sh / ch};
     if (!(p[5] - p[4] > 8)) continue;
     const float scale = std::max(2.0f, 0.08f * static_cast<float>(p[5] - p[4]));
+    Eval fin;
     levmar([&](const double* q, float sc, bool wj, Eval& ev) { eval_bar(S, q, sc, wj, ev); }, n, p, 6, scale, 12, [](double* q) { q[3] = std::clamp(q[3], -3.0, 4.0); },
-           [](const double* st) { return std::fabs(st[0]) + std::fabs(st[1]) + std::fabs(st[2]) < 1.5e-3; });
+           [](const double* st) { return std::fabs(st[0]) + std::fabs(st[1]) + std::fabs(st[2]) < 1.5e-3; }, &fin);
     const double s = detmath::exp(p[3]);
     // Features just beyond the sampled area (the quiet zone's outer edge, the third cell, the
     // neighbouring cells along the side) bleed in when the blur is wide relative to a cell.
@@ -674,6 +707,13 @@ bool estimate_shrink(const Img& im, const FamilyInfo& fam, int id, const double 
     if (!std::isfinite(est)) continue;
     shrink[k] = est;
     have[k] = true;
+    {  // variance of (2 d2 - d1 - d3) / 4 from the bar fit (corner covariance only)
+      double A[kNP * kNP], g[kNP] = {-0.25, 0.5, -0.25, 0, 0, 0};
+      const double g0[3] = {-0.25, 0.5, -0.25};
+      std::memcpy(A, fin.JtJ, sizeof A);
+      const double s2 = 2 * fin.sq / std::max(1, n - 6);
+      var_shrink[k] = solve_spd(A, g, 6) ? s2 * (g0[0] * g[0] + g0[1] * g[1] + g0[2] * g[2]) : 1e6;
+    }
     any = true;
   }
   return any;
@@ -681,7 +721,26 @@ bool estimate_shrink(const Img& im, const FamilyInfo& fam, int id, const double 
 
 }  // namespace
 
+// Covariance of the intersection of edges A and B at (x, y), the edges' normal offsets having
+// variances va and vb: N^-1 diag(va, vb) N^-T, N's rows being the gradients of r_A and r_B.
+void intersection_cov(const EdgeFit& A, const EdgeFit& B, double x, double y, double va, double vb, double cov[3]) {
+  double ax, ay, bx, by;
+  A.grad_r(x, y, ax, ay);
+  B.grad_r(x, y, bx, by);
+  const double det = ax * by - ay * bx;
+  if (!(std::fabs(det) > 1e-9)) {
+    cov[0] = cov[1] = cov[2] = std::nan("");
+    return;
+  }
+  // N^-1 = [by -ay; -bx ax] / det; columns i0 = (by, -bx)/det, i1 = (-ay, ax)/det.
+  const double i00 = by / det, i10 = -bx / det, i01 = -ay / det, i11 = ax / det;
+  cov[0] = i00 * i00 * va + i01 * i01 * vb;
+  cov[1] = i00 * i10 * va + i01 * i11 * vb;
+  cov[2] = i10 * i10 * va + i11 * i11 * vb;
+}
+
 void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& det) {
+  det.corner_cov_fitted = 0;
   const double(*c)[2] = det.corners;
   double min_side = 1e300;
   for (int k = 0; k < 4; ++k)
@@ -705,9 +764,13 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
 
   // Per side: motion blur shrinks only the edges across the motion. Sides without evidence
   // (no white data cell along them) take the mean of the others.
-  double shrink[4];
+  double shrink[4], var_shrink[4] = {0, 0, 0, 0};
   bool have[4];
-  if (estimate_shrink(im, fam, det.id, H, F, shrink, have)) {
+  // Edges the final corners lie on and the extra normal-offset variance from the shrink.
+  EdgeFit G[4];
+  double var_extra[4] = {0, 0, 0, 0};
+  for (int k = 0; k < 4; ++k) G[k] = F[k];
+  if (estimate_shrink(im, fam, det.id, H, F, shrink, have, var_shrink)) {
     double mean = 0;
     int nh = 0;
     for (int k = 0; k < 4; ++k)
@@ -715,17 +778,26 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
     mean /= nh;
     const double lim = std::min(1.5, 0.25 * min_side / fam.width_at_border);
     bool ok = true;
-    EdgeFit G[4];
+    EdgeFit GS[4];
     for (int k = 0; k < 4; ++k) {
       const double sk = have[k] ? shrink[k] : mean;
       ok = ok && std::fabs(sk) < lim;
-      G[k] = F[k];
-      G[k].d += sk * detmath::cos(G[k].a);  // move the edge towards white by sk
+      GS[k] = F[k];
+      GS[k].d += sk * detmath::cos(GS[k].a);  // move the edge towards white by sk
     }
     double sc[4][2], HS[9];
-    if (ok && corners_from_edges(G, c, max_move + 2 * lim, sc) && homography_from_corners(sc, HS)) {
+    if (ok && corners_from_edges(GS, c, max_move + 2 * lim, sc) && homography_from_corners(sc, HS)) {
       std::memcpy(nc, sc, sizeof nc);
       std::memcpy(H, HS, sizeof H);
+      double vmean = 0;
+      for (int k = 0; k < 4; ++k)
+        if (have[k]) vmean += var_shrink[k];
+      vmean /= static_cast<double>(nh) * nh;  // variance of the mean of nh estimates
+      for (int k = 0; k < 4; ++k) {
+        G[k] = GS[k];
+        const double ca = detmath::cos(GS[k].a);
+        var_extra[k] = (have[k] ? var_shrink[k] : vmean) * ca * ca;
+      }
     }
   }
   // Per-corner fallback: a corner whose fitted position is uncertain (few samples, an acute
@@ -738,12 +810,25 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
   // 0.351 without fallback, 0.358 with, 0.663 reference; JPEG / 250+ px buckets unchanged).
   // Exemption length 48 -> 160 px (2000-frame gate: RMSE 0.406 -> 0.402, 250+ px unchanged;
   // differential: worst fast-minus-reference 0.46 -> 0.30 px on the CI aarch64 scene set).
-  bool any_fallback = false;
+  bool any_fallback = false, fell_back[4] = {false, false, false, false};
   for (int k = 0; k < 4; ++k) {
     const bool short_edges = F[(k + 3) & 3].len < kFallbackExemptLength || F[k].len < kFallbackExemptLength;
-    if (short_edges && !(sd[k] <= kMaxCornerSd)) nc[k][0] = c[k][0], nc[k][1] = c[k][1], any_fallback = true;
+    if (short_edges && !(sd[k] <= kMaxCornerSd))
+      nc[k][0] = c[k][0], nc[k][1] = c[k][1], any_fallback = true, fell_back[k] = true;
   }
   if (any_fallback && !homography_from_corners(nc, H)) return;
+  // Corner covariance of the corners that keep the fitted position (calibrated in common.cpp).
+  for (int k = 0; k < 4; ++k) {
+    if (fell_back[k]) continue;  // refine_edges position kept: fallback covariance
+    const int ka = (k + 3) & 3;
+    const double va = G[ka].var_r_full(nc[k][0], nc[k][1]) + var_extra[ka];
+    const double vb = G[k].var_r_full(nc[k][0], nc[k][1]) + var_extra[k];
+    double cov[3];
+    intersection_cov(G[ka], G[k], nc[k][0], nc[k][1], va, vb, cov);
+    const double blur = std::sqrt(0.5 * (G[ka].s * G[ka].s + G[k].s * G[k].s));
+    const double sat = std::clamp((std::max(G[ka].hi, G[k].hi) - 230.0) / 25.0, 0.0, 1.0);
+    set_fitted_corner_cov(det, k, cov, blur, sat);
+  }
   std::memcpy(det.corners, nc, sizeof nc);
   std::memcpy(det.homography, H, sizeof H);
   det.center[0] = H[2] / H[8];

@@ -92,6 +92,94 @@ double shortest_side(const double c[4][2]) {
   return m;
 }
 
+// ---- corner covariance -------------------------------------------------------------------------
+// Calibrated on the 2000-frame accuracy dataset (orion-dataset --frames 2000 --seed 1) against
+// ground truth; DESIGN.md "Corner covariance" has the per-bucket tables. m2 = squared Mahalanobis
+// corner error (ideal: mean 2, 95 % of corners inside m2 <= 5.99).
+//  * Fitted corners: the propagated edge-fit covariance alone is optimistic (median m2 4.5, 57 %
+//    inside the 95 % ellipse: correlated bilinear samples, model mismatch) and its error is
+//    dominated by blur- and saturation-dependent bias (defocus / motion / high exposure). Grid fit
+//    of k, sigma0 = c0 + c1 * blur + c2 * sat: k 1.9, c0 0.01, c1 0.06, c2 0.10 gives all fitted
+//    corners mean m2 1.48, 94.8 % inside; worst buckets defocus 86.4 %, 250+ px 87.2 %, 8-12 px
+//    87.0 % (k alone at best 84 % overall with high exposure at 64 %).
+//  * Fallback, plain refine_edges corners (reference backend): sigma = 0.24 + 0.002 * side gives
+//    mean m2 2.03, 95.2 % inside (constant 0.40: 94.9 % but 250+ px 81 %).
+//  * Fallback after an unconfident sub-pixel fit: sigma = 0.40 + 0.0125 * side, 97.3 % inside,
+//    mean m2 0.96 (constant: 91.6 %, 40-100 px 62 %).
+//  * refine_edges off (reference backend, refine=0): x1.0 gives 94.3 % inside, mean m2 2.37;
+//    x1.1 is used.
+CornerCovModel& corner_cov_model() {
+  static CornerCovModel m{
+      1.9,     // fit_scale
+      0.01,    // fit_floor
+      0.06,    // fit_floor_blur
+      0.10,    // fit_floor_sat
+      0.24,    // fb_a
+      0.002,   // fb_b
+      0.40,    // fb_fit_a
+      0.0125,  // fb_fit_b
+      1.1,     // fb_unrefined
+      0.02,    // min_sd
+      5.0,     // max_sd
+  };
+  return m;
+}
+
+namespace {
+// Clamp the eigenvalues of a symmetric 2x2 {xx, xy, yy} to [lo, hi] (variances).
+void clamp_cov(double c[3], double lo, double hi) {
+  const double a = c[0], b = c[1], d = c[2];
+  const double m = 0.5 * (a + d), r = std::sqrt(0.25 * (a - d) * (a - d) + b * b);
+  double l1 = m + r, l2 = m - r;
+  const double c1 = std::clamp(l1, lo, hi), c2 = std::clamp(l2, lo, hi);
+  if (c1 == l1 && c2 == l2) return;
+  // Eigenvector of l1: (b, l1 - a) or (l1 - d, b), whichever is better conditioned.
+  double vx = b, vy = l1 - a;
+  if (std::fabs(l1 - d) > std::fabs(vy)) vx = l1 - d, vy = b;
+  const double n = std::sqrt(vx * vx + vy * vy);
+  if (!(n > 1e-300)) {  // isotropic (b == 0, a == d)
+    c[0] = c[2] = c1;
+    c[1] = 0;
+    return;
+  }
+  vx /= n, vy /= n;
+  // C = c1 v v^T + c2 w w^T, w = (-vy, vx)
+  c[0] = c1 * vx * vx + c2 * vy * vy;
+  c[1] = (c1 - c2) * vx * vy;
+  c[2] = c1 * vy * vy + c2 * vx * vx;
+}
+}  // namespace
+
+void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation) {
+  const CornerCovModel& m = corner_cov_model();
+  if (!(std::isfinite(cov[0]) && std::isfinite(cov[1]) && std::isfinite(cov[2]) && std::isfinite(blur) &&
+        std::isfinite(saturation)))
+    return;
+  const double s0 = m.fit_floor + m.fit_floor_blur * blur + m.fit_floor_sat * saturation;
+  const double k2 = m.fit_scale * m.fit_scale, f2 = s0 * s0;
+  double c[3] = {k2 * cov[0] + f2, k2 * cov[1], k2 * cov[2] + f2};
+  clamp_cov(c, m.min_sd * m.min_sd, m.max_sd * m.max_sd);
+  if (!(std::isfinite(c[0]) && std::isfinite(c[1]) && std::isfinite(c[2]))) return;
+  d.corner_cov[k][0] = c[0];
+  d.corner_cov[k][1] = c[1];
+  d.corner_cov[k][2] = c[2];
+  d.corner_cov_fitted = static_cast<uint8_t>(d.corner_cov_fitted | (1u << k));
+}
+
+void fill_fallback_corner_cov(Detection& d, bool refine_edges, bool subpixel_tried) {
+  const CornerCovModel& m = corner_cov_model();
+  double side = shortest_side(d.corners);
+  if (!std::isfinite(side)) side = 0;
+  double sd = subpixel_tried ? m.fb_fit_a + m.fb_fit_b * side : m.fb_a + m.fb_b * side;
+  if (!refine_edges) sd *= m.fb_unrefined;
+  sd = std::clamp(sd, m.min_sd, m.max_sd);
+  for (int k = 0; k < 4; ++k) {
+    if (d.corner_cov_fitted & (1u << k)) continue;
+    d.corner_cov[k][0] = d.corner_cov[k][2] = sd * sd;
+    d.corner_cov[k][1] = 0;
+  }
+}
+
 void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets) {
   auto bad = [&](const Detection& d) {
     if (d.decision_margin < cfg.min_decision_margin) return true;

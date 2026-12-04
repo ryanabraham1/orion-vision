@@ -9,6 +9,7 @@
 //   - the rendered pixels,
 //   - every field of every fast-backend detection (all bits of corners, homography, margin),
 //   - the same for the reference backend,
+//   - separately, the per-corner covariances (corner_cov, corner_cov_fitted) of both backends,
 // and compares with golden values recorded on x86-64. The same golden values must hold under
 // qemu-aarch64 (ctest -L unit in the arm64 cross build) and on native aarch64 CI.
 //
@@ -61,12 +62,24 @@ uint64_t hash_dets(const std::vector<Detection>& v) {
   return f.h;
 }
 
+uint64_t hash_cov(const std::vector<Detection>& v) {
+  Fnv f;
+  const uint64_t n = v.size();
+  f.pod(n);
+  for (const auto& d : v) {
+    f.pod(d.corner_cov);
+    f.pod(d.corner_cov_fitted);
+  }
+  return f.h;
+}
+
 struct Golden {
   int index;
-  uint64_t pixels, fast, ref;
+  uint64_t pixels, fast, ref, fast_cov, ref_cov;
 };
 
-// Recorded on x86-64 (gcc 15, glibc 2.43, AVX2). Frame index i: scenario i % 11, size class
+// Recorded on x86-64 (gcc 15, glibc 2.43, AVX2); covariance columns added with corner_cov (the
+// first three hash columns were unchanged by that addition). Frame index i: scenario i % 11, size class
 // (i / 11) % 4 (see generate_dataset_frame).
 const Golden kGolden[] = {
 #include "xarch_golden.inc"
@@ -107,12 +120,14 @@ int main(int argc, char** argv) {
     const uint64_t hp = hash_pixels(fr.img);
     fast.detect(fr.img.view(), df);
     ref.detect(fr.img.view(), dr);
-    const uint64_t hf = hash_dets(df), hr = hash_dets(dr);
+    const uint64_t hf = hash_dets(df), hr = hash_dets(dr), hfc = hash_cov(df), hrc = hash_cov(dr);
     all ^= hp + 3 * hf + 7 * hr;
     if (print) {
-      std::printf("    {%d, 0x%016llxull, 0x%016llxull, 0x%016llxull},  // %s %s, %zu GT, fast %zu, ref %zu\n", idx,
-                  static_cast<unsigned long long>(hp), static_cast<unsigned long long>(hf),
-                  static_cast<unsigned long long>(hr), synth::scenario_name(fr.meta.scenario),
+      std::printf("    {%d, 0x%016llxull, 0x%016llxull, 0x%016llxull, 0x%016llxull, 0x%016llxull},  // %s %s, %zu GT, "
+                  "fast %zu, ref %zu\n",
+                  idx, static_cast<unsigned long long>(hp), static_cast<unsigned long long>(hf),
+                  static_cast<unsigned long long>(hr), static_cast<unsigned long long>(hfc),
+                  static_cast<unsigned long long>(hrc), synth::scenario_name(fr.meta.scenario),
                   synth::lens_name(fr.meta.lens), fr.gt.size(), df.size(), dr.size());
       continue;
     }
@@ -131,6 +146,10 @@ int main(int argc, char** argv) {
               synth::scenario_name(fr.meta.scenario), df.size());
     CHECK_MSG(hr == g->ref, "frame %d (%s): REFERENCE backend detections differ from x86-64 (%zu detections)", idx,
               synth::scenario_name(fr.meta.scenario), dr.size());
+    CHECK_MSG(hfc == g->fast_cov, "frame %d (%s): FAST backend corner covariances differ from x86-64", idx,
+              synth::scenario_name(fr.meta.scenario));
+    CHECK_MSG(hrc == g->ref_cov, "frame %d (%s): REFERENCE backend corner covariances differ from x86-64", idx,
+              synth::scenario_name(fr.meta.scenario));
   }
   if (!print)
     std::printf("xarch consistency: %d frames checked, %d skipped (no JPEG support), combined hash %016llx\n", checked,

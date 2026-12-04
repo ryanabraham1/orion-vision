@@ -140,6 +140,7 @@ class ReferenceBackend final : public Backend {
         o.homography[1 * 3 + c] = H[1 * 3 + c] + oy * H[2 * 3 + c];
         o.homography[2 * 3 + c] = H[2 * 3 + c];
       }
+      fill_fallback_corner_cov(o, cfg_.refine_edges, false);
       out.push_back(o);
     }
     apriltag_detections_destroy(dets);

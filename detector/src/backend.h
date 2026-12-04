@@ -56,4 +56,33 @@ void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets);
 /// Shortest side length of a quad.
 double shortest_side(const double c[4][2]);
 
+// ---- per-corner covariance (Detection::corner_cov; constants and calibration in common.cpp) ---
+
+/// Calibration of the corner covariance model. The defaults are the measured calibration (see
+/// common.cpp and DESIGN.md "Corner covariance"); the struct is mutable only so that the
+/// evaluation tool can measure the uncalibrated model (orion-eval --cov-raw). The library itself
+/// never changes it.
+struct CornerCovModel {
+  double fit_scale;     // k: fitted cov = k^2 * propagated + sigma0^2 * I,
+  double fit_floor;     //   sigma0 = fit_floor + fit_floor_blur * (rms edge blur s of the two edges)
+  double fit_floor_blur;  //          + fit_floor_sat * saturation
+  double fit_floor_sat;   // saturation = clamp((max fitted white level of the two edges - 230) / 25, 0, 1)
+  double fb_a, fb_b;    // fallback (isotropic) sigma = fb_a + fb_b * shortest side, px: plain
+                        // refine_edges corners (reference backend, sub-pixel refinement off)
+  double fb_fit_a, fb_fit_b;  // same, corners the sub-pixel stage could not fit confidently
+  double fb_unrefined;  // fallback sigma multiplier when refine_edges is off
+  double min_sd, max_sd;  // eigenvalue clamp (1-sigma, px)
+};
+CornerCovModel& corner_cov_model();
+
+/// Store a fitted corner covariance (propagated {xx, xy, yy}, px^2) for corner k: calibrated,
+/// clamped to a positive definite matrix and flagged in corner_cov_fitted. A non-finite input
+/// leaves the corner to the fallback.
+/// `blur` = rms of the fitted blur widths s (px) of the corner's two edges.
+void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation);
+/// Fill the isotropic fallback covariance for every corner whose fitted bit is clear.
+/// `subpixel_tried`: the sub-pixel stage ran on this detection (its unfitted corners are the
+/// harder ones it rejected).
+void fill_fallback_corner_cov(Detection& d, bool refine_edges, bool subpixel_tried);
+
 }  // namespace orion::detail
