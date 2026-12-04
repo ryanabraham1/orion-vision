@@ -1,22 +1,22 @@
-    {0, 0xc5351ddf1dd49e65ull, 0x831104d972bc8beaull, 0x8b6487b8d4063aa4ull, 0x0e3108b86579bdfbull, 0x0d054d5442e170e0ull},  // clean lens55, 8 GT, fast 3, ref 3
-    {22, 0xf8e7b17a58da70f2ull, 0xf201ad6ded52872cull, 0x129972f869a6bc58ull, 0xf953f2184f4685e3ull, 0xb037f6384d2f3e42ull},  // clean pinhole70, 5 GT, fast 5, ref 5
-    {12, 0x86ded24cccb66606ull, 0x8484ba05bfb1db34ull, 0x3ec8e8eefebeb68dull, 0x68ca249f42c0e4dcull, 0x71ec7859a113f4f7ull},  // noise pinhole70, 4 GT, fast 4, ref 4
-    {34, 0x90a28c82cd58e125ull, 0x5b9886fdb9c0a022ull, 0xab9a37205ccb4a27ull, 0xd6a80bddc8a125bbull, 0x96c23187fdf5e146ull},  // noise lens55, 1 GT, fast 1, ref 1
-    {24, 0x076286c54d3ebc07ull, 0x92c958c68b85007full, 0x60b879a929264c2aull, 0x34e9fdeb3ec356a0ull, 0xb4ce4963f3830d39ull},  // defocus lens55, 2 GT, fast 2, ref 2
-    {2, 0xf25a8af56d3df319ull, 0x0874d8127c2ca4f3ull, 0x78ff40dd3d40ee69ull, 0x108aa7daa8a40390ull, 0x9a783f64c38102f6ull},  // defocus lens55, 8 GT, fast 1, ref 1
-    {36, 0xc579b5b3b56b24b1ull, 0x7e55c9cacc64bc32ull, 0x24771bf05e0eae8cull, 0xa1b3792353970a2eull, 0xe9de0a952e85ae90ull},  // motion lens55, 3 GT, fast 3, ref 3
-    {14, 0x723e1cdc21b42c67ull, 0xd785f2f6d8919e32ull, 0x16c1ee91a4c8ed55ull, 0x502dc4e083265a2eull, 0xbfd245bbba7d8767ull},  // motion pinhole70, 6 GT, fast 4, ref 4
+    {0, 0xc5351ddf1dd49e65ull, 0x831104d972bc8beaull, 0x8b6487b8d4063aa4ull, 0x4bf67d57ec61fa67ull, 0x0d054d5442e170e0ull},  // clean lens55, 8 GT, fast 3, ref 3
+    {22, 0xf8e7b17a58da70f2ull, 0xf201ad6ded52872cull, 0x129972f869a6bc58ull, 0xaea1701fdb421ef3ull, 0xb037f6384d2f3e42ull},  // clean pinhole70, 5 GT, fast 5, ref 5
+    {12, 0x86ded24cccb66606ull, 0x8484ba05bfb1db34ull, 0x3ec8e8eefebeb68dull, 0x7edb3a0d53fdba74ull, 0x71ec7859a113f4f7ull},  // noise pinhole70, 4 GT, fast 4, ref 4
+    {34, 0x90a28c82cd58e125ull, 0x5b9886fdb9c0a022ull, 0xab9a37205ccb4a27ull, 0x81358883f71132c4ull, 0x96c23187fdf5e146ull},  // noise lens55, 1 GT, fast 1, ref 1
+    {24, 0x076286c54d3ebc07ull, 0x92c958c68b85007full, 0x60b879a929264c2aull, 0xcb3049a2b589abadull, 0xb4ce4963f3830d39ull},  // defocus lens55, 2 GT, fast 2, ref 2
+    {2, 0xf25a8af56d3df319ull, 0x0874d8127c2ca4f3ull, 0x78ff40dd3d40ee69ull, 0x46baa2c4e726df48ull, 0x9a783f64c38102f6ull},  // defocus lens55, 8 GT, fast 1, ref 1
+    {36, 0xc579b5b3b56b24b1ull, 0x7e55c9cacc64bc32ull, 0x24771bf05e0eae8cull, 0x2dcc95f64495a8f8ull, 0xe9de0a952e85ae90ull},  // motion lens55, 3 GT, fast 3, ref 3
+    {14, 0x723e1cdc21b42c67ull, 0xd785f2f6d8919e32ull, 0x16c1ee91a4c8ed55ull, 0xf4988b81db149499ull, 0xbfd245bbba7d8767ull},  // motion pinhole70, 6 GT, fast 4, ref 4
     {4, 0x8127bf0e5d87661aull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull},  // low_exposure lens55, 6 GT, fast 0, ref 0
-    {26, 0x8789fd078aa193dcull, 0x5658cfe8a52fc908ull, 0xa948b1629af00854ull, 0x79521987074532a5ull, 0x9bb5bf9a5de2c516ull},  // low_exposure lens55, 4 GT, fast 1, ref 1
-    {16, 0xba3de8ab9305973eull, 0xfca0a0a11d0f90e9ull, 0x0aa39050c5ea984cull, 0x10f1cbc3743fd63eull, 0xfc4eb95f4e65b460ull},  // high_exposure wide100, 7 GT, fast 3, ref 3
-    {38, 0x68cbe6ef5fbd6041ull, 0x4a2ee4ec9ba70c96ull, 0x4e04a35e87fa411full, 0x35e4429071f3bcc9ull, 0xb7f7fbef20a83929ull},  // high_exposure lens55, 2 GT, fast 2, ref 2
-    {28, 0xc694d9507e9f82afull, 0x9628a29fe0870e09ull, 0xe7517cf473bb3fd0ull, 0x25771b38f50c3d43ull, 0x9491e3e64985d959ull},  // lighting lens55, 5 GT, fast 2, ref 2
+    {26, 0x8789fd078aa193dcull, 0x5658cfe8a52fc908ull, 0xa948b1629af00854ull, 0x03237f9ef6e7758full, 0x9bb5bf9a5de2c516ull},  // low_exposure lens55, 4 GT, fast 1, ref 1
+    {16, 0xba3de8ab9305973eull, 0xfca0a0a11d0f90e9ull, 0x0aa39050c5ea984cull, 0x24c892c538f67d2dull, 0xfc4eb95f4e65b460ull},  // high_exposure wide100, 7 GT, fast 3, ref 3
+    {38, 0x68cbe6ef5fbd6041ull, 0x4a2ee4ec9ba70c96ull, 0x4e04a35e87fa411full, 0x17d27a20ddf1a47eull, 0xb7f7fbef20a83929ull},  // high_exposure lens55, 2 GT, fast 2, ref 2
+    {28, 0xc694d9507e9f82afull, 0x9628a29fe0870e09ull, 0xe7517cf473bb3fd0ull, 0xa2df265b64185335ull, 0x9491e3e64985d959ull},  // lighting lens55, 5 GT, fast 2, ref 2
     {6, 0xe22975ba4340ae38ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull},  // lighting pinhole70, 7 GT, fast 0, ref 0
-    {40, 0x714d7d244553a616ull, 0xfe8d4fa23df283f9ull, 0xd0c078955b9751f2ull, 0xbe83bc4a5782bb58ull, 0xced888a7fd0396f6ull},  // clutter lens55, 1 GT, fast 1, ref 1
-    {18, 0x45c33b45ebb118b5ull, 0x70884f733aa74507ull, 0xec0147817356ccdbull, 0xd7930fcf771f2beeull, 0x4279c883abea0cd2ull},  // clutter pinhole70, 5 GT, fast 5, ref 5
-    {8, 0x366351460757f0b1ull, 0xab8282479103680full, 0xb4b6de9ba728d8d8ull, 0x2f2af752097201edull, 0xd813764774a359b0ull},  // jpeg wide100, 6 GT, fast 3, ref 3
-    {30, 0xd91ae5bf5af4256aull, 0x4b669e2b179329cdull, 0x9ca17521f1364f93ull, 0x0c4ec949595f79aeull, 0xdcdfeae8af7cd962ull},  // jpeg pinhole70, 5 GT, fast 5, ref 5
-    {20, 0xd70b4261489482ccull, 0x705f7f99e8ffab07ull, 0xb4448cc4a9335e3aull, 0x416d6d957430ac6full, 0xb85e7e461cac3106ull},  // occlusion lens55, 5 GT, fast 1, ref 1
-    {42, 0x0d2518d7d199c3c0ull, 0x2eaab4894bc0fc71ull, 0xecaef4f5634d39feull, 0x1d0d98d1780d6b6eull, 0xc76df86ec5d32d76ull},  // occlusion lens55, 1 GT, fast 1, ref 1
-    {32, 0x58caeaf8ea51db5cull, 0x0668748cbd181fdcull, 0xef83214cbd3cb696ull, 0xcf01c319d5ef6d8aull, 0x8ae5e23a59092300ull},  // low_contrast lens55, 4 GT, fast 3, ref 3
+    {40, 0x714d7d244553a616ull, 0xfe8d4fa23df283f9ull, 0xd0c078955b9751f2ull, 0x946887b535f7761aull, 0xced888a7fd0396f6ull},  // clutter lens55, 1 GT, fast 1, ref 1
+    {18, 0x45c33b45ebb118b5ull, 0x70884f733aa74507ull, 0xec0147817356ccdbull, 0x34479c8ae09d3dbcull, 0x4279c883abea0cd2ull},  // clutter pinhole70, 5 GT, fast 5, ref 5
+    {8, 0x366351460757f0b1ull, 0xab8282479103680full, 0xb4b6de9ba728d8d8ull, 0x4136aefb243097e3ull, 0xd813764774a359b0ull},  // jpeg wide100, 6 GT, fast 3, ref 3
+    {30, 0xd91ae5bf5af4256aull, 0x4b669e2b179329cdull, 0x9ca17521f1364f93ull, 0xa3ed7d2ca30ebec4ull, 0xdcdfeae8af7cd962ull},  // jpeg pinhole70, 5 GT, fast 5, ref 5
+    {20, 0xd70b4261489482ccull, 0x705f7f99e8ffab07ull, 0xb4448cc4a9335e3aull, 0x3fdf628e7d4eae4eull, 0xb85e7e461cac3106ull},  // occlusion lens55, 5 GT, fast 1, ref 1
+    {42, 0x0d2518d7d199c3c0ull, 0x2eaab4894bc0fc71ull, 0xecaef4f5634d39feull, 0x6fc8a5025fe45976ull, 0xc76df86ec5d32d76ull},  // occlusion lens55, 1 GT, fast 1, ref 1
+    {32, 0x58caeaf8ea51db5cull, 0x0668748cbd181fdcull, 0xef83214cbd3cb696ull, 0xcd3b5259e1589433ull, 0x8ae5e23a59092300ull},  // low_contrast lens55, 4 GT, fast 3, ref 3
     {10, 0x8cb26078490f7799ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull},  // low_contrast wide100, 6 GT, fast 0, ref 0

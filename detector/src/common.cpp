@@ -2,6 +2,7 @@
 #include <cmath>
 
 #include "backend.h"
+#include "detmath.h"
 
 namespace orion::detail {
 
@@ -93,34 +94,54 @@ double shortest_side(const double c[4][2]) {
 }
 
 // ---- corner covariance -------------------------------------------------------------------------
-// Calibrated on the 2000-frame accuracy dataset (orion-dataset --frames 2000 --seed 1) against
-// ground truth; DESIGN.md "Corner covariance" has the per-bucket tables. m2 = squared Mahalanobis
-// corner error (ideal: mean 2, 95 % of corners inside m2 <= 5.99).
+// Calibrated against ground truth on three synthetic sets of the accuracy-dataset recipe
+// (orion-dataset / orion-eval --generate, seed 1, 2000 frames each): 1600 x 1200/1304 (the gate
+// dataset), 800 x 600 and 640 x 480 (orion-eval --gen-size). DESIGN.md 4.1 has the tables.
+// m2 = squared Mahalanobis corner error (ideal: mean 2, 95 % of corners inside m2 <= 5.99).
+// Target: mean m2 in [1.2, 3.5] in EVERY GT-size bucket (<20, 20-40, 40-100, 100-250, 250+ px) x
+// fitted / fallback cell with >= 200 corners, at every resolution (ctest corner_cov_consistency*).
 //  * Fitted corners: the propagated edge-fit covariance alone is optimistic (median m2 4.5, 57 %
-//    inside the 95 % ellipse: correlated bilinear samples, model mismatch) and its error is
-//    dominated by blur- and saturation-dependent bias (defocus / motion / high exposure). Grid fit
-//    of k, sigma0 = c0 + c1 * blur + c2 * sat: k 1.9, c0 0.01, c1 0.06, c2 0.10 gives all fitted
-//    corners mean m2 1.48, 94.8 % inside; worst buckets defocus 86.4 %, 250+ px 87.2 %, 8-12 px
-//    87.0 % (k alone at best 84 % overall with high exposure at 64 %).
-//  * Fallback, plain refine_edges corners (reference backend): sigma = 0.24 + 0.002 * side gives
-//    mean m2 2.03, 95.2 % inside (constant 0.40: 94.9 % but 250+ px 81 %).
-//  * Fallback after an unconfident sub-pixel fit: sigma = 0.40 + 0.0125 * side, 97.3 % inside,
-//    mean m2 0.96 (constant: 91.6 %, 40-100 px 62 %).
+//    inside the 95 % ellipse: correlated bilinear samples, model mismatch); the error has blur-,
+//    saturation- and size-dependent bias (small tags: ~0.06 px towards the tag centre; large
+//    tags: lens-model mismatch). Fitted corners of a tag whose other corners fell back are about
+//    twice as far off as their fit claims (mixed: m2 2.5-4.7 before), mostly through the bias
+//    floor (high exposure / defocus mixed tags m2 7-9). Nelder-Mead on the per-cell
+//    log(mean m2 / 2)^2 (cells: set x size x all-fitted / mixed, and set x scenario):
+//    k 1.17, sigma0 = 0.068 * blur + 0.11 * sat + 0.29 / side + 0.00005 * side; mixed tags: the
+//    whole covariance x 1.5^2 (grid; mixed cells 0.9-2.9; x1.77 on k alone left 20-40 px at
+//    3.2-3.8).
+//    Before (k 1.9, sigma0 0.01 + 0.06 blur + 0.10 sat): cells 1.06 (40-100 px) .. 2.81 (250+ px),
+//    mixed 20-40 px 4.73. After: 1.37 .. 3.06; all corners mean m2 1.80 / 2.03 / 2.10 (1600 / 800
+//    / 640), 93.5 / 92.2 / 91.7 % inside (heavy tails: occlusion, defocus).
+//  * Fallback after the sub-pixel stage (refine_edges position kept, i.e. upstream's corner): the
+//    error is NOT proportional to a constant - small tags are far better than claimed before
+//    (<20 px: claimed 0.57 px, true rms 0.27-0.30, m2 0.44-0.54), larger fallback tags are the
+//    hard cases (occlusion, defocus, motion) with rms 0.8-1.3 px. Size table (log-log
+//    interpolation, monotone fit per cell): whole-tag fallback 0.15 / 0.74 / 1.31 / 1.31 / 1.95
+//    px at 10 / 20 / 40 / 100 / 250 px side; mixed tags 0.13 / 0.455 / 0.86 / 0.86 / 1.25. Cells
+//    after: 1.61 .. 2.86 (before 0.43 .. 3.79). Edge contrast / decision margin did not predict
+//    fallback error beyond size (scenario medians: margin 40-156, rms flat).
+//  * Plain refine_edges corners (reference backend, sub-pixel refinement off): sigma = 0.24 +
+//    0.002 * side, mean m2 2.03, 95.2 % inside on the gate set (unchanged).
 //  * refine_edges off (reference backend, refine=0): x1.0 gives 94.3 % inside, mean m2 2.37;
 //    x1.1 is used.
 CornerCovModel& corner_cov_model() {
   static CornerCovModel m{
-      1.9,     // fit_scale
-      0.01,    // fit_floor
-      0.06,    // fit_floor_blur
-      0.10,    // fit_floor_sat
-      0.24,    // fb_a
-      0.002,   // fb_b
-      0.40,    // fb_fit_a
-      0.0125,  // fb_fit_b
-      1.1,     // fb_unrefined
-      0.02,    // min_sd
-      5.0,     // max_sd
+      1.17,     // fit_scale
+      0.0,      // fit_floor
+      0.068,    // fit_floor_blur
+      0.11,     // fit_floor_sat
+      0.29,     // fit_floor_inv_side
+      0.00005,  // fit_floor_side
+      1.5,      // fit_mixed
+      0.24,     // fb_a
+      0.002,    // fb_b
+      {10.0, 20.0, 40.0, 100.0, 250.0},  // fb_side
+      {0.15, 0.74, 1.31, 1.31, 1.95},    // fb_whole
+      {0.13, 0.455, 0.86, 0.86, 1.25},   // fb_mixed
+      1.1,      // fb_unrefined
+      0.02,     // min_sd
+      5.0,      // max_sd
   };
   return m;
 }
@@ -150,14 +171,18 @@ void clamp_cov(double c[3], double lo, double hi) {
 }
 }  // namespace
 
-void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation) {
+void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation, double side,
+                           bool mixed) {
   const CornerCovModel& m = corner_cov_model();
   if (!(std::isfinite(cov[0]) && std::isfinite(cov[1]) && std::isfinite(cov[2]) && std::isfinite(blur) &&
-        std::isfinite(saturation)))
+        std::isfinite(saturation) && std::isfinite(side)))
     return;
-  const double s0 = m.fit_floor + m.fit_floor_blur * blur + m.fit_floor_sat * saturation;
+  side = std::max(side, 1.0);
+  const double s0 = m.fit_floor + m.fit_floor_blur * blur + m.fit_floor_sat * saturation +
+                    m.fit_floor_inv_side / side + m.fit_floor_side * side;
   const double k2 = m.fit_scale * m.fit_scale, f2 = s0 * s0;
-  double c[3] = {k2 * cov[0] + f2, k2 * cov[1], k2 * cov[2] + f2};
+  const double mx = mixed ? m.fit_mixed * m.fit_mixed : 1.0;  // whole covariance, floor included
+  double c[3] = {mx * (k2 * cov[0] + f2), mx * k2 * cov[1], mx * (k2 * cov[2] + f2)};
   clamp_cov(c, m.min_sd * m.min_sd, m.max_sd * m.max_sd);
   if (!(std::isfinite(c[0]) && std::isfinite(c[1]) && std::isfinite(c[2]))) return;
   d.corner_cov[k][0] = c[0];
@@ -170,7 +195,17 @@ void fill_fallback_corner_cov(Detection& d, bool refine_edges, bool subpixel_tri
   const CornerCovModel& m = corner_cov_model();
   double side = shortest_side(d.corners);
   if (!std::isfinite(side)) side = 0;
-  double sd = subpixel_tried ? m.fb_fit_a + m.fb_fit_b * side : m.fb_a + m.fb_b * side;
+  double sd = m.fb_a + m.fb_b * side;
+  if (subpixel_tried) {
+    // Log-log interpolation in the size table (portable log / exp: bit-identical across platforms).
+    const double* t = d.corner_cov_fitted ? m.fb_mixed : m.fb_whole;
+    const double x = std::clamp(side, m.fb_side[0], m.fb_side[4]);
+    int i = 0;
+    while (i < 3 && x > m.fb_side[i + 1]) ++i;
+    const double u = (detmath::log(x) - detmath::log(m.fb_side[i])) /
+                     (detmath::log(m.fb_side[i + 1]) - detmath::log(m.fb_side[i]));
+    sd = detmath::exp(detmath::log(t[i]) + u * (detmath::log(t[i + 1]) - detmath::log(t[i])));
+  }
   if (!refine_edges) sd *= m.fb_unrefined;
   sd = std::clamp(sd, m.min_sd, m.max_sd);
   for (int k = 0; k < 4; ++k) {

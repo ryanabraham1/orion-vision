@@ -63,13 +63,19 @@ double shortest_side(const double c[4][2]);
 /// evaluation tool can measure the uncalibrated model (orion-eval --cov-raw). The library itself
 /// never changes it.
 struct CornerCovModel {
-  double fit_scale;     // k: fitted cov = k^2 * propagated + sigma0^2 * I,
+  double fit_scale;     // k: fitted cov = m^2 * (k^2 * propagated + sigma0^2 * I),
   double fit_floor;     //   sigma0 = fit_floor + fit_floor_blur * (rms edge blur s of the two edges)
   double fit_floor_blur;  //          + fit_floor_sat * saturation
-  double fit_floor_sat;   // saturation = clamp((max fitted white level of the two edges - 230) / 25, 0, 1)
+  double fit_floor_sat;   //          + fit_floor_inv_side / side + fit_floor_side * side
+  double fit_floor_inv_side;  // saturation = clamp((max fitted white level of the two edges - 230) / 25, 0, 1)
+  double fit_floor_side;      // side = shortest tag side (px)
+  double fit_mixed;     // m: fit_mixed if another corner of the same tag fell back, else 1
   double fb_a, fb_b;    // fallback (isotropic) sigma = fb_a + fb_b * shortest side, px: plain
                         // refine_edges corners (reference backend, sub-pixel refinement off)
-  double fb_fit_a, fb_fit_b;  // same, corners the sub-pixel stage could not fit confidently
+  // Corners the sub-pixel stage could not fit (refine_edges position kept): isotropic sigma
+  // interpolated linearly in log(side) / log(sigma) over fb_side (clamped at the ends);
+  // fb_whole: no corner of the tag was fitted, fb_mixed: some were.
+  double fb_side[5], fb_whole[5], fb_mixed[5];
   double fb_unrefined;  // fallback sigma multiplier when refine_edges is off
   double min_sd, max_sd;  // eigenvalue clamp (1-sigma, px)
 };
@@ -78,8 +84,10 @@ CornerCovModel& corner_cov_model();
 /// Store a fitted corner covariance (propagated {xx, xy, yy}, px^2) for corner k: calibrated,
 /// clamped to a positive definite matrix and flagged in corner_cov_fitted. A non-finite input
 /// leaves the corner to the fallback.
-/// `blur` = rms of the fitted blur widths s (px) of the corner's two edges.
-void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation);
+/// `blur` = rms of the fitted blur widths s (px) of the corner's two edges; `side` = shortest tag
+/// side (px); `mixed`: another corner of this tag keeps its refine_edges position.
+void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation, double side,
+                           bool mixed);
 /// Fill the isotropic fallback covariance for every corner whose fitted bit is clear.
 /// `subpixel_tried`: the sub-pixel stage ran on this detection (its unfitted corners are the
 /// harder ones it rejected).

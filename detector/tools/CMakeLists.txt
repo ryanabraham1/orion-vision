@@ -30,10 +30,18 @@ if(NOT CMAKE_CROSSCOMPILING)
            --json ${CMAKE_BINARY_DIR}/accuracy.json)
   set_tests_properties(accuracy_gate PROPERTIES LABELS "accuracy" FIXTURES_REQUIRED dataset TIMEOUT 3600)
   # Corner-covariance calibration must not rot: mean squared Mahalanobis corner error of the fast
-  # backend vs ground truth on the first 300 dataset frames (generated in memory) must stay in
-  # [1.2, 3.5] (calibrated value 1.55; 1.47 on all 2000 frames; ideal 2).
-  add_test(NAME corner_cov_consistency COMMAND orion-eval --generate 300 --seed 1 --jobs 2 --cov-check 1.2,3.5 --misses 0)
-  set_tests_properties(corner_cov_consistency PROPERTIES LABELS "unit" TIMEOUT 1200)
+  # backend vs ground truth must stay in [1.2, 3.5] (ideal 2) overall AND in every GT-size bucket x
+  # fitted / fallback cell with >= 150 corners, at the gate resolution (first 300 dataset frames,
+  # generated in memory) and at 800x600 / 640x480 (same recipe, --gen-size). Calibrated values on
+  # 2000 frames: overall 1.91 / 2.12 / 2.15, cells 1.40 .. 3.10 (DESIGN.md 4.1).
+  add_test(NAME corner_cov_consistency COMMAND orion-eval --generate 300 --seed 1 --jobs 2 --no-b
+           --cov-check 1.2,3.5 --cov-min-n 150 --misses 0)
+  add_test(NAME corner_cov_consistency_800 COMMAND orion-eval --generate 400 --seed 1 --gen-size 800x600 --jobs 2
+           --no-b --cov-check 1.2,3.5 --cov-min-n 150 --misses 0)
+  add_test(NAME corner_cov_consistency_640 COMMAND orion-eval --generate 400 --seed 1 --gen-size 640x480 --jobs 2
+           --no-b --cov-check 1.2,3.5 --cov-min-n 150 --misses 0)
+  set_tests_properties(corner_cov_consistency corner_cov_consistency_800 corner_cov_consistency_640
+                       PROPERTIES LABELS "unit" TIMEOUT 1200)
 endif()
 
 add_executable(orion-bench bench/bench_main.cpp)

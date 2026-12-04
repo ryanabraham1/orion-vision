@@ -43,6 +43,9 @@ struct Frame {
 
 /// Accuracy dataset frame `index` (scenario cycles through all values, lens/size random).
 void generate_dataset_frame(uint64_t seed, int index, Frame& out);
+/// Same frame recipe rendered at width x height instead of 1600 x 1200/1304 (lower-resolution
+/// calibration sets); tag size classes are capped at 0.45 x the shorter image side.
+void generate_dataset_frame(uint64_t seed, int index, Frame& out, int width, int height);
 
 /// Benchmark scenes: "typical" (3-5 mid-size tags, light clutter), "clutter" (heavy clutter,
 /// 6-8 tags), "far" (8 small tags), "empty" (FRC-like background, no tags).

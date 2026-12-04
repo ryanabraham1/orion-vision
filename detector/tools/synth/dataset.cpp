@@ -358,7 +358,9 @@ void occlude(ImageF& f, Rng& r, std::vector<TagGT>& gts) {
 
 }  // namespace
 
-void generate_dataset_frame(uint64_t seed, int index, Frame& out) {
+void generate_dataset_frame(uint64_t seed, int index, Frame& out) { generate_dataset_frame(seed, index, out, 0, 0); }
+
+void generate_dataset_frame(uint64_t seed, int index, Frame& out, int width, int height) {
   Rng r(seed * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(index) * 0xD1B54A32D192ED03ull + 12345);
   FrameMeta& m = out.meta;
   m = FrameMeta{};
@@ -366,6 +368,7 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out) {
   m.lens = static_cast<Lens>(uint_(r, 0, 2));
   m.width = 1600;
   m.height = coin(r, 0.25) ? 1304 : 1200;
+  if (width > 0 && height > 0) m.width = width, m.height = height;
   m.jpeg_quality = (m.scenario == Scenario::Jpeg) ? uint_(r, 60, 92) : 0;
   const Camera cam = make_camera(m.lens, m.width, m.height);
   ImageF f(m.width, m.height);
@@ -383,6 +386,10 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out) {
     case 1: smin = 20; smax = 80; ntags = uint_(r, 3, 8); break;
     case 2: smin = 60; smax = 250; ntags = uint_(r, 1, 5); break;
     default: smin = 150; smax = 600; ntags = uint_(r, 1, 3); break;
+  }
+  if (width > 0 && height > 0) {
+    smax = std::min(smax, 0.45 * std::min(width, height));
+    smin = std::min(smin, 0.5 * smax);
   }
   place_tags(f, cam, r, ntags, smin, smax, 80.0, m.scenario == Scenario::Occlusion, out.gt,
              m.scenario == Scenario::LowContrast);

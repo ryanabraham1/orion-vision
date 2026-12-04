@@ -25,6 +25,7 @@ FrameResult match_frame(const Frame& f, const std::vector<Detection>& dets) {
   r.gt_m2.assign(f.gt.size(), {0, 0, 0, 0});
   r.gt_fitted.assign(f.gt.size(), 0);
   r.gt_cov.assign(f.gt.size(), {});
+  r.gt_margin.assign(f.gt.size(), 0.0f);
   for (size_t d = 0; d < dets.size(); ++d) {
     const Detection& det = dets[d];
     int hit = -1;
@@ -56,6 +57,7 @@ FrameResult match_frame(const Frame& f, const std::vector<Detection>& dets) {
       for (int j = 0; j < 5; ++j) r.gt_cov[hit][5 * k + j] = v[j];
     }
     r.gt_fitted[hit] = det.corner_cov_fitted;
+    r.gt_margin[hit] = det.decision_margin;
   }
   return r;
 }

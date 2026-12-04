@@ -40,6 +40,9 @@ struct Opts {
   bool cov_raw_sat = false;    // k = 1, sigma0 = saturation feature (calibration)
   bool cov_raw_blur = false;   // k = 1, sigma0 = edge blur (calibration: recovers the blur)
   std::string cov_dump;        // per-corner records of A for calibration
+  int gen_w = 0, gen_h = 0;    // --gen-size: render --generate frames at this size
+  bool no_b = false;           // --no-b: do not run B (calibration runs; gate columns then A = B)
+  int cov_min_n = 200;         // --cov-check: cells with fewer corners are reported, not checked
   DetectorConfig a, b;
 };
 
@@ -52,7 +55,9 @@ void usage(const char* argv0) {
                "  min_cluster max_nmaxima critical_angle max_mse family\n"
                "  Corner covariance: --cov (consistency table), --cov-check LO,HI (fail unless the mean\n"
                "  squared Mahalanobis corner error of A over all corners is in [LO, HI]), --cov-raw\n"
-               "  (uncalibrated model), --cov-dump FILE (per-corner records of A)\n",
+               "  (uncalibrated model), --cov-dump FILE (per-corner records of A); the check also applies\n"
+               "  to every size bucket x fitted / fallback cell with >= --cov-min-n corners (default 200).\n"
+               "  --gen-size WxH renders --generate frames at that size; --no-b skips B.\n",
                argv0);
 }
 }  // namespace
@@ -111,14 +116,105 @@ bool print_cov(DatasetStats& sa, DatasetStats& sb, double lo, double hi) {
   const CovSummary c = summarize_m2(v);
   const orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
   std::printf("A all corners: n %zu mean m2 %.3f (without > 10 sigma: %.3f) median %.3f in95 %.4f | model k %.3f "
-              "sigma0 %.3f + %.3f * blur + %.3f * sat, fallback sd %.3f + %.5f * side (after sub-pixel: %.3f + %.5f * side)\n",
-              c.n, c.mean, c.mean_trim, c.median, c.in95, m.fit_scale, m.fit_floor, m.fit_floor_blur, m.fit_floor_sat, m.fb_a, m.fb_b, m.fb_fit_a, m.fb_fit_b);
+              "sigma0 %.3f + %.3f * blur + %.3f * sat + %.3f / side + %.5f * side, mixed x%.2f; fallback sd %.3f + %.5f * side\n"
+              "  (after sub-pixel: size table %.0f/%.0f/%.0f/%.0f/%.0f px -> whole %.3f/%.3f/%.3f/%.3f/%.3f, mixed %.3f/%.3f/%.3f/%.3f/%.3f)\n",
+              c.n, c.mean, c.mean_trim, c.median, c.in95, m.fit_scale, m.fit_floor, m.fit_floor_blur, m.fit_floor_sat,
+              m.fit_floor_inv_side, m.fit_floor_side, m.fit_mixed, m.fb_a, m.fb_b, m.fb_side[0], m.fb_side[1], m.fb_side[2],
+              m.fb_side[3], m.fb_side[4], m.fb_whole[0], m.fb_whole[1], m.fb_whole[2], m.fb_whole[3], m.fb_whole[4],
+              m.fb_mixed[0], m.fb_mixed[1], m.fb_mixed[2], m.fb_mixed[3], m.fb_mixed[4]);
   if (hi > lo) {
     const bool ok = c.mean >= lo && c.mean <= hi;
     std::printf("CORNER COVARIANCE CHECK: %s (mean m2 %.3f, band [%.2f, %.2f])\n", ok ? "PASS" : "FAIL", c.mean, lo, hi);
     return ok;
   }
   return true;
+}
+
+// Spearman rank correlation (average ranks for ties).
+double spearman(const std::vector<double>& a, const std::vector<double>& b) {
+  const size_t n = a.size();
+  if (n < 3) return 0;
+  auto ranks = [n](const std::vector<double>& v) {
+    std::vector<size_t> idx(n);
+    for (size_t i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return v[x] < v[y]; });
+    std::vector<double> r(n);
+    for (size_t i = 0; i < n;) {
+      size_t j = i;
+      while (j + 1 < n && v[idx[j + 1]] == v[idx[i]]) ++j;
+      for (size_t k = i; k <= j; ++k) r[idx[k]] = 0.5 * (i + j);
+      i = j + 1;
+    }
+    return r;
+  };
+  const std::vector<double> ra = ranks(a), rb = ranks(b);
+  double ma = 0, mb = 0;
+  for (size_t i = 0; i < n; ++i) ma += ra[i], mb += rb[i];
+  ma /= n, mb /= n;
+  double sab = 0, saa = 0, sbb = 0;
+  for (size_t i = 0; i < n; ++i)
+    sab += (ra[i] - ma) * (rb[i] - mb), saa += (ra[i] - ma) * (ra[i] - ma), sbb += (rb[i] - mb) * (rb[i] - mb);
+  return saa > 0 && sbb > 0 ? sab / std::sqrt(saa * sbb) : 0;
+}
+
+// Per size bucket x fitted / fallback: consistency, rank correlation between the claimed sd and the
+// true error, and the radial (inward) corner bias. With lo < hi, every cell with >= min_n corners
+// must have its mean m2 in [lo, hi].
+bool print_cov_sizes(const std::vector<Frame>& meta, const std::vector<FrameResult>& ra, double lo, double hi,
+                     int min_n) {
+  static const char* names[5] = {"<20px", "20-40px", "40-100px", "100-250px", "250+px"};
+  struct Cell {
+    std::vector<double> m2, sd, err, inward, ex2;
+  };
+  Cell cells[5][2];
+  for (size_t i = 0; i < meta.size(); ++i)
+    for (size_t g = 0; g < meta[i].gt.size(); ++g) {
+      if (ra[i].gt_match[g] < 0) continue;
+      const TagGT& t = meta[i].gt[g];
+      const double s = t.side_px;
+      const int b = s < 20 ? 0 : s < 40 ? 1 : s < 100 ? 2 : s < 250 ? 3 : 4;
+      const double cx = 0.25 * (t.corners[0][0] + t.corners[1][0] + t.corners[2][0] + t.corners[3][0]);
+      const double cy = 0.25 * (t.corners[0][1] + t.corners[1][1] + t.corners[2][1] + t.corners[3][1]);
+      for (int k = 0; k < 4; ++k) {
+        const auto& c = ra[i].gt_cov[g];
+        const double ex = c[5 * k], ey = c[5 * k + 1];
+        Cell& cl = cells[b][(ra[i].gt_fitted[g] >> k) & 1];
+        cl.m2.push_back(ra[i].gt_m2[g][k]);
+        cl.sd.push_back(std::sqrt(0.5 * (c[5 * k + 2] + c[5 * k + 4])));
+        cl.err.push_back(std::hypot(ex, ey));
+        cl.ex2.push_back(0.5 * (ex * ex + ey * ey));
+        const double ux = t.corners[k][0] - cx, uy = t.corners[k][1] - cy, un = std::hypot(ux, uy);
+        cl.inward.push_back(un > 0 ? -(ex * ux + ey * uy) / un : 0);
+      }
+    }
+  std::printf("\ncorner covariance by GT tag size (shortest side) - m2 mean (target 2) / in95 (target 0.95); sd = "
+              "claimed per-axis sd, rms = true per-axis rms error; rho = Spearman(claimed sd, |err|);\n  inward = mean "
+              "radial bias towards the tag centre (px)\n");
+  std::printf("%-10s %-8s %7s %8s %6s %6s %7s %7s %7s %8s %s\n", "size", "corners", "n", "mean m2", "med", "in95",
+              "sd", "rms", "rho", "inward", "check");
+  bool ok = true;
+  for (int b = 0; b < 5; ++b)
+    for (int f = 1; f >= 0; --f) {
+      const Cell& c = cells[b][f];
+      if (c.m2.empty()) {
+        std::printf("%-10s %-8s %7d\n", names[b], f ? "fitted" : "fallback", 0);
+        continue;
+      }
+      const CovSummary sm = summarize_m2(c.m2);
+      double sd = 0, e2 = 0, in = 0;
+      for (size_t i = 0; i < c.m2.size(); ++i) sd += c.sd[i], e2 += c.ex2[i], in += c.inward[i];
+      const double n = static_cast<double>(c.m2.size());
+      const bool checked = hi > lo && static_cast<int>(c.m2.size()) >= min_n;
+      const bool cell_ok = !checked || (sm.mean >= lo && sm.mean <= hi);
+      ok = ok && cell_ok;
+      std::printf("%-10s %-8s %7zu %8.2f %6.2f %6.3f %7.3f %7.3f %7.3f %8.3f %s\n", names[b], f ? "fitted" : "fallback",
+                  c.m2.size(), sm.mean, sm.median, sm.in95, sd / n, std::sqrt(e2 / n), spearman(c.sd, c.err), in / n,
+                  !checked ? "-" : cell_ok ? "ok" : "FAIL");
+    }
+  if (hi > lo)
+    std::printf("CORNER COVARIANCE SIZE CHECK: %s (every cell with >= %d corners: mean m2 in [%.2f, %.2f])\n",
+                ok ? "PASS" : "FAIL", min_n, lo, hi);
+  return ok;
 }
 
 // ---- --sequence: temporal tracking vs per-frame full detection --------------------------------
@@ -327,6 +423,11 @@ int main(int argc, char** argv) {
     else if (a == "--cov-raw-blur") o.cov_raw_blur = true;
     else if (a == "--cov-raw-sat") o.cov_raw_sat = true;
     else if (a == "--cov-dump") o.cov_dump = next();
+    else if (a == "--cov-min-n") o.cov_min_n = std::atoi(next().c_str());
+    else if (a == "--no-b") o.no_b = true;
+    else if (a == "--gen-size") {
+      if (std::sscanf(next().c_str(), "%dx%d", &o.gen_w, &o.gen_h) != 2) { usage(argv[0]); return 2; }
+    }
     else if (a == "--cov-check") {
       o.cov = true;
       if (std::sscanf(next().c_str(), "%lf,%lf", &o.cov_lo, &o.cov_hi) != 2) { usage(argv[0]); return 2; }
@@ -341,6 +442,8 @@ int main(int argc, char** argv) {
     m.fit_floor = 0.0;
     m.fit_floor_blur = 0.0;
     m.fit_floor_sat = 0.0;
+    m.fit_floor_inv_side = m.fit_floor_side = 0.0;
+    m.fit_mixed = 1.0;
   }
   if (o.cov_raw_blur) {  // cov = propagated + s^2 I: a second raw run recovers the blur per corner
     orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
@@ -348,6 +451,8 @@ int main(int argc, char** argv) {
     m.fit_floor = 0.0;
     m.fit_floor_blur = 1.0;
     m.fit_floor_sat = 0.0;
+    m.fit_floor_inv_side = m.fit_floor_side = 0.0;
+    m.fit_mixed = 1.0;
   }
   if (o.cov_raw_sat) {  // cov = propagated + saturation^2 I
     orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
@@ -355,6 +460,8 @@ int main(int argc, char** argv) {
     m.fit_floor = 0.0;
     m.fit_floor_blur = 0.0;
     m.fit_floor_sat = 1.0;
+    m.fit_floor_inv_side = m.fit_floor_side = 0.0;
+    m.fit_mixed = 1.0;
   }
   int nframes = o.generate;
   if (!o.dataset.empty()) {
@@ -387,18 +494,22 @@ int main(int argc, char** argv) {
           ok = ok && read_gt(p, fr);
           if (!ok) { ++failed; continue; }
         } else {
-          generate_dataset_frame(o.seed, i, fr);
+          generate_dataset_frame(o.seed, i, fr, o.gen_w, o.gen_h);
         }
         auto t0 = std::chrono::steady_clock::now();
         da.detect(fr.img.view(), out);
         auto t1 = std::chrono::steady_clock::now();
         ra[i] = match_frame(fr, out);
         ra[i].detect_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
-        t0 = std::chrono::steady_clock::now();
-        db.detect(fr.img.view(), out);
-        t1 = std::chrono::steady_clock::now();
-        rb[i] = match_frame(fr, out);
-        rb[i].detect_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        if (o.no_b) {
+          rb[i] = ra[i];
+        } else {
+          t0 = std::chrono::steady_clock::now();
+          db.detect(fr.img.view(), out);
+          t1 = std::chrono::steady_clock::now();
+          rb[i] = match_frame(fr, out);
+          rb[i].detect_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        }
         meta[i].meta = fr.meta;
         meta[i].gt = fr.gt;
       }
@@ -498,19 +609,26 @@ int main(int argc, char** argv) {
   }
   std::printf("ACCURACY GATE: %s\n", all_ok ? "PASS" : "FAIL");
   bool cov_ok = true;
-  if (o.cov) cov_ok = print_cov(sa, sb, o.cov_lo, o.cov_hi);
+  if (o.cov) {
+    cov_ok = print_cov(sa, sb, o.cov_lo, o.cov_hi);
+    cov_ok = print_cov_sizes(meta, ra, o.cov_lo, o.cov_hi, o.cov_min_n) && cov_ok;
+  }
   if (!o.cov_dump.empty()) {
     if (FILE* f = std::fopen(o.cov_dump.c_str(), "w")) {
-      std::fprintf(f, "frame scenario lens side tilt occluded fitted ex ey cxx cxy cyy\n");
+      std::fprintf(f, "frame scenario lens side tilt occluded fitted ex ey cxx cxy cyy margin k gx gy gcx gcy W\n");
       for (int i = 0; i < nframes; ++i)
         for (size_t g = 0; g < meta[i].gt.size(); ++g) {
           if (ra[i].gt_match[g] < 0) continue;
           for (int k = 0; k < 4; ++k) {
             const auto& c = ra[i].gt_cov[g];
-            std::fprintf(f, "%d %s %s %.3f %.2f %d %d %.6g %.6g %.6g %.6g %.6g\n", i, scenario_name(meta[i].meta.scenario),
-                         lens_name(meta[i].meta.lens), meta[i].gt[g].side_px, meta[i].gt[g].tilt_deg,
-                         meta[i].gt[g].occluded ? 1 : 0, (ra[i].gt_fitted[g] >> k) & 1, c[5 * k], c[5 * k + 1],
-                         c[5 * k + 2], c[5 * k + 3], c[5 * k + 4]);
+            const auto& gc = meta[i].gt[g].corners;
+            const double cx = 0.25 * (gc[0][0] + gc[1][0] + gc[2][0] + gc[3][0]);
+            const double cy = 0.25 * (gc[0][1] + gc[1][1] + gc[2][1] + gc[3][1]);
+            std::fprintf(f, "%d %s %s %.3f %.2f %d %d %.6g %.6g %.6g %.6g %.6g %.2f %d %.4f %.4f %.4f %.4f %d\n", i,
+                         scenario_name(meta[i].meta.scenario), lens_name(meta[i].meta.lens), meta[i].gt[g].side_px,
+                         meta[i].gt[g].tilt_deg, meta[i].gt[g].occluded ? 1 : 0, (ra[i].gt_fitted[g] >> k) & 1,
+                         c[5 * k], c[5 * k + 1], c[5 * k + 2], c[5 * k + 3], c[5 * k + 4], ra[i].gt_margin[g], k,
+                         gc[k][0], gc[k][1], cx, cy, meta[i].meta.width);
           }
         }
       std::fclose(f);

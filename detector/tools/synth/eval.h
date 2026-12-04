@@ -19,6 +19,7 @@ struct FrameResult {
   std::vector<uint8_t> gt_fitted;
   // Per matched corner: error vector and the covariance (for calibration dumps).
   std::vector<std::array<double, 4 * 5>> gt_cov;  // ex, ey, cxx, cxy, cyy per corner
+  std::vector<float> gt_margin;                   // decision margin of the matching detection
   int false_pos = 0;   // detections not on any GT tag (or duplicates)
   int wrong_id = 0;    // detections on a GT tag with a different id
   double detect_us = 0;

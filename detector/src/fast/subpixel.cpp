@@ -827,7 +827,7 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
     intersection_cov(G[ka], G[k], nc[k][0], nc[k][1], va, vb, cov);
     const double blur = std::sqrt(0.5 * (G[ka].s * G[ka].s + G[k].s * G[k].s));
     const double sat = std::clamp((std::max(G[ka].hi, G[k].hi) - 230.0) / 25.0, 0.0, 1.0);
-    set_fitted_corner_cov(det, k, cov, blur, sat);
+    set_fitted_corner_cov(det, k, cov, blur, sat, min_side, any_fallback);
   }
   std::memcpy(det.corners, nc, sizeof nc);
   std::memcpy(det.homography, H, sizeof H);

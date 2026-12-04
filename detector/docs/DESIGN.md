@@ -174,52 +174,85 @@ evidence, the variance of the mean). The formal covariance is optimistic (median
 inside the 95 % ellipse; m² = squared Mahalanobis corner error vs ground truth, ideal mean 2,
 95 % inside m² ≤ 5.99), and a single scale cannot fix it: the residual error is dominated by
 blur- and saturation-dependent bias (defocus, motion, high exposure: 64 % inside at the best
-single k). Calibration (constants in `src/common.cpp`, grid fit on the 2000-frame gate set):
+single k). Fitted corners of a tag whose other corners fell back are about twice as far off as
+their fit claims, and small tags carry an inward bias (below). Calibration (constants in
+`src/common.cpp`, Nelder-Mead on the per-cell log(mean m² / 2)² over three synthetic sets of the
+dataset recipe: the 2000-frame gate set at 1600 px, and 2000 frames each at 800x600 and 640x480,
+`orion-eval --generate 2000 --gen-size WxH`; cells = set × GT-size bucket × all-fitted / mixed
+tag, and set × scenario):
 
-    C = k² · C_fit + σ0² · I,   σ0 = c0 + c1 · blur + c2 · sat,   k = 1.9, c0 = 0.01 px, c1 = 0.06, c2 = 0.10 px
+    C = m² · (k² · C_fit + σ0² · I),   σ0 = c1 · blur + c2 · sat + c3 / side + c4 · side
+    k = 1.17, c1 = 0.068, c2 = 0.11 px, c3 = 0.29 px², c4 = 0.00005, m = 1.5 if another corner
+    of the tag fell back, else 1
 
 blur = rms of the two edges' fitted blur width s (px); sat = clamp((max fitted white level − 230)
-/ 25, 0, 1). Eigenvalues are clamped to σ ∈ [0.02, 5] px.
+/ 25, 0, 1); side = shortest tag side (px). Eigenvalues are clamped to σ ∈ [0.02, 5] px.
+(Previous constants, fitted on the gate set overall only: k 1.9, σ0 = 0.01 + 0.06·blur + 0.10·sat,
+no size / mixed terms.)
 
-**Fallback corners** (bit clear: per-corner fallback to the refine_edges position, sub-pixel off or
-failed, reference backend): isotropic, σ linear in the tag's shortest side (clearly better than
-a constant, which is badly optimistic on large tags): plain refine_edges corners σ = 0.24 +
-0.002·side; corners the sub-pixel stage rejected (a harder population) σ = 0.40 + 0.0125·side;
-refine_edges off ×1.1 (measured: ×1.0 already gives 94.3 % inside).
+**Fallback corners** (bit clear), isotropic:
 
-Consistency after calibration (`orion-eval --dataset … --cov`, 2000 frames; mean / median m²,
-fraction inside the 95 % ellipse):
+* Corners the sub-pixel stage kept at their refine_edges position (fit failed for the whole tag,
+  or a corner was rejected): σ from a size table, interpolated linearly in log(side) / log(σ)
+  (portable `detmath` log / exp), clamped at the ends: whole-tag fallback 0.15 / 0.74 / 1.31 /
+  1.31 / 1.95 px at 10 / 20 / 40 / 100 / 250 px; tags with some fitted corners 0.13 / 0.455 /
+  0.86 / 0.86 / 1.25 px (monotone fit per cell). The previous linear model (0.40 + 0.0125·side)
+  claimed 0.57 px on small tags whose true per-axis rms is 0.27-0.30 px (m² 0.43-0.54: 3x too
+  pessimistic), while large fallback tags are the hard cases (occlusion, defocus, motion; rms
+  0.8-1.3 px). The decision margin and edge contrast did not predict fallback error beyond size.
+* Plain refine_edges corners (reference backend, sub-pixel off): σ = 0.24 + 0.002·side
+  (unchanged); refine_edges off ×1.1.
 
-| bucket | fast, fitted (n / mean / median / in95) | fast, fallback | reference (all fallback) |
-|---|---|---|---|
-| all | 13785 / 1.55 / 0.55 / **0.944** | 2471 / 1.00 / 0.11 / 0.972 | 16252 / 2.04 / 0.16 / 0.952 |
-| clean | 1572 / 1.30 / 0.55 / 0.968 | 352 / 0.37 / 0.08 / 0.986 | 1924 / 0.78 / 0.09 / 0.975 |
-| clutter | 1665 / 1.37 / 0.43 / 0.960 | 263 / 0.31 / 0.10 / 1.000 | 1928 / 0.77 / 0.08 / 0.974 |
-| defocus | 1215 / 2.34 / 0.21 / 0.862 | 137 / 0.99 / 0.32 / 0.985 | 1352 / 2.85 / 0.67 / 0.917 |
-| high exposure | 1426 / 1.86 / 0.46 / 0.915 | 186 / 0.58 / 0.15 / 0.978 | 1612 / 2.38 / 0.92 / 0.946 |
-| JPEG | 1535 / 1.34 / 0.55 / 0.960 | 261 / 0.55 / 0.08 / 0.981 | 1796 / 1.40 / 0.08 / 0.961 |
-| lighting | 959 / 1.81 / 0.81 / 0.940 | 241 / 0.15 / 0.06 / 1.000 | 1200 / 0.69 / 0.10 / 0.983 |
-| low contrast | 706 / 1.06 / 0.64 / 0.986 | 86 / 1.08 / 0.10 / 0.965 | 792 / 1.68 / 0.05 / 0.948 |
-| low exposure | 1400 / 1.70 / 0.78 / 0.935 | 204 / 0.74 / 0.09 / 0.985 | 1604 / 2.22 / 0.14 / 0.961 |
-| motion | 1040 / 2.04 / 0.48 / 0.901 | 156 / 0.70 / 0.29 / 0.981 | 1196 / 2.45 / 0.77 / 0.904 |
-| noise | 1616 / 1.04 / 0.55 / 0.986 | 272 / 0.40 / 0.07 / 0.989 | 1888 / 0.81 / 0.11 / 0.976 |
-| occlusion | 651 / 1.35 / 0.56 / 0.965 | 313 / 4.35 / 0.21 / 0.869 | 960 / 10.13 / 0.14 / 0.869 |
-| wide 100° | 4110 / 2.16 / 0.86 / 0.913 | 742 / 1.08 / 0.11 / 0.962 | 4852 / 3.70 / 0.51 / 0.897 |
-| 8-12 px | 54 / 2.80 / 1.50 / 0.870 | 502 / 0.39 / 0.17 / 0.994 | 556 / 1.60 / 0.73 / 0.962 |
-| 12-20 px | 1552 / 2.04 / 1.19 / 0.929 | 1312 / 0.46 / 0.07 / 0.990 | 2860 / 1.33 / 0.24 / 0.975 |
-| 20-40 px | 3784 / 1.72 / 0.59 / 0.928 | 368 / 2.11 / 0.24 / 0.948 | 4152 / 1.76 / 0.14 / 0.963 |
-| 40-100 px | 4463 / 1.06 / 0.35 / 0.968 | 237 / 3.09 / 0.41 / 0.882 | 4700 / 2.19 / 0.14 / 0.954 |
-| 100-250 px | 3244 / 1.52 / 0.55 / 0.953 | 48 / 2.83 / 0.15 / 0.917 | 3292 / 2.42 / 0.11 / 0.932 |
-| 250+ px | 688 / 2.81 / 0.78 / 0.866 | 4 / – | 692 / 4.16 / 0.11 / 0.866 |
+Consistency per GT-size bucket, before → after (`orion-eval … --no-b --cov-check 1.2,3.5`, 2000
+frames per set; mean m², in95 after; cells with < 200 corners not checked):
 
-All fast corners: mean m² 1.47, 94.8 % inside. Honest limits: the errors are heavy-tailed, not
-Gaussian — the median m² (0.4-0.6) is well below the Gaussian 1.39 while the 95 % coverage is
-right, so the ellipses are conservative for typical corners and right for the tail. Least
-consistent buckets: defocus, 250+ px and 8-12 px fitted corners (86-87 % inside), occluded
-fallback corners (87 %); an occluded corner can be arbitrarily wrong and no local model sees it.
-Calibrated on synthetic data only (renderer noise / blur / tone models); re-check on real frames.
-`ctest` guards it: `corner_cov_consistency` (unit label, first 300 frames, mean m² must stay in
-[1.2, 3.5]; currently 1.55) and `accuracy_gate` runs with `--cov-check 1.2,3.5`.
+| size | corners | 1600 px | 800x600 | 640x480 |
+|---|---|---|---|---|
+| < 20 px | fitted | 2.06 → 2.05 (0.926) | 2.17 → 2.16 (0.922) | 2.25 → 2.16 (0.923) |
+| < 20 px | fallback | **0.44** → 2.38 (0.932) | **0.54** → 2.62 (0.920) | **0.43** → 2.09 (0.934) |
+| 20-40 px | fitted | 1.72 → 1.85 (0.925) | 2.06 → 2.18 (0.904) | 2.34 → 2.49 (0.883) |
+| 20-40 px | fallback | 2.11 → 1.71 (0.959) | 2.58 → 1.97 (0.945) | 3.19 → 2.64 (0.913) |
+| 40-100 px | fitted | **1.06** → 1.40 (0.953) | 1.27 → 1.65 (0.941) | 1.39 → 1.85 (0.927) |
+| 40-100 px | fallback | 3.09 → 2.90 (0.899) | 1.83 → 1.71 (0.932) | 1.58 → 1.80 (0.934) |
+| 100-250 px | fitted | 1.52 → 1.99 (0.927) | 1.90 → 2.53 (0.895) | 1.77 → 2.35 (0.903) |
+| 250+ px | fitted | 2.81 → 3.10 (0.862) | – | – |
+| all corners | | 1.47 → 1.91 (0.932) | 1.63 → 2.12 (0.919) | 1.71 → 2.15 (0.913) |
+
+Fitted corners in mixed tags (some corners fell back; 100-370 corners per cell, below the
+checked size): before m² 2.5-2.7 (< 20 px), 4.1-4.7 (20-40 px), 1.2-2.2 (40-100 px); after
+1.45-1.50 / 2.27-2.66 / 0.89-1.41; high-exposure mixed tags 6.7-9.3 → 2.0-2.9. Scaling only k
+(×1.77) left 20-40 px at 3.2-3.8: the excess is the bias floor, not the fit variance. Gate scenario buckets after (1600 px, all
+corners, mean m² / in95): clean 1.54 / 0.951, defocus 2.28 / 0.871, high exposure 1.58 / 0.931,
+motion 2.12 / 0.906, low exposure 2.26 / 0.919, occlusion 3.72 / 0.906 (fitting on size cells
+alone gave defocus / motion 4.4-5.5 and high exposure 0.3, hence the joint fit with scenario cells).
+
+**Does the per-corner sd carry information?** Spearman rank correlation between the claimed sd
+and |true error|, per cell (after; before the size terms 40-250 px were 0.05-0.10 higher): fitted corners +0.50..+0.55
+(< 20 px), +0.42..+0.45 (20-40), +0.27..+0.32 (40-100), +0.18..+0.22 (100-250): the fit's own
+covariance does rank corners, most on small tags. Fallback corners: −0.15..−0.18 on < 20 px
+(the claimed sd is a function of size only; within the bucket larger tags have smaller errors),
+~0..+0.24 elsewhere: no per-corner information, only the per-tag (size) level. On the daemon's
+field scene (`daemon/tests/pose_study.cpp`, different renderer, MJPEG round trip) the daemon agent
+measured −0.16 (small) / +0.09 (large) for all corners together before this change; that scene is
+98.7 % fallback on small tags, so its number is dominated by the fallback population.
+
+**Small-tag inward bias.** Mean radial error towards the tag centre (800x600; 1600 / 640 within
+±0.01): refine_edges position (reference backend, or fast with sub-pixel off - identical) +0.055
+px (< 20), +0.110 (20-40), +0.136 (40-100), −0.104 (100-250); fast fallback corners (= that
+position) +0.077 / +0.113 / +0.288; fast fitted corners +0.061 / +0.042 / +0.010 / −0.033. So it is
+upstream refine_edges behaviour, which the sub-pixel fit removes on larger tags but only partly
+below 20 px (0.06 px against a scatter of 0.09-0.11 px). Positions are unchanged; σ0's c3 / side
+term (0.29 / side: 0.022 px at 13 px, of an sd of ~0.09) together with k covers it: the < 20 px
+cells sit at m² 2.1-2.6.
+
+Honest limits: the errors are heavy-tailed, not Gaussian (median m² 0.6-0.7 vs Gaussian 1.39,
+in95 0.91-0.93 overall); an occluded corner can be arbitrarily wrong and no local model sees it.
+Calibrated on synthetic data only (renderer noise / blur / tone models); the daemon's scene uses a
+different renderer and should be re-measured with this model; re-check on real frames.
+`ctest` guards it (unit label): `corner_cov_consistency` (first 300 gate-recipe frames),
+`corner_cov_consistency_800` / `_640` (400 frames at 800x600 / 640x480): overall mean m² and every
+size × fitted / fallback cell with ≥ 150 corners must be in [1.2, 3.5]; `accuracy_gate` runs with
+`--cov-check 1.2,3.5` (overall and cells ≥ 200 corners).
 
 ## 5. Accuracy (gate, `orion-eval --gate`, 2000 frames, 8317 tags)
 
