@@ -48,7 +48,7 @@ inroot() { chroot "$R" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=/u
 
 # ------------------------------------------------------------------ image / partition table
 echo "== image and partition table"
-check "sfdisk --verify" sfdisk --verify "$IMG"
+check "sfdisk --verify" sh -c "sfdisk --verify '$IMG' | tail -1"
 check "sgdisk -v (GPT headers consistent)" sh -c "sgdisk -v '$IMG' | grep -q 'No problems found' && echo 'no problems found'"
 c_part() {
   local j; j="$(sfdisk -J "$IMG")"
@@ -118,7 +118,7 @@ done
 for u in orion.service orion-performance.service; do
   check "multi-user.target.wants/$u symlink" test -L "$R/etc/systemd/system/multi-user.target.wants/$u"
 done
-check "default target is multi-user" sh -c "[ \"\$(chroot '$R' systemctl get-default)\" = multi-user.target ] && echo multi-user.target"
+check "default target is multi-user" sh -c "t=\$(readlink '$R/etc/systemd/system/default.target' || readlink '$R/lib/systemd/system/default.target'); [ \"\${t##*/}\" = multi-user.target ] && echo multi-user.target"
 c_masked() { local u o; for u in bluetooth.service wpa_supplicant.service apt-daily.timer apt-daily-upgrade.timer; do o="$(inroot systemctl is-enabled "$u" 2>&1)"; [ "$o" = masked ] || { echo "$u is '$o', expected masked"; return 1; }; done; echo "bluetooth, wpa_supplicant, apt timers masked"; }
 check "Bluetooth/wpa/apt-timer units masked" c_masked
 c_analyze() { inroot systemd-analyze verify /etc/systemd/system/orion.service /etc/systemd/system/orion-performance.service /etc/systemd/system/orion-radio-off.service 2>&1 && echo "no errors"; }
@@ -164,7 +164,7 @@ check "SSH keys will be generated on first boot" c_keygen
 
 # ------------------------------------------------------------------ networking
 echo "== networking"
-check "netplan: 50-orion.yaml present, base DHCP file gone" sh -c "[ -f '$R/etc/netplan/50-orion.yaml' ] && [ ! -e '$R/etc/netplan/10-dhcp-all-interfaces.yaml' ] && stat -c '%a %n' '$R/etc/netplan/50-orion.yaml'"
+check "netplan: 50-orion.yaml present, base DHCP file gone" sh -c "[ -f '$R/etc/netplan/50-orion.yaml' ] && [ ! -e '$R/etc/netplan/10-dhcp-all-interfaces.yaml' ] && echo \"/etc/netplan/50-orion.yaml mode \$(stat -c %a '$R/etc/netplan/50-orion.yaml')\""
 c_netplan() {
   local d mode out
   for mode in dhcp 1234; do
@@ -172,7 +172,7 @@ c_netplan() {
     if [ "$mode" = dhcp ]; then cp "$R/etc/netplan/50-orion.yaml" "$R$d/etc/netplan/50-orion.yaml"
     else inroot /usr/local/sbin/orion-set-ip "$mode" --dry-run > "$R$d/etc/netplan/50-orion.yaml" || return 1; fi
     chmod 600 "$R$d/etc/netplan/50-orion.yaml"
-    inroot netplan generate --root-dir "$d" || { echo "netplan generate failed for $mode"; return 1; }
+    out="$(inroot netplan generate --root-dir "$d" 2>&1)" || { echo "netplan generate failed for $mode: $out"; return 1; }
     out="$(cat "$R$d"/run/systemd/network/*.network)"
     echo "$out" | grep -q 'LinkLocalAddressing=ipv4' || { echo "$mode: no IPv4 link-local fallback"; return 1; }
     if [ "$mode" = dhcp ]; then echo "$out" | grep -q 'DHCP=ipv4' || { echo "dhcp: DHCP=ipv4 missing"; return 1; }

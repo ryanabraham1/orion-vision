@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOARD=""; TAG=""; TARBALL=""; WORK="$PWD/build/image-work"; OUT="$PWD/build/image-out"
 CACHE="${ORION_IMAGE_CACHE:-$HOME/.cache/orion-image}"; GIT_SHA="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)"
-GROW_MB=384; HEADROOM_MB=256; XZ_LEVEL=6
+GROW_MB=192; HEADROOM_MB=256; XZ_LEVEL=6
 MAX_ASSET=$((2 * 1024 * 1024 * 1024 - 1))     # GitHub release assets must be smaller than 2 GiB
 
 while [ $# -gt 0 ]; do

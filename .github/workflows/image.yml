@@ -58,6 +58,7 @@ jobs:
             || { echo "::error::release $tag has no asset $asset"; exit 1; }
           cfg=packaging/image/boards.json
           want="${INPUT_BOARDS:-}"
+          [ "$EVENT" = push ] && want=all   # TEMPORARY-PUSH-TRIGGER: exercise every board
           if [ -z "$want" ]; then
             boards="$(jq -c '[.boards[]|select(.default)|.id]' $cfg)"
           elif [ "$want" = all ]; then

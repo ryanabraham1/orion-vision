@@ -166,6 +166,7 @@ X11Forwarding no
 UseDNS no
 C
 systemctl enable ssh.service
+systemctl set-default multi-user.target    # headless: never start a graphical target
 echo "$HOSTNAME_NEW" > /etc/hostname
 cat > /etc/hosts <<H
 127.0.0.1   localhost
