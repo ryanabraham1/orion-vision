@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <map>
 
 namespace orion::synth {
@@ -21,6 +22,8 @@ void SeqStats::add(const SeqStats& o) {
   tracked_lost += o.tracked_lost;
   lost_genuine += o.lost_genuine;
   lost_window += o.lost_window;
+  lost_outside += o.lost_outside;
+  lost_inside += o.lost_inside;
   not_identical += o.not_identical;
   full_tags += o.full_tags;
   both_tags += o.both_tags;
@@ -34,7 +37,26 @@ void SeqStats::add(const SeqStats& o) {
   modes.insert(modes.end(), o.modes.begin(), o.modes.end());
   for (const auto& n : o.notes)
     if (notes.size() < 20) notes.push_back(n);
+  for (const auto& n : o.diag)
+    if (diag.size() < 10) diag.push_back(n);
 }
+
+namespace {
+// Is the quad (+40 px exactness pad on sides that are not image edges) inside one of `rects`?
+bool covered(const Detection& f, const std::vector<Roi>& rects, int W, int H) {
+  double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (int k = 0; k < 4; ++k) {
+    x0 = std::min(x0, f.corners[k][0]), x1 = std::max(x1, f.corners[k][0]);
+    y0 = std::min(y0, f.corners[k][1]), y1 = std::max(y1, f.corners[k][1]);
+  }
+  auto ok = [](double lo, double hi, int a, int b, int lim) {
+    return (a == 0 || lo - 40 >= a) && (b == lim || hi + 40 <= b);
+  };
+  for (const Roi& r : rects)
+    if (ok(x0, x1, r.x0, r.x1, W) && ok(y0, y1, r.y0, r.y1, H)) return true;
+  return false;
+}
+}  // namespace
 
 void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const TrackingConfig& tc, SeqStats& st) {
   SequenceRenderer seq(spec);
@@ -95,9 +117,17 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
       }
       if (!in_t && has(prev_td, f.id)) {
         ++st.tracked_lost;
-        std::snprintf(note, sizeof note, "%s/%s seed %llu frame %d: tracked tag %d lost (mode %s, reason %s)",
+        std::vector<Roi> rects = trk.last_rois();
+        Roi b;
+        if (trk.last_band(b)) rects.push_back(b);
+        std::snprintf(note, sizeof note,
+                      "%s/%s seed %llu frame %d: tracked tag %d lost (mode %s, reason %s; lost %u research %u; %s; "
+                      "at %.0f,%.0f)",
                       spec.scene.c_str(), spec.motion.c_str(), (unsigned long long)spec.seed, i, f.id,
-                      tracking_mode_name(fi.mode), tracking_fallback_name(fi.reason));
+                      tracking_mode_name(fi.mode), tracking_fallback_name(fi.reason), fi.lost_tags, fi.research_rois,
+                      covered(f, rects, img.width, img.height) ? "inside a searched window (unprovable)"
+                                                               : "outside all searched windows",
+                      f.center[0], f.center[1]);
         if (st.notes.size() < 20) st.notes.push_back(note);
       }
     }
@@ -115,6 +145,16 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
       bool gone = false;
       for (const Detection& p : prev_td) gone = gone || !has(fd, p.id);
       ++(gone ? st.lost_genuine : st.lost_window);
+      if (!gone) {
+        std::vector<Roi> rects = trk.last_rois();
+        Roi b;
+        if (trk.last_band(b)) rects.push_back(b);
+        bool outside = false;
+        for (const Detection& p : prev_td)
+          for (const Detection& f : fd)
+            if (f.id == p.id && !covered(f, rects, img.width, img.height)) outside = true;
+        ++(outside ? st.lost_outside : st.lost_inside);
+      }
     }
     prev_td = td;
   }

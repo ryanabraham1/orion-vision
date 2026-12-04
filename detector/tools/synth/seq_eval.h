@@ -32,11 +32,15 @@ struct SeqStats {
   // TagLost / NotProvable re-runs where a previously reported tag is indeed absent from the
   // full-frame result (genuine disappearance) vs where all were present (window too small).
   int lost_genuine = 0, lost_window = 0;
+  // ... of lost_window: some previously reported tag's full-frame quad (+40 px exactness pad) is not
+  // inside any searched window / band (prediction too short), vs all inside (provability).
+  int lost_outside = 0, lost_inside = 0;
   double pixel_fraction_sum = 0;
   double rois_sum = 0;
   std::vector<double> full_us, track_us;  // per frame (informational; eval runs jobs in parallel)
   std::vector<uint8_t> modes;             // per frame
   std::vector<std::string> notes;         // first violations, human readable
+  std::vector<std::string> diag;          // first lost_outside cases (diagnostic only)
   void add(const SeqStats& o);
 };
 

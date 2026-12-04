@@ -49,7 +49,7 @@ inline bool apply_opt(DetectorConfig& c, const std::string& list) {
 }
 
 /// Tracking options: enabled interval bands overlap roi_margin vel_margin min_roi max_rois
-/// max_area max_gap_us max_missed (comma-separated key=value).
+/// max_area max_work strict lost_search max_gap_us max_missed (comma-separated key=value).
 inline bool apply_tracking_opt(TrackingConfig& c, const std::string& list) {
   size_t pos = 0;
   while (pos <= list.size()) {
@@ -68,6 +68,9 @@ inline bool apply_tracking_opt(TrackingConfig& c, const std::string& list) {
     else if (k == "min_roi") c.min_roi_px = static_cast<float>(d);
     else if (k == "max_rois") c.max_rois = static_cast<int>(d);
     else if (k == "max_area") c.max_roi_area_fraction = static_cast<float>(d);
+    else if (k == "max_work") c.max_frame_work = static_cast<float>(d);
+    else if (k == "strict") c.strict_rerun = d != 0;
+    else if (k == "lost_search") c.lost_search_px = static_cast<float>(d);
     else if (k == "max_gap_us") c.max_frame_gap_us = static_cast<int64_t>(d);
     else if (k == "max_missed") c.max_missed_frames = static_cast<int>(d);
     else return false;

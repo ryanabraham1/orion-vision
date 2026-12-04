@@ -69,6 +69,7 @@ void print_seq_stats(const char* name, const SeqStats& s, double fps) {
 }
 
 int run_sequences(int argc, char** argv) {
+  int width = 1600, height = 1200;
   int count = 4, frames = 120, jobs = static_cast<int>(std::thread::hardware_concurrency());
   uint64_t seed = 1;
   bool gate = false;
@@ -94,6 +95,10 @@ int run_sequences(int argc, char** argv) {
     else if (a == "--seq-frames") frames = std::atoi(next().c_str());
     else if (a == "--seq-scenes") scenes = split(next());
     else if (a == "--seq-motions") motions = split(next());
+    else if (a == "--seq-size") {
+      const std::string v = next();
+      if (std::sscanf(v.c_str(), "%dx%d", &width, &height) != 2) return 2;
+    }
     else if (a == "--seed") seed = std::strtoull(next().c_str(), nullptr, 10);
     else if (a == "--jobs") jobs = std::max(1, std::atoi(next().c_str()));
     else if (a == "--gate") gate = true;
@@ -122,6 +127,8 @@ int run_sequences(int argc, char** argv) {
         j.spec.motion = mo;
         j.spec.seed = seed * 1000 + static_cast<uint64_t>(k);
         j.spec.frames = frames;
+        j.spec.width = width;
+        j.spec.height = height;
         jobs_v.push_back(j);
       }
   std::atomic<int> nxt{0};
@@ -133,9 +140,11 @@ int run_sequences(int argc, char** argv) {
     });
   for (auto& t : th) t.join();
   std::printf("tracking: enabled %d interval %d bands %d overlap %d roi_margin %.2f vel_margin %.2f max_missed %d | "
-              "%d sequences x %d frames @60 fps, 1600x1200\n",
+              "%d sequences x %d frames @60 fps, %dx%d\n",
               tc.enabled, tc.full_scan_interval, tc.scan_bands, tc.band_overlap_px, tc.roi_margin, tc.velocity_margin,
-              tc.max_missed_frames, static_cast<int>(jobs_v.size()), frames);
+              tc.max_missed_frames, static_cast<int>(jobs_v.size()), frames, width, height);
+  std::printf("          max_area %.2f max_work %.2f strict %d lost_search %.0f\n", tc.max_roi_area_fraction,
+              tc.max_frame_work, tc.strict_rerun, tc.lost_search_px);
   SeqStats total;
   for (const auto& sc : scenes)
     for (const auto& mo : motions) {
@@ -146,18 +155,33 @@ int run_sequences(int argc, char** argv) {
       total.add(s);
     }
   print_seq_stats("ALL", total, 60.0);
-  std::printf("tag_lost/not_provable re-runs: tag really gone %d, window too small / unprovable %d\n", total.lost_genuine,
-              total.lost_window);
+  std::printf("tag_lost/not_provable re-runs: tag really gone %d, tag present %d (outside windows %d, inside but not "
+              "provable %d)\n",
+              total.lost_genuine, total.lost_window, total.lost_outside, total.lost_inside);
+  for (const auto& n : total.diag) std::printf("  diag: %s\n", n.c_str());
   std::printf("fallback reasons:");
   for (int r = 1; r < 13; ++r)
     if (total.reason_count[r]) std::printf(" %s %d", tracking_fallback_name(static_cast<TrackingFallback>(r)), total.reason_count[r]);
   std::printf("\n");
-  std::vector<double> tf, tt;
-  for (size_t i = 0; i < total.modes.size(); ++i) (total.modes[i] == 1 ? tt : tf).push_back(total.track_us[i]);
-  std::printf("time per frame (us, %d parallel jobs: relative only): full-frame detector p50 %.0f p99 %.0f | tracker "
-              "all p50 %.0f p99 %.0f max %.0f | tracked frames p50 %.0f, full/fallback frames p50 %.0f\n",
-              jobs, pctd(total.full_us, 0.5), pctd(total.full_us, 0.99), pctd(total.track_us, 0.5),
-              pctd(total.track_us, 0.99), pctd(total.track_us, 1.0), pctd(tt, 0.5), pctd(tf, 0.5));
+  std::printf("time per frame (us; %d parallel jobs%s):\n", jobs, jobs > 1 ? " - relative only, use --jobs 1" : "");
+  auto row = [&](const char* name, std::vector<double> v) {
+    std::printf("  %-22s n %5d  p50 %7.0f  p95 %7.0f  p99 %7.0f  max %7.0f\n", name, static_cast<int>(v.size()),
+                pctd(v, 0.5), pctd(v, 0.95), pctd(v, 0.99), pctd(v, 1.0));
+  };
+  row("tracking off (full)", total.full_us);
+  row("tracking on (all)", total.track_us);
+  static const char* mn[3] = {"  on: full", "  on: tracked", "  on: fallback_full"};
+  for (int m = 0; m < 3; ++m) {
+    std::vector<double> v;
+    for (size_t i = 0; i < total.modes.size(); ++i)
+      if (total.modes[i] == m) v.push_back(total.track_us[i]);
+    if (!v.empty()) row(mn[m], v);
+  }
+  // Work bound: tracker frames costing clearly more than the same frame's full detect.
+  int over = 0;
+  for (size_t i = 0; i < total.modes.size(); ++i)
+    over += total.track_us[i] > 1.10 * total.full_us[i] + 300.0;
+  std::printf("  frames where tracker > 1.1 x full + 0.3 ms: %d of %d\n", over, total.frames);
   for (const auto& n : total.notes) std::printf("  %s\n", n.c_str());
   const bool pass = total.tracked_lost == 0 && total.not_identical == 0;
   std::printf("TRACKING CHECK: %s\n", pass ? "PASS (0 tracked tags lost, all reported tags bit-identical)" : "FAIL");

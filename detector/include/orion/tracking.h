@@ -6,14 +6,28 @@
 // of the rest of the frame; periodically and whenever anything is uncertain it runs the full
 // frame.
 //
-// What is guaranteed (lossless):
+// What is guaranteed (lossless), always:
 //   * Every tag reported on a tracked frame is bit-identical (id, hamming, margin, corners,
 //     centre, homography) to what Detector::detect() would report for the full frame. A window
 //     result is only used when the library can prove it equals the full-frame result for that
-//     tag; otherwise the frame is re-run in full before detect() returns (mode FallbackFull).
-//   * A tag that was tracked on the previous frame is never missing from the result if the
-//     full-frame detector would find it on this frame: if it is not re-found provably inside its
-//     window, the same frame is re-run in full.
+//     tag; unprovable window results are never reported.
+//   * Per-frame work bound: a tracked frame processes at most max_frame_work of the image's
+//     pixels (windows + band + re-search); otherwise the frame is a plain full scan instead. With
+//     the default policy no frame does windows AND a full frame, so the worst-case frame costs
+//     about one full-frame detect (tail latency no worse than tracking off).
+// A tracked tag that is not provably re-found in its window (moved further than predicted,
+// occluded, left the view, or touching the window border):
+//   * default (strict_rerun = false): an enlarged neighbourhood around it is re-searched in the
+//     same frame (within the work bound). If it is found but unprovable there, or the re-search
+//     did not fit the work bound, this frame is reported without it and the NEXT frame is a full
+//     scan. If the neighbourhood was searched and the tag is not there, it is treated as gone
+//     (occluded / left / not decodable): it keeps a coasting window for max_missed_frames and is
+//     otherwise re-found by the band / a full scan like a new tag. So a tag the full-frame
+//     detector would still find can only be missing if it moved further than the re-search
+//     neighbourhood (lost_search_px beyond the prediction) in one frame, or for one frame when
+//     unprovable; `orion-eval --sequence` counts these against full-frame detection.
+//   * strict_rerun = true: the same frame is re-run in full (mode FallbackFull) - a tracked tag
+//     is then never missing, at the price of windows + full frame on such frames (worse p99).
 // What is NOT guaranteed:
 //   * A tag that was not visible / not tracked before (new tag entering the view, coming out of
 //     occlusion) is only found by the next full scan or by the rotating band that covers it, so it
@@ -33,6 +47,9 @@
 
 namespace orion {
 
+/// Pixel-valued parameters (band_overlap_px, min_roi_px, lost_search_px) are specified for a
+/// 1600 px wide image and scaled by (image width / 1600) at run time, so the same defaults behave
+/// alike at 1280x720 or 640x480 (image motion and tag sizes in pixels scale with resolution).
 struct TrackingConfig {
   /// false: every frame is a plain full-frame detect() (exactly Detector's behaviour and cost).
   /// Intended to be exposed as the dashboard toggle.
@@ -70,6 +87,18 @@ struct TrackingConfig {
   /// If the windows (not counting the band) cover more than this fraction of the image, a full
   /// scan is used instead.
   float max_roi_area_fraction = 0.5f;
+  /// Hard per-frame work bound: windows + band + lost-tag re-search may process at most this
+  /// fraction of the image's pixels. If windows + band alone exceed it, the frame is a plain full
+  /// scan (RoiAreaTooLarge); re-search windows that do not fit are skipped (next frame full).
+  float max_frame_work = 0.85f;
+
+  /// Lost-tag policy (see the header comment). false: bounded same-frame re-search of an enlarged
+  /// neighbourhood, then a full scan on the next frame if still not found. true: same-frame full
+  /// re-run (never drops a tracked tag; costs windows + full frame on such frames).
+  bool strict_rerun = false;
+  /// Re-search neighbourhood: the tag's last + predicted bounding box grown by
+  /// max(lost_search_px, tag side, predicted motion) (+ the exactness pad), clamped to the image.
+  float lost_search_px = 256.0f;
 
   /// Timestamp gap (current - previous) above which predictions are not trusted and a full scan
   /// runs. Timestamps going backwards also force a full scan.
@@ -94,7 +123,8 @@ enum class TrackingFallback : uint8_t {
   Disabled = 1,          // TrackingConfig::enabled == false
   Unsupported = 2,       // config the window path cannot make exact (reference backend,
                          // quad_decimate != 1, quad_sigma != 0)
-  FirstFrame = 3,        // first frame, after reset(), or after set_config()
+  FirstFrame = 3,        // first frame, after reset(), or after set_config(); also the frame after
+                         // that while no tracked tag has a known velocity yet
   SizeChanged = 4,       // image width / height changed
   TimeGap = 5,           // timestamp gap > max_frame_gap_us
   TimeBackwards = 6,     // timestamp <= previous timestamp
@@ -102,16 +132,19 @@ enum class TrackingFallback : uint8_t {
   Interval = 8,          // full_scan_interval reached
   TooManyRois = 9,       // windows > max_rois
   RoiAreaTooLarge = 10,  // windows cover > max_roi_area_fraction of the image
-  TagLost = 11,          // a tracked tag was not found in its window (same-frame re-run)
+  TagLost = 11,          // a tracked tag was not found in its window: default policy = full scan
+                         // on the next frame (mode Full); strict_rerun = same-frame re-run
+                         // (mode FallbackFull)
   NotProvable = 12,      // a tracked tag was found but not provably identical to full frame
-                         // (e.g. touching its window border; same-frame re-run)
+                         // (e.g. touching its window border); handled like TagLost
 };
 
 /// Metadata of the most recent TrackingDetector::detect() call.
 struct TrackingFrameInfo {
   TrackingMode mode = TrackingMode::Full;
   TrackingFallback reason = TrackingFallback::None;
-  /// Windows searched on this frame (0 on Full frames; on FallbackFull frames, those tried).
+  /// Windows searched on this frame, == last_rois().size() (the band is not counted; see
+  /// `band`). 0 on Full frames; on FallbackFull frames, those tried.
   uint32_t num_rois = 0;
   /// Index of the rotating band scanned on this frame, or -1.
   int32_t band = -1;
@@ -124,6 +157,11 @@ struct TrackingFrameInfo {
   uint32_t new_tags = 0;
   /// Frames since the last full-frame scan (0 on a full / fallback frame).
   uint32_t frames_since_full = 0;
+  /// Tracked tags (active on the previous frame, predicted in view) not re-found on this frame
+  /// (default policy: reported without them, next frame full). 0 on full / fallback frames.
+  uint32_t lost_tags = 0;
+  /// Enlarged re-search windows run on this frame for lost tags (also in last_rois()).
+  uint32_t research_rois = 0;
   /// Wall-clock time of the whole call (windows + band + any re-run), microseconds.
   uint32_t total_us = 0;
 };
@@ -157,7 +195,7 @@ class TrackingDetector {
   /// Search geometry of the most recent call, for display (e.g. drawn on the dashboard preview):
   /// the windows actually searched (after merging and clamping; full-resolution pixels, half-open
   /// [x0,x1) x [y0,y1), before the internal outward rounding to the 4-px tile grid), excluding the
-  /// scan band. Empty on Full frames; on FallbackFull frames, the windows that were tried before
+  /// scan band; the last TrackingFrameInfo::research_rois entries are lost-tag re-search windows. Empty on Full frames; on FallbackFull frames, the windows that were tried before
   /// the full re-run. Valid until the next detect() / set_*() / reset(); no allocation.
   const std::vector<Roi>& last_rois() const;
   /// The rotating scan band searched on the most recent call (full image width); false if none
