@@ -240,7 +240,7 @@ c_expand() {
   e2fsck -fn "${LOOP2}p1" >/dev/null 2>&1 || { echo "fsck not clean after expansion"; return 1; }
   fsb="$(dumpe2fs -h "${LOOP2}p1" 2>/dev/null | awk -F: '/^Block count/{gsub(/ /,"",$2);print $2}')"; bsz="$(dumpe2fs -h "${LOOP2}p1" 2>/dev/null | awk -F: '/^Block size/{gsub(/ /,"",$2);print $2}')"
   [ $(( fsb * bsz )) -gt $(( cap * 95 / 100 )) ] || { echo "filesystem only $((fsb*bsz/1048576)) MiB of $((cap/1048576)) MiB"; return 1; }
-  [ "$(sgdisk -i1 "$card" | sed -n 's/^Partition first sector: \([0-9]*\).*/\1/p')" = "$PART_START" ] || { echo "partition start moved"; return 1; }
+  [ "$(sfdisk -J "$card" | jq -r '.partitiontable.partitions[0].start')" = "$PART_START" ] || { echo "partition start moved"; return 1; }
   [ "$(blkid -s UUID -o value "${LOOP2}p1")" = "$(blkid -s UUID -o value "$P1")" ] || { echo "filesystem UUID changed (root=UUID= would break)"; return 1; }
   echo "root grew to $((fsb*bsz/1048576)) MiB of $((cap/1048576)) MiB; table valid, fsck clean, UUID kept; second boot needed: $again"
 }
