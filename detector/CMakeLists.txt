@@ -43,6 +43,9 @@ set(HYPERION_DETECTOR_DEFAULT_BACKEND "fast" CACHE STRING
     "Backend used when DetectorConfig::backend == Default: fast | reference")
 set_property(CACHE HYPERION_DETECTOR_DEFAULT_BACKEND PROPERTY STRINGS fast reference)
 option(HYPERION_DETECTOR_SANITIZE "Build detector + tests with ASan/UBSan" OFF)
+option(HYPERION_DETECTOR_TSAN "Build detector + tests with ThreadSanitizer" OFF)
+set(HYPERION_DETECTOR_ROBUST_SCALE "1" CACHE STRING
+    "Iteration scale for the robustness suite (ctest -L robustness); sanitizer builds use less")
 option(HYPERION_DETECTOR_FORCE_SCALAR "Disable SIMD kernels (scalar reference paths only)" OFF)
 
 if(_hd_standalone AND HYPERION_DETECTOR_TESTS)
@@ -54,6 +57,10 @@ find_package(Threads REQUIRED)
 if(HYPERION_DETECTOR_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
   add_link_options(-fsanitize=address,undefined)
+endif()
+if(HYPERION_DETECTOR_TSAN)
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=thread)
 endif()
 
 # Host x86-64: compile the AVX2 kernels in their own translation unit with target attributes and
