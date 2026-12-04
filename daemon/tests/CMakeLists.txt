@@ -22,6 +22,11 @@ endif()
 add_test(NAME daemon.unit COMMAND test_daemon)
 set_tests_properties(daemon.unit PROPERTIES LABELS "unit" TIMEOUT 600)
 
+# Offline study of the weighted pose solve on the synthetic scene (prints tables; not a test).
+add_executable(pose_study EXCLUDE_FROM_ALL pose_study.cpp)
+target_link_libraries(pose_study PRIVATE oriond_core libjpeg-turbo::turbojpeg-static)
+target_compile_options(pose_study PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+
 # End-to-end and fault-injection suites drive the real binary (host only; need the Python venv).
 if(NOT CMAKE_CROSSCOMPILING)
   set(_py ${CMAKE_SOURCE_DIR}/.deps/py/venv/bin/python)
