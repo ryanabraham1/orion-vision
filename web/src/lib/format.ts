@@ -95,3 +95,17 @@ export function fmtDate(iso: string | null): string {
 export function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
+
+/**
+ * Shortens `s` to about `max` characters by cutting out the middle, keeping the scheme/prefix up to the
+ * first ':' and the tail: "v4l2:/dev/v4l/by-path/platform-xhci-usb-0:1.2:1.0-video-index0" -> "v4l2:…video-index0".
+ */
+export function middleTruncate(s: string, max = 24): string {
+  if (s.length <= max) return s;
+  const colon = s.indexOf(':');
+  const head = colon > 0 && colon < 12 ? s.slice(0, colon + 1) : s.slice(0, Math.ceil((max - 1) / 3));
+  let tail = s.slice(s.length - Math.max(4, max - head.length - 1));
+  const cut = tail.search(/[-/_]/); // start the tail at a token boundary: "…video-index0", not "…2:1.0-video-index0"
+  if (cut > 0 && cut < tail.length - 4) tail = tail.slice(cut + 1);
+  return `${head}…${tail}`;
+}

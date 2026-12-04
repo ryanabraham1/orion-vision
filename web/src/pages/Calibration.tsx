@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
 import type { Calibration, CalibrationBoard, CalibrationSession, Camera } from '../api/types';
 import { COVERAGE_TARGET, MIN_VIEWS, TARGET_VIEWS, calibrationStep, canSolve, coveragePercent, defaultBoard, describeBoard, rmsQuality, sessionPhase, usableViews, validateBoard, type Step } from '../lib/calibration';
 import { fmtDate, fmtNum, fmtRes } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { navigate } from '../lib/route';
-import { useLive, useLiveStore } from '../state/context';
+import { useLive, useLiveStore, useOffline } from '../state/context';
 import { useCameras } from '../state/data';
 import { NumInput } from '../ui/form';
 import { IconClose } from '../ui/icons';
 import { ConfirmDialog } from '../ui/Modal';
 import { Preview, containRect } from '../ui/Preview';
-import { Button, Card, CheckRow, ErrorNotice, Field, InlineError, Kv, Loading, PageHead, SelectField, Status } from '../ui/primitives';
+import { Button, Card, CheckRow, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, PageHead, SelectField, Status } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { ApiError } from '../api/client';
 
@@ -114,6 +114,7 @@ function BoardPreview({ board }: { board: CalibrationBoard }) {
 function StoredCalibrations({ camera, mode, reloadKey }: { camera: Camera; mode: { width: number; height: number } | null; reloadKey: number }) {
   const list = useAsync((signal) => api.calibrations(camera.id, { signal }), `calibs:${camera.id}:${reloadKey}`);
   const notify = useToast();
+  const offline = useOffline();
   const [del, setDel] = useState<Calibration | null>(null);
   const [delError, setDelError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -154,7 +155,7 @@ function StoredCalibrations({ camera, mode, reloadKey }: { camera: Camera; mode:
                   {c.createdAt ? ` · ${fmtDate(c.createdAt)}` : ''}
                 </div>
               </div>
-              <button type="button" className="icon-btn" aria-label={`Delete the ${c.width} by ${c.height} calibration`} onClick={() => setDel(c)}>
+              <button type="button" className="icon-btn" aria-label={`Delete the ${c.width} by ${c.height} calibration`} disabled={offline} onClick={() => setDel(c)}>
                 <IconClose />
               </button>
             </li>
@@ -231,7 +232,9 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
   useEffect(() => onError(err ? errorMessage(err) : undefined), [err, onError]);
   const usable = usableViews(session);
   const pct = coveragePercent(session.coverage);
-  const rejected = session.captures.filter((c) => c.rejected);
+  const leftOut = session.captures.filter((c) => c.rejected).reverse();
+  const used = session.captures.filter((c) => !c.rejected).reverse();
+  const offline = useOffline();
   const found = !!session.live?.boardFound;
   const reached = pct >= COVERAGE_TARGET;
   return (
@@ -247,7 +250,7 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
             </div>
           </Preview>
           <div className="capture-bar">
-            <Button onClick={() => capture()} busy={cap.pending} disabled={!found}>
+            <Button onClick={() => capture()} busy={cap.pending} disabled={!found} needsDaemon>
               Capture now
             </Button>
             <label className="check left">
@@ -262,7 +265,7 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
         <InlineError error={cap.error} />
       </section>
       <aside className="stack-24 calib-side">
-        <Card title="Coverage" stack>
+        <Card title="Coverage" stack live>
           <div className="coverage-head">
             <div className="metric">
               <div className="big">
@@ -284,14 +287,14 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
             </span>
           </div>
           <div className="views-line">
-            <span className="muted">Views</span>
+            <span className="muted">Views used</span>
             <span className="num">
               {usable} <span className="muted">/ {TARGET_VIEWS}</span>
             </span>
           </div>
           <div className="small muted">Aim for {TARGET_VIEWS} views and at least {COVERAGE_TARGET} % coverage, with the board tilted in several directions. {usable < MIN_VIEWS ? `Capture at least ${MIN_VIEWS} to solve.` : ''}</div>
         </Card>
-        <Card title="Captured views" aside={session.captures.length > 0 ? <span className="small muted">{session.captures.length} captured</span> : undefined}>
+        <Card title="Captured views" live aside={session.captures.length > 0 ? <span className="small muted">{session.captures.length} captured · {usable} used</span> : undefined}>
           {session.captures.length === 0 ? (
             <div className="small muted">Nothing captured yet.</div>
           ) : (
@@ -302,28 +305,37 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
                 <span>Error</span>
                 <span />
               </div>
-              {/* A long list scrolls inside the card; it must stay reachable by keyboard. */}
+              {/* A long list scrolls inside the card; it must stay reachable by keyboard. Left-out views are pinned to the top so they never hide below the fold. */}
               {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-              <ul className="vlist" tabIndex={0} aria-label="Captured views, newest first" style={{ maxHeight: VISIBLE_VIEWS * 44 }}>
-                {[...session.captures].reverse().map((c) => (
-                  <li key={c.id} className="vgrid vrow" data-rejected={c.rejected ? 'true' : undefined}>
-                    <span className="mono">{c.id}</span>
-                    <span className="mono">{c.corners}</span>
-                    <span className="verr">
-                      <span className="mono">{c.reprojErrorPx == null ? '—' : `${fmtNum(c.reprojErrorPx, 2)} px`}</span>
-                      {c.rejected && <Status tone="warn">Left out</Status>}
-                    </span>
-                    <button type="button" className="icon-btn" aria-label={`Remove view ${c.id}`} disabled={rem.pending} onClick={() => remove(c.id)}>
-                      <IconClose />
-                    </button>
+              <ul className="vlist" tabIndex={0} aria-label="Captured views, left out first, then newest first" style={{ maxHeight: VISIBLE_VIEWS * 44 }}>
+                {leftOut.length > 0 && (
+                  <li className="vgroup" aria-hidden="true">
+                    Left out of the solve · {leftOut.length}
                   </li>
+                )}
+                {[...leftOut, ...used].map((c, i) => (
+                  <Fragment key={c.id}>
+                    {c.rejected !== true && i === leftOut.length && leftOut.length > 0 && (
+                      <li className="vgroup" aria-hidden="true">
+                        Used in the solve · {used.length}
+                      </li>
+                    )}
+                    <li className="vgrid vrow" data-rejected={c.rejected ? 'true' : undefined}>
+                      <span className="mono">{c.id}</span>
+                      <span className="mono">{c.corners}</span>
+                      <span className="mono">{c.reprojErrorPx == null ? '—' : `${fmtNum(c.reprojErrorPx, 2)} px`}</span>
+                      <button type="button" className="icon-btn" aria-label={`Remove view ${c.id}`} disabled={rem.pending || offline} onClick={() => remove(c.id)}>
+                        <IconClose />
+                      </button>
+                      {c.rejected && (
+                        <span className="vtag">
+                          <Status tone="warn">Left out</Status> <span className="muted">of the solve</span>
+                        </span>
+                      )}
+                    </li>
+                  </Fragment>
                 ))}
               </ul>
-              {rejected.length > 0 && (
-                <div className="small muted views-note">
-                  {rejected.length === 1 ? `View ${rejected[0]!.id} is` : `Views ${rejected.map((r) => r.id).join(', ')} are`} left out of the solve.
-                </div>
-              )}
             </>
           )}
           <InlineError error={rem.error} />
@@ -549,21 +561,22 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
       <PageHead
         title="Calibration"
         sub={subtitle}
+        together={phase === 'collecting' || phase === 'idle'}
         primary={
           phase === 'idle' ? (
-            <Button variant="primary" onClick={() => startSession()} busy={start.pending} disabled={!boardOk || !streaming}>
+            <Button variant="primary" onClick={() => startSession()} busy={start.pending} disabled={!boardOk || !streaming} needsDaemon>
               Start calibration
             </Button>
           ) : phase === 'collecting' && active ? (
-            <Button variant="primary" onClick={() => solve()} busy={solving.pending} disabled={!canSolve(active)}>
+            <Button variant="primary" onClick={() => solve()} busy={solving.pending} disabled={!canSolve(active)} needsDaemon>
               Solve with {usableViews(active)} {usableViews(active) === 1 ? 'view' : 'views'}
             </Button>
           ) : phase === 'failed' ? (
-            <Button variant="primary" onClick={() => solve()} busy={solving.pending}>
+            <Button variant="primary" onClick={() => solve()} busy={solving.pending} needsDaemon>
               Solve again
             </Button>
           ) : phase === 'solved' ? (
-            <Button variant="primary" onClick={() => accept()} busy={accepting.pending}>
+            <Button variant="primary" onClick={() => accept()} busy={accepting.pending} needsDaemon>
               Accept and save
             </Button>
           ) : undefined
@@ -571,24 +584,34 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
       >
         {phase === 'idle' && (
           <>
-            <a className="btn" href={boardOk ? urls.boardSvg(board) : undefined} target="_blank" rel="noreferrer" aria-disabled={!boardOk || undefined}>
+            <LinkButton href={boardOk ? urls.boardSvg(board) : undefined} target="_blank" rel="noreferrer" disabled={!boardOk} needsDaemon>
               Print board
-            </a>
-            <Button onClick={() => fileRef.current?.click()} busy={importing.pending}>
+            </LinkButton>
+            <Button onClick={() => fileRef.current?.click()} busy={importing.pending} needsDaemon>
               Import file
             </Button>
           </>
         )}
         {phase === 'collecting' && active && (
           <>
-            <a className="btn" href={urls.boardSvg(active.board)} target="_blank" rel="noreferrer">
+            <LinkButton href={urls.boardSvg(active.board)} target="_blank" rel="noreferrer" needsDaemon>
               Print board
-            </a>
-            <Button onClick={() => setConfirmCancel(true)}>Cancel</Button>
+            </LinkButton>
+            <Button onClick={() => setConfirmCancel(true)} needsDaemon>
+              Cancel
+            </Button>
           </>
         )}
-        {(phase === 'solving' || phase === 'failed') && <Button onClick={() => setConfirmCancel(true)}>Cancel</Button>}
-        {phase === 'solved' && <Button onClick={() => setConfirmCancel(true)}>Discard</Button>}
+        {(phase === 'solving' || phase === 'failed') && (
+          <Button onClick={() => setConfirmCancel(true)} needsDaemon>
+            Cancel
+          </Button>
+        )}
+        {phase === 'solved' && (
+          <Button onClick={() => setConfirmCancel(true)} needsDaemon>
+            Discard
+          </Button>
+        )}
       </PageHead>
       <input
         ref={fileRef}
@@ -606,13 +629,17 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
 
       {enabled.length > 1 && (
         <div className="calib-camera">
-          <SelectField label="Camera" value={cam.id} disabled={phase !== 'idle'} hint={phase !== 'idle' ? 'Locked while a session is running. Cancel it to pick another camera.' : undefined} onChange={(e) => navigate('calibration', e.target.value)}>
+          <SelectField label="Camera" value={cam.id} disabled={phase !== 'idle'} onChange={(e) => navigate('calibration', e.target.value)}>
             {enabled.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.status.nickname || c.id}
               </option>
             ))}
           </SelectField>
+          {/* The line is always there so the steps below never move; the text only matters while a session is being captured or solved. */}
+          <div className="small muted calib-lock" aria-live="polite">
+            {phase === 'collecting' || phase === 'solving' || phase === 'failed' ? 'Locked while a session is running. Cancel it to pick another camera.' : ''}
+          </div>
         </div>
       )}
 

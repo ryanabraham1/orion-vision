@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useOffline } from '../state/context';
 import { Button } from './primitives';
 
 /**
@@ -28,6 +29,7 @@ export function DirtyBar({
   // The bar lives in a slot at the bottom of the page shell so it is sticky at the viewport edge on every page.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useEffect(() => setSlot(document.getElementById('dirty-slot')), []);
+  const offline = useOffline();
   if (!dirty && !error) return null;
   const bar = (
     <div className="dirty-bar" role="group" aria-label={label}>
@@ -36,6 +38,8 @@ export function DirtyBar({
           <span className="bad" role="alert">
             Could not save: {error}
           </span>
+        ) : offline ? (
+          'Disconnected from the coprocessor. Saving works again when it is back.'
         ) : problem ? (
           problem
         ) : (
@@ -45,7 +49,7 @@ export function DirtyBar({
       <Button onClick={onDiscard} disabled={saving}>
         Discard
       </Button>
-      <Button variant="primary" onClick={onSave} busy={saving} disabled={!dirty || !!problem}>
+      <Button variant="primary" onClick={onSave} busy={saving} disabled={!dirty || !!problem} needsDaemon>
         Save changes
       </Button>
     </div>

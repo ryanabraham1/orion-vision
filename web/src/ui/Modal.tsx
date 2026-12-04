@@ -16,7 +16,7 @@ export function Modal({ title, children, onClose, role = 'dialog' }: { title: st
   );
 }
 
-export function ConfirmDialog({ title, body, confirmLabel, cancelLabel = 'Cancel', onConfirm, onCancel, destructive = false, busy = false, error }: { title: string; body: ReactNode; confirmLabel: string; cancelLabel?: string; onConfirm: () => void; onCancel: () => void; destructive?: boolean; busy?: boolean; error?: string }) {
+export function ConfirmDialog({ title, body, confirmLabel, cancelLabel = 'Cancel', onConfirm, onCancel, destructive = false, busy = false, error, local = false }: { title: string; body: ReactNode; confirmLabel: string; cancelLabel?: string; onConfirm: () => void; onCancel: () => void; destructive?: boolean; busy?: boolean; error?: string; /** The confirmed action does not talk to the daemon (e.g. leaving the page). */ local?: boolean }) {
   return (
     <Modal title={title} onClose={onCancel} role="alertdialog">
       <div className="muted">{body}</div>
@@ -29,7 +29,7 @@ export function ConfirmDialog({ title, body, confirmLabel, cancelLabel = 'Cancel
         <Button data-autofocus onClick={onCancel}>
           {cancelLabel}
         </Button>
-        <Button variant={destructive ? 'danger' : 'primary'} className={destructive ? 'solid' : ''} busy={busy} onClick={onConfirm}>
+        <Button variant={destructive ? 'danger' : 'primary'} className={destructive ? 'solid' : ''} busy={busy} needsDaemon={!local} onClick={onConfirm}>
           {confirmLabel}
         </Button>
       </div>

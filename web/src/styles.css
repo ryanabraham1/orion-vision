@@ -9,6 +9,7 @@
   --fill: #f3f3f3;
   --text: #171717;
   --text-2: #5c5c5c;
+  --placeholder: #6b6b6b; /* 5.3:1 on --surface; italic keeps it apart from typed text */
   --primary: #171717;
   --on-primary: #ffffff;
   --ok: #15803d;
@@ -29,6 +30,7 @@
   --core-big: #171717;
   --core-little: #8a8a8a;
   --topbar-h: 0px;
+  --side-w: 264px;
   --row-h: 48px;
   --scrim: rgba(23, 23, 23, 0.45);
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
@@ -46,6 +48,7 @@
     --fill: #1c1c1c;
     --text: #ededed;
     --text-2: #a1a1a1;
+    --placeholder: #8f8f8f;
     --primary: #ededed;
     --on-primary: #0a0a0a;
     --ok: #4ade80;
@@ -76,6 +79,7 @@
   --fill: #1c1c1c;
   --text: #ededed;
   --text-2: #a1a1a1;
+  --placeholder: #8f8f8f;
   --primary: #ededed;
   --on-primary: #0a0a0a;
   --ok: #4ade80;
@@ -180,7 +184,10 @@ p {
   left: 8px;
   top: -64px;
   z-index: 100;
-  padding: 10px 14px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
   border-radius: 8px;
   background: var(--primary);
   color: var(--on-primary);
@@ -194,7 +201,7 @@ p {
 .shell {
   position: relative;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: var(--side-w) minmax(0, 1fr);
   min-height: 100vh;
 }
 /* The sidebar column keeps its surface and divider however tall the page is. */
@@ -202,7 +209,7 @@ p {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
-  width: 248px;
+  width: var(--side-w);
   background: var(--surface);
   border-right: 1px solid var(--hairline);
 }
@@ -228,16 +235,17 @@ p {
 /* logo + REC pill, then the robot/clock status panel */
 .side-top {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  /* The wordmark column is never squeezed; the REC slot to its right is always reserved, so nothing moves when recording starts or stops. */
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
-  gap: 14px 8px;
+  gap: 12px 4px;
 }
 .brand {
   grid-area: 1 / 1;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 10px;
+  padding: 0 0 0 10px;
   min-height: 32px;
   font-size: 15px;
   font-weight: 600;
@@ -249,8 +257,13 @@ p {
 .brand svg rect:not(:first-child) {
   fill: var(--on-primary);
 }
-.side-top .rec-pill {
+.rec-slot {
   grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  min-height: 44px;
 }
 .side-status {
   grid-area: 2 / 1 / 3 / 3;
@@ -341,25 +354,27 @@ p {
 }
 
 .rec-pill {
-  position: relative;
+  /* the anchor is the real 44 px hit area; the bordered pill sits inside it */
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--bad);
-  border-radius: 999px;
+  justify-content: flex-end;
+  min-width: 44px;
+  min-height: 44px;
   color: var(--bad);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
   white-space: nowrap;
 }
-.rec-pill::after {
-  /* 44 px tap target around a 28 px pill */
-  content: '';
-  position: absolute;
-  inset: -8px -4px;
+.rec-pill-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 .rec-pill .mono {
   font-weight: 500;
@@ -368,6 +383,12 @@ p {
 .rec-pill .rec-dot {
   width: 8px;
   height: 8px;
+}
+.rec-pill[data-stale] {
+  color: var(--text-2);
+}
+.rec-pill[data-stale] .rec-dot {
+  background: var(--text-2);
 }
 
 .main {
@@ -483,8 +504,9 @@ p {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .side-top .rec-pill {
+  .side-top .rec-slot {
     flex: none;
+    min-width: 84px;
   }
   .side-top .nav-toggle {
     display: inline-flex;
@@ -538,6 +560,15 @@ p {
     display: none;
   }
 }
+/* the narrowest phones: the logo mark makes room for the status text next to the always-reserved REC slot */
+@media (max-width: 359px) {
+  .brand {
+    display: none;
+  }
+  .side-top {
+    gap: 8px;
+  }
+}
 
 /* page title row: on phones the page's primary action stays beside the title, secondary actions go below */
 @media (max-width: 639px) {
@@ -563,6 +594,30 @@ p {
   }
   .page-head h1 {
     font-size: 22px;
+  }
+}
+
+/* Calibration while capturing: Solve, Print board and Cancel share one row under the title. */
+@media (max-width: 639px) {
+  .page-head.together .page-actions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+  }
+  .page-head.together .ph-secondary,
+  .page-head.together .ph-primary {
+    display: contents;
+  }
+  .page-head.together .ph-primary > .btn {
+    order: -1;
+  }
+  .page-head.together .btn {
+    padding: 0 8px;
+    white-space: normal;
+    line-height: 18px;
+    text-align: center;
   }
 }
 
@@ -661,11 +716,10 @@ p {
   padding: 0;
   border: 0;
   background: none;
+  min-width: 44px;
   color: var(--text);
   font-weight: 500;
   cursor: pointer;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
   font-size: 13px;
   text-align: left;
 }
@@ -878,8 +932,10 @@ p {
   border-color: var(--bad);
 }
 ::placeholder {
-  color: var(--text-2);
-  opacity: 0.85;
+  /* >= 4.5:1 on the input background in both themes; italic tells it apart from a typed value */
+  color: var(--placeholder);
+  opacity: 1;
+  font-style: italic;
 }
 .input:disabled,
 .select:disabled {
@@ -1025,24 +1081,34 @@ input:disabled {
   color: var(--text);
 }
 
-.banner {
+/* The banner floats over the top edge of the page (the slot has no height), so it appearing never pushes the layout down. */
+.banner-slot {
   position: sticky;
   top: var(--topbar-h);
   z-index: 40;
+  height: 0;
+}
+.banner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 16px;
-  padding: 10px clamp(16px, 3vw, 40px);
+  gap: 0 16px;
+  padding: 2px clamp(16px, 3vw, 40px);
   background: var(--primary);
   color: var(--on-primary);
   font-size: 13px;
+  box-shadow: var(--shadow);
 }
 .banner .banner-text {
   flex: 1 1 200px;
 }
 .banner .btn {
-  min-height: 32px;
+  min-height: 28px;
+  padding: 0 12px;
   background: transparent;
   color: inherit;
   border-color: currentColor;
@@ -1096,6 +1162,41 @@ input:disabled {
   padding: 32px 16px;
   text-align: center;
   color: var(--text-2);
+}
+
+/* ---------- disconnected: nothing that was live may still look live ---------- */
+
+.shell[data-stale] .live-dim,
+.shell[data-stale] .card.live > :not(.card-head):not(.stale-tag) {
+  opacity: 0.55;
+}
+.stale-tag {
+  font-weight: 500;
+}
+/* safety net: whatever still carries an "ok" tone (steps, "in use", progress) turns neutral while the data is stale */
+.shell[data-stale] .ok,
+.shell[data-stale] .status.ok,
+.shell[data-stale] .steps li[data-state='done'] .s-state {
+  color: var(--text-2);
+}
+.shell[data-stale] .dot.ok {
+  background: var(--text-2);
+}
+.shell[data-stale] .steps li[data-state='done'] {
+  border-top-color: var(--text-2);
+}
+.shell[data-stale] .progress-fill {
+  background: var(--text-2) !important;
+}
+.video.frozen .freeze {
+  filter: grayscale(1);
+}
+.video.frozen .msg {
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+}
+.video.frozen .msg strong {
+  font-size: 14px;
 }
 
 /* ---------- video / overlays ---------- */
@@ -1321,13 +1422,44 @@ input:disabled {
   margin-left: auto;
 }
 
-/* overview bottom row: cards keep their natural height */
+/* overview bottom row: the three cards stretch to one height; their content (map, rows) absorbs the difference, so there is no dead space */
 .ov-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   margin-top: 24px;
-  align-items: start;
+  align-items: stretch;
+}
+.ov-grid > .card {
+  display: flex;
+  flex-direction: column;
+}
+.ov-grid > .card > .card-head {
+  margin-bottom: 8px;
+}
+.ov-grid > .card > .kv,
+.ov-grid .kv-block > .kv {
+  flex: 1 1 auto;
+  min-height: 40px;
+}
+.ov-grid .kv-block {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  margin-top: 4px;
+}
+.ov-pose {
+  gap: 16px;
+}
+.ov-pose .fm-root {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.ov-pose .fieldmap {
+  flex: 1 1 200px;
+  min-height: 200px;
+  height: auto;
 }
 @media (min-width: 700px) {
   .ov-grid {
@@ -1368,6 +1500,31 @@ input:disabled {
   align-items: center;
   height: 28px;
   font-size: 13px;
+}
+/* one thin vertical bar per core, always visible; the disclosure below has the numbers */
+.core-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  height: 28px;
+}
+.core-strip .cs {
+  flex: 1 1 0;
+  min-width: 3px;
+  max-width: 28px;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 2px;
+  background: var(--fill);
+  overflow: hidden;
+}
+.core-strip .cs.gap {
+  margin-left: 9px;
+}
+.core-strip .cs-fill {
+  display: block;
+  width: 100%;
+  border-radius: 2px 2px 0 0;
 }
 .bar {
   position: relative;
@@ -1506,6 +1663,22 @@ input:disabled {
   overflow-wrap: anywhere;
 }
 
+.src-val {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.src-text {
+  min-width: 0;
+  white-space: nowrap;
+}
+.copy-btn {
+  min-width: 80px;
+}
+
 .cam-name-row {
   display: flex;
   flex-wrap: wrap;
@@ -1578,8 +1751,20 @@ input:disabled {
   }
 }
 .calib-camera {
+  margin-bottom: 16px;
+}
+.calib-camera .field {
   max-width: 320px;
-  margin-bottom: 24px;
+}
+/* reserved: the hint appears and disappears without moving the steps below */
+.calib-lock {
+  min-height: 40px;
+  margin-top: 6px;
+}
+@media (min-width: 560px) {
+  .calib-lock {
+    min-height: 20px;
+  }
 }
 .calib-cols {
   --c1: 2.2fr;
@@ -1681,6 +1866,26 @@ input:disabled {
 .vrow[data-rejected='true'] {
   background: var(--fill);
 }
+.vgroup {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  border-top: 1px solid var(--hairline);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.vtag {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  font-size: 13px;
+}
+.vrow[data-rejected='true'] {
+  align-content: center;
+}
 .vhead {
   height: 28px;
   font-size: 13px;
@@ -1693,17 +1898,7 @@ input:disabled {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.verr {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 10px;
-}
-.views-note {
-  margin-top: 12px;
-  border-top: 1px solid var(--hairline);
-  padding-top: 12px;
-}
+
 .errbars {
   display: flex;
   align-items: flex-end;
@@ -1748,6 +1943,15 @@ table.t tr[data-selected='true'] {
 table.t td.actions {
   text-align: right;
 }
+/* the first column lines up with the card title, the last one with the card's right edge */
+table.t th:first-child,
+table.t td:first-child {
+  padding-left: 0;
+}
+table.t th:last-child,
+table.t td:last-child {
+  padding-right: 0;
+}
 
 /* recordings on phones: one stacked row per recording instead of a table */
 .rec-list {
@@ -1782,7 +1986,7 @@ table.t td.actions {
 }
 .ri-l1 .link {
   min-height: 44px;
-  min-width: 0;
+  min-width: 44px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1809,6 +2013,10 @@ table.t td.actions {
 }
 .rec-banner.active {
   border: 2px solid var(--bad);
+}
+/* Disconnected: the recording state is only the last known one, so no red signal colour */
+.rec-banner.active[data-stale] {
+  border-color: var(--border);
 }
 .rec-main {
   display: flex;
@@ -2021,6 +2229,20 @@ body:has(.dirty-bar) .toasts {
 @media (max-width: 767px), (pointer: coarse) {
   :root {
     --row-h: 56px;
+  }
+  /* inline links get a real 44 px box too */
+  .cam-card .cam-head h2 a.cam-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .cam-card .cam-head {
+    padding-top: 8px;
+    padding-bottom: 4px;
+  }
+  .cam-title {
+    align-items: center;
   }
   .btn,
   .btn.small {

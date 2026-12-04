@@ -4,18 +4,32 @@ import type { Recording, RecordingMeta, Settings } from '../api/types';
 import { fmtBytes, fmtDate, fmtDuration, fmtMb, fmtNum, groupDigits } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle, useMedia } from '../lib/hooks';
 import { useUnsavedGuard } from '../lib/guard';
-import { useLive } from '../state/context';
+import { useLive, useOffline } from '../state/context';
 import { useCameraNames, useRecording } from '../state/recording';
 import { FormScope, RowNum } from '../ui/form';
 import { IconDownload, IconPlay, IconTrash } from '../ui/icons';
 import { DirtyBar } from '../ui/DirtyBar';
 import { ConfirmDialog } from '../ui/Modal';
 import { RecordingBanner } from '../ui/RecordingBanner';
-import { Button, Card, CheckRow, ErrorNotice, InlineError, Kv, Loading, PageHead, Status, TextField } from '../ui/primitives';
+import { Button, Card, CheckRow, ErrorNotice, InlineError, Kv, LinkButton, Loading, OFFLINE_HINT, PageHead, Status, TextField } from '../ui/primitives';
+import { copyText } from '../lib/clipboard';
 import { useToast } from '../ui/Toasts';
 
 function recordingTitle(r: Recording): string {
   return r.match || r.label || r.id;
+}
+
+/** Icon-only download; while disconnected it is a disabled button instead of a dead link. */
+function DownloadLink({ id, label, offline }: { id: string; label: string; offline: boolean }) {
+  return offline ? (
+    <button type="button" className="icon-btn" disabled aria-label={label} title={OFFLINE_HINT}>
+      <IconDownload />
+    </button>
+  ) : (
+    <a className="icon-btn" href={urls.recordingDownload(id)} download aria-label={label}>
+      <IconDownload />
+    </a>
+  );
 }
 
 // ---------- selected recording ----------
@@ -31,13 +45,9 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
   const offsetText = offsetS == null ? null : `${fmtNum(offsetS, 3)} s`;
   const copy = async () => {
     if (!offsetText) return;
-    try {
-      await navigator.clipboard.writeText(fmtNum(offsetS, 3));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copyText(fmtNum(offsetS, 3));
+    setCopied(ok);
+    if (ok) setTimeout(() => setCopied(false), 2000);
   };
   return (
     <>
@@ -88,9 +98,9 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
               ) : (
                 <>
                   <span>Recorded video</span>
-                  <button type="button" className="btn small" onClick={() => setShowVideo(true)} disabled={!file}>
+                  <Button size="sm" onClick={() => setShowVideo(true)} disabled={!file} needsDaemon>
                     <IconPlay /> Load video
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -98,7 +108,7 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
         </div>
         <div className="small muted" style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 20px' }}>
           <span>
-            Started <span className="mono" style={{ color: 'var(--text)' }}>{rec.startedAt ? fmtDate(rec.startedAt) : 'time unknown'}</span>
+            Started <span style={{ color: 'var(--text)' }}>{rec.startedAt ? fmtDate(rec.startedAt) : 'time unknown'}</span>
           </span>
           <span>
             Length <span className="mono" style={{ color: 'var(--text)' }}>{fmtDuration(rec.durationS)}</span>
@@ -124,9 +134,9 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
         ) : (
           <Status tone="warn">No robot clock while recording. Timestamps are local only.</Status>
         )}
-        <a className="btn" href={urls.recordingDownload(rec.id)} download>
+        <LinkButton href={urls.recordingDownload(rec.id)} download needsDaemon>
           Download video and timestamps
-        </a>
+        </LinkButton>
       </Card>
     </>
   );
@@ -186,6 +196,7 @@ export default function Recordings() {
   const camName = useCameraNames();
   const { rec, start, stop, pending, error } = useRecording();
   const phone = useMedia('(max-width: 639px)');
+  const offline = useOffline();
   const status = useLive((s) => s.status);
   const list = useAsync((signal) => api.recordings({ signal }), 'recordings');
   const settings = useAsync((signal) => api.settings({ signal }), 'settings:rec');
@@ -249,7 +260,7 @@ export default function Recordings() {
         title="Recordings"
         sub="Match video with robot timestamps"
         primary={
-          <Button variant="primary" busy={pending} onClick={toggleRecording} disabled={!status}>
+          <Button variant="primary" busy={pending} onClick={toggleRecording} disabled={!status} needsDaemon>
             {active ? 'Stop recording' : 'Start recording'}
           </Button>
         }
@@ -325,10 +336,8 @@ export default function Recordings() {
                       <div className="ri-l3">
                         {r.timeSynced ? <Status tone="ok">Synced</Status> : <Status tone="warn">No robot clock</Status>}
                         <span className="ri-actions">
-                          <a className="icon-btn" href={urls.recordingDownload(r.id)} download aria-label={`Download ${recordingTitle(r)}`}>
-                            <IconDownload />
-                          </a>
-                          <button type="button" className="icon-btn" aria-label={`Delete ${recordingTitle(r)}`} onClick={() => setDel(r)}>
+                          <DownloadLink id={r.id} label={`Download ${recordingTitle(r)}`} offline={offline} />
+                          <button type="button" className="icon-btn" aria-label={`Delete ${recordingTitle(r)}`} disabled={offline} onClick={() => setDel(r)}>
                             <IconTrash />
                           </button>
                         </span>
@@ -364,10 +373,8 @@ export default function Recordings() {
                           <td className="mono">{fmtBytes(r.sizeBytes)}</td>
                           <td>{r.timeSynced ? <Status tone="ok">Synced</Status> : <Status tone="warn">No robot clock</Status>}</td>
                           <td className="actions">
-                            <a className="icon-btn" href={urls.recordingDownload(r.id)} download aria-label={`Download ${recordingTitle(r)}`}>
-                              <IconDownload />
-                            </a>
-                            <button type="button" className="icon-btn" aria-label={`Delete ${recordingTitle(r)}`} onClick={() => setDel(r)}>
+                            <DownloadLink id={r.id} label={`Download ${recordingTitle(r)}`} offline={offline} />
+                            <button type="button" className="icon-btn" aria-label={`Delete ${recordingTitle(r)}`} disabled={offline} onClick={() => setDel(r)}>
                               <IconTrash />
                             </button>
                           </td>

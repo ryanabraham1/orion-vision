@@ -1,13 +1,13 @@
 import type { Camera, CameraStatus, Status } from '../api/types';
 import { fmtAgo, fmtMb, fmtMode, fmtNum, fmtOffset, fmtUs } from '../lib/format';
 import { useDocumentTitle } from '../lib/hooks';
-import { useLatestPose, useLive } from '../state/context';
+import { useLatestPose, useLive, useOffline } from '../state/context';
 import { useCameras, useSettings } from '../state/data';
 import { useRecording } from '../state/recording';
 import { FieldMap } from '../ui/FieldMap';
 import { Preview } from '../ui/Preview';
 import { RecordingBanner } from '../ui/RecordingBanner';
-import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, Loading, PageHead, Status as StatusLabel } from '../ui/primitives';
+import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status as StatusLabel } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { href } from '../lib/route';
 
@@ -38,11 +38,14 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
   const total = s.latencyMs.total;
   const synced = status?.nt.timeSynced ?? false;
   const device = cam.device.name || cam.config.lastDevice?.name || '';
-  const state = poseState(s);
+  const offline = useOffline();
+  // While disconnected nothing here is known to be current: neutral tones, no green, one stale label instead of the state headline.
+  const state = offline ? { tone: 'neutral' as Tone, text: '' } : poseState(s);
+  const tone = (t: Tone | 'rec'): Tone | 'rec' => (offline ? 'neutral' : t);
   const notes = [...(s.error ? [s.error] : []), ...(s.warnings ?? [])];
   const mode = fmtMode(s.mode ?? cam.config.mode);
   return (
-    <section className="card flush cam-card" data-tone={state.tone} aria-label={`Camera ${s.nickname}`}>
+    <section className="card flush cam-card" data-tone={state.tone} data-stale={offline || undefined} aria-label={`Camera ${s.nickname}`}>
       <div className="cam-head">
         <div className="cam-title">
           <h2>
@@ -60,15 +63,15 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
       <div className="cam-body">
         <div className="cam-status">
           <div className="cam-state" aria-label="Pose state">
-            <StatusLabel tone={state.tone}>{state.text}</StatusLabel>
+            {offline ? <StaleTag /> : <StatusLabel tone={state.tone}>{state.text}</StatusLabel>}
           </div>
-          <div className="cam-flags" aria-label="Camera state">
-            {s.calibrated ? <StatusLabel tone="ok">Calibrated</StatusLabel> : <StatusLabel tone="warn">Not calibrated</StatusLabel>}
-            {synced ? <StatusLabel tone="ok">Time synced</StatusLabel> : <StatusLabel tone="warn">Time not synced</StatusLabel>}
-            {recordingThis && <StatusLabel tone="rec">Recording</StatusLabel>}
-            {s.timestampSource === 'dequeue' && <StatusLabel tone="warn">Timestamps from dequeue</StatusLabel>}
+          <div className="cam-flags live-dim" aria-label="Camera state">
+            {s.calibrated ? <StatusLabel tone={tone('ok')}>Calibrated</StatusLabel> : <StatusLabel tone={tone('warn')}>Not calibrated</StatusLabel>}
+            {synced ? <StatusLabel tone={tone('ok')}>Time synced</StatusLabel> : <StatusLabel tone={tone('warn')}>Time not synced</StatusLabel>}
+            {recordingThis && <StatusLabel tone={tone('rec')}>Recording</StatusLabel>}
+            {s.timestampSource === 'dequeue' && <StatusLabel tone={tone('warn')}>Timestamps from dequeue</StatusLabel>}
           </div>
-          {notes.length > 0 && (
+          {notes.length > 0 && !offline && (
             <ul className="cam-notes">
               {notes.map((w) => (
                 <li key={w}>{w}</li>
@@ -76,7 +79,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             </ul>
           )}
         </div>
-        <div className="metrics">
+        <div className="metrics live-dim">
           <div className="metric">
             <div className="big">{fmtNum(s.fps, 1)}</div>
             <div className="cap">fps, {s.droppedFrames} dropped</div>
@@ -90,7 +93,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             <div className="cap">tags in view</div>
           </div>
         </div>
-        <div className="latency">
+        <div className="latency live-dim">
           <div className="small muted latency-head">
             <span>Latency, mid-exposure to robot</span>
             <span className="mono">p99 {fmtNum(s.latencyP99Ms, 1)} ms</span>
@@ -118,9 +121,10 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
 function PoseCard() {
   const latest = useLatestPose();
   const settings = useSettings();
+  const offline = useOffline();
   const p = latest?.pose;
   return (
-    <Card title="Robot pose" stack>
+    <Card title="Robot pose" stack live className="ov-pose">
       <FieldMap layout={settings.data?.fieldLayout} pose={p ?? null} />
       <div className="pose-vals" aria-live="off">
         <div>
@@ -137,7 +141,9 @@ function PoseCard() {
         </div>
       </div>
       <div className="small muted">
-        {p
+        {offline
+          ? 'No connection to the coprocessor, so the robot pose is unknown.'
+          : p
           ? `${p.multiTag ? 'Multi-tag' : 'Single tag'}, ${p.tagsUsed} ${p.tagsUsed === 1 ? 'tag' : 'tags'}, ${fmtNum(p.reprojErrorPx, 2)} px reprojection error`
           : 'No valid pose right now. The robot needs to see a tag from a calibrated camera.'}
       </div>
@@ -167,6 +173,8 @@ function TimeSyncCard({ status }: { status: Status | null }) {
   return (
     <Card
       title="Time sync"
+      live
+      className="ov-sync"
       aside={
         status ? (
           status.nt.timeSynced ? (
@@ -208,6 +216,13 @@ export function CpuLoad({ load, freqMHz }: { load: number[]; freqMHz: number[] }
         <span className="bar-tick" aria-hidden="true" style={{ left: `${max}%` }} />
       </div>
       <div className="small muted">Marker: busiest core, {busiest} at {max}%</div>
+      <div className="core-strip" role="img" aria-label={`Load per core: ${pcts.map((p, i) => `${names[i]} ${p} percent`).join(', ')}`}>
+        {pcts.map((pct, i) => (
+          <span key={names[i]} className={`cs ${i === bigFrom ? 'gap' : ''}`} title={`${names[i]}: ${pct}%`}>
+            <span className="cs-fill" style={{ height: `${Math.max(pct, 3)}%`, background: i >= bigFrom ? 'var(--core-big)' : 'var(--core-little)' }} />
+          </span>
+        ))}
+      </div>
       <Disclosure closedLabel="Show cores" openLabel="Hide cores">
         <div className="cores">
           {pcts.map((pct, i) => (
@@ -237,7 +252,7 @@ function SystemCard({ status }: { status: Status | null }) {
   }
   const sys = status.system;
   return (
-    <Card title="System" className="ov-system">
+    <Card title="System" className="ov-system" live>
       <CpuLoad load={sys.cpuLoad} freqMHz={sys.cpuFreqMHz} />
       <div className="kv-block">
         <Kv k="Memory">
@@ -277,7 +292,7 @@ export default function Overview() {
         title="Overview"
         sub={cameras ? `Live status of ${configured.length === 1 ? 'the camera' : `${configured.length} cameras`} and the coprocessor` : 'Live status of the cameras and the coprocessor'}
         primary={
-          <Button variant="primary" busy={pending} onClick={toggle} disabled={!status}>
+          <Button variant="primary" busy={pending} onClick={toggle} disabled={!status} needsDaemon>
             {rec?.active ? 'Stop recording' : 'Start recording'}
           </Button>
         }
@@ -295,7 +310,10 @@ export default function Overview() {
       ) : configured.length === 0 ? (
         <Card>
           <div className="empty">
-            No camera is set up yet. <a href={href('cameras')} style={{ textDecoration: 'underline', color: 'var(--text)' }}>Set up a camera</a>
+            No camera is set up yet.
+            <div style={{ marginTop: 12 }}>
+              <LinkButton href={href('cameras')}>Set up a camera</LinkButton>
+            </div>
           </div>
         </Card>
       ) : (

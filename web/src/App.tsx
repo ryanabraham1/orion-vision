@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import { ConnectionBanner, LeaveGuard, Sidebar } from './Layout';
 import { useRoute } from './lib/route';
-import { LiveProvider } from './state/context';
+import { LiveProvider, useOffline } from './state/context';
 import type { LiveStore } from './state/live';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { Loading } from './ui/primitives';
@@ -17,6 +17,7 @@ function Shell() {
   const route = useRoute();
   const mainRef = useRef<HTMLElement>(null);
   const first = useRef(true);
+  const offline = useOffline();
   useEffect(() => {
     // Move focus to the page on navigation so keyboard and screen reader users land on the new content.
     if (first.current) {
@@ -32,7 +33,7 @@ function Shell() {
         Skip to content
       </a>
       <LeaveGuard />
-      <div className="shell">
+      <div className="shell" data-stale={offline || undefined}>
         <Sidebar page={route.page} />
         <div className="content">
           <ConnectionBanner />

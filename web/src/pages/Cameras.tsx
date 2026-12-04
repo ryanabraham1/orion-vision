@@ -2,17 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
 import type { Camera, CameraConfig, Control, VideoMode } from '../api/types';
 import { deepEqual, diffPatch, setPath } from '../lib/diff';
-import { fmtMode, fmtNum } from '../lib/format';
+import { fmtMode, fmtNum, middleTruncate } from '../lib/format';
 import { useDocumentTitle } from '../lib/hooks';
 import { href, navigate } from '../lib/route';
 import { useUnsavedGuard } from '../lib/guard';
-import { useLive } from '../state/context';
+import { useLive, useOffline } from '../state/context';
 import { useCameras } from '../state/data';
 import { FormScope, NumInput, RowCheck, RowNum, RowSelect, RowText } from '../ui/form';
 import { ConfirmDialog } from '../ui/Modal';
 import { Preview } from '../ui/Preview';
 import { DirtyBar } from '../ui/DirtyBar';
-import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, Loading, PageHead, Status } from '../ui/primitives';
+import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status } from '../ui/primitives';
+import { CopyButton } from '../ui/CopyButton';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -71,7 +72,9 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
     }, delay);
   };
   const inputId = `ctl-${c.id}`;
-  const statusText = c.inactive ? 'Off while automatic mode is on' : status?.state === 'saving' ? 'Applying…' : status?.state === 'ok' ? 'Applied' : status?.state === 'error' ? status.message : '';
+  const offline = useOffline();
+  const off = c.inactive || offline; // controls are applied on the daemon: nothing to adjust while disconnected
+  const statusText = offline ? 'Needs a connection' : c.inactive ? 'Off while automatic mode is on' : status?.state === 'saving' ? 'Applying…' : status?.state === 'ok' ? 'Applied' : status?.state === 'error' ? status.message : '';
   const note = (
     <span className={`small ${status?.state === 'error' ? 'bad' : 'muted'}`} aria-live="polite" style={{ marginLeft: 8 }}>
       {statusText}
@@ -86,7 +89,7 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
             {c.name}
             {note}
           </span>
-          <input id={inputId} type="checkbox" checked={local !== 0} disabled={c.inactive} onChange={(e) => change(e.target.checked ? 1 : 0, 0)} />
+          <input id={inputId} type="checkbox" checked={local !== 0} disabled={off} onChange={(e) => change(e.target.checked ? 1 : 0, 0)} />
         </label>
       ) : c.type === 'menu' ? (
         <Field
@@ -99,7 +102,7 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
           htmlFor={inputId}
         >
           {({ id }) => (
-            <select id={id} className="select" value={String(local)} disabled={c.inactive} onChange={(e) => change(Number(e.target.value), 0)}>
+            <select id={id} className="select" value={String(local)} disabled={off} onChange={(e) => change(Number(e.target.value), 0)}>
               {(c.menu ?? []).map((m) => (
                 <option key={m.value} value={String(m.value)}>
                   {m.label}
@@ -117,7 +120,7 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
             </label>
             <span className="mono">{display}</span>
           </div>
-          <input id={inputId} type="range" min={c.min} max={c.max} step={c.step || 1} value={local} disabled={c.inactive} onChange={(e) => change(Number(e.target.value), 250)} />
+          <input id={inputId} type="range" min={c.min} max={c.max} step={c.step || 1} value={local} disabled={off} onChange={(e) => change(Number(e.target.value), 250)} />
         </>
       )}
     </div>
@@ -141,6 +144,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [controls, setControls] = useState<Control[]>(cam.controls);
   const [ctlStatus, setCtlStatus] = useState<Record<string, CtrlStatus>>({});
+  const offline = useOffline();
   const [confirmForget, setConfirmForget] = useState(false);
   const [forgetError, setForgetError] = useState<string | undefined>(undefined);
 
@@ -224,7 +228,9 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                 {({ id, describedBy, invalid: inv }) => <input id={id} className="input" value={draft.nickname} aria-describedby={describedBy} aria-invalid={inv || undefined} onChange={(e) => set(['nickname'], e.target.value)} />}
               </Field>
             </div>
-            <div className="cam-calibrated">{status.calibrated ? <Status tone="ok">Calibrated for {fmtRes(status.mode ?? draft.mode)}</Status> : <Status tone="warn">Not calibrated for this resolution</Status>}</div>
+            <div className="cam-calibrated">
+              {offline ? <StaleTag /> : status.calibrated ? <Status tone="ok">Calibrated for {fmtRes(status.mode ?? draft.mode)}</Status> : <Status tone="warn">Not calibrated for this resolution</Status>}
+            </div>
           </div>
 
           <Preview camera={cam.id} streaming={status.streaming} offlineReason={status.error ?? (status.connected ? null : 'Camera disconnected')} scale={draft.stream.scale} fps={Math.min(30, draft.stream.maxFps)} className="cam-edit-video" label="Live camera view" tagDistance>
@@ -285,7 +291,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
             <RowNum label="Max ambiguity" value={p.maxAmbiguity} min={0} max={1} decimals={3} onChange={(v) => set(['pose', 'maxAmbiguity'], v)} />
             <RowNum label="Max tag distance (m)" value={p.maxTagDistanceM} min={0.1} max={100} decimals={2} onChange={(v) => set(['pose', 'maxTagDistanceM'], v)} />
           </Card>
-          <Card title="Timing">
+          <Card title="Timing" live>
             <Kv k="Timestamp source" ui>
               {status.timestampSource === 'kernel' ? 'Kernel, start of frame' : 'Dequeue time (estimated)'}
             </Kv>
@@ -352,12 +358,19 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
           </Card>
           <Card title="Camera" stack>
             <RowCheck label="Enabled" checked={draft.enabled} onChange={(v) => set(['enabled'], v)} />
-            <Kv k="Source">{draft.source}</Kv>
+            <Kv k="Source">
+              <span className="src-val">
+                <span className="mono src-text" title={draft.source}>
+                  {middleTruncate(draft.source)}
+                </span>
+                <CopyButton text={draft.source} what="source" />
+              </span>
+            </Kv>
             <Kv k="Device" ui>
               {cam.device.name || '—'}
             </Kv>
             <div>
-              <Button variant="danger" onClick={() => setConfirmForget(true)}>
+              <Button variant="danger" needsDaemon onClick={() => setConfirmForget(true)}>
                 Forget this camera
               </Button>
             </div>
@@ -419,7 +432,7 @@ function SetupCard({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => void
       </Field>
       <InlineError error={error} />
       <div>
-        <Button variant="primary" onClick={enable} busy={busy} disabled={!ok}>
+        <Button variant="primary" onClick={enable} busy={busy} disabled={!ok} needsDaemon>
           Set up camera
         </Button>
       </div>
@@ -449,16 +462,16 @@ export default function Cameras({ routeId }: { routeId?: string }) {
         sub="Video, exposure and mounting for each camera"
         primary={
           sel && sel.config.enabled ? (
-            <a className="btn primary" href={href('calibration', sel.id)}>
+            <LinkButton variant="primary" href={href('calibration', sel.id)}>
               Calibrate
-            </a>
+            </LinkButton>
           ) : undefined
         }
       >
         {sel && sel.config.enabled && (
-          <a className="btn" href={urls.snapshot(sel.id, true)} download={`${sel.status.nickname || sel.id}.jpg`} aria-disabled={!sel.status.streaming || undefined}>
+          <LinkButton href={urls.snapshot(sel.id, true)} download={`${sel.status.nickname || sel.id}.jpg`} disabled={!sel.status.streaming} needsDaemon>
             Snapshot
-          </a>
+          </LinkButton>
         )}
       </PageHead>
       {error && !cameras ? (
@@ -485,7 +498,7 @@ export default function Cameras({ routeId }: { routeId?: string }) {
                   <span className="t1">
                     <span>{configured ? c.config.nickname : 'New camera found'}</span>
                     {configured ? (
-                      <span className="num">{fmtNum(live.fps, 1)} fps</span>
+                      <span className="num live-dim">{fmtNum(live.fps, 1)} fps</span>
                     ) : (
                       <span className="warn small">Not set up</span>
                     )}

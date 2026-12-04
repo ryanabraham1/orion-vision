@@ -1,5 +1,6 @@
 import { useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { errorMessage } from '../api/client';
+import { useOffline, useStale } from '../state/context';
 import { IconChevron } from './icons';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'rec' | 'neutral';
@@ -18,6 +19,17 @@ export function Status({ tone, children }: { tone: Tone; children: ReactNode }) 
   );
 }
 
+/** Neutral "Stale · last update 12 s ago" label that replaces status chips while the connection is down. */
+export function StaleTag() {
+  const { text } = useStale();
+  return (
+    <span className="status neutral stale-tag" role="status">
+      <StatusDot tone="neutral" />
+      <span>{text}</span>
+    </span>
+  );
+}
+
 export function Spinner({ label }: { label?: string }) {
   return (
     <span role="status" aria-label={label ?? 'Loading'} className="spinner" />
@@ -28,35 +40,49 @@ type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'secondary' | 'danger';
   size?: 'md' | 'sm';
   busy?: boolean;
+  /** The action talks to the daemon: disabled while the connection is down. */
+  needsDaemon?: boolean;
 };
 
-export function Button({ variant = 'secondary', size = 'md', busy, className, children, disabled, type = 'button', ...rest }: BtnProps) {
+export const OFFLINE_HINT = 'Not available while disconnected from the coprocessor';
+
+export function Button({ variant = 'secondary', size = 'md', busy, needsDaemon, className, children, disabled, type = 'button', title, ...rest }: BtnProps) {
+  const offline = useOffline() && !!needsDaemon;
   const cls = ['btn', variant === 'primary' ? 'primary' : '', variant === 'danger' ? 'danger' : '', size === 'sm' ? 'small' : '', className ?? '']
     .filter(Boolean)
     .join(' ');
   return (
-    <button type={type} className={cls} disabled={disabled || busy} aria-busy={busy || undefined} {...rest}>
+    <button type={type} className={cls} disabled={disabled || busy || offline} aria-busy={busy || undefined} title={offline ? OFFLINE_HINT : title} {...rest}>
       {busy && <span aria-hidden="true" className="spinner" />}
       {children}
     </button>
   );
 }
 
-export function LinkButton({ href, variant = 'secondary', children, ...rest }: { href: string; variant?: 'primary' | 'secondary'; children: ReactNode } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>) {
+/** A link styled as a button. `disabled` (or `needsDaemon` while offline) makes it inert: no href, aria-disabled, out of the tab order. */
+export function LinkButton({ href, variant = 'secondary', children, disabled, needsDaemon, className = '', title, ...rest }: { href: string | undefined; variant?: 'primary' | 'secondary'; children: ReactNode; disabled?: boolean; needsDaemon?: boolean } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, 'href'>) {
+  const offline = useOffline() && !!needsDaemon;
+  const off = disabled || offline;
   return (
-    <a href={href} className={`btn ${variant === 'primary' ? 'primary' : ''}`} {...rest}>
+    <a href={off ? undefined : href} role={off ? 'link' : undefined} aria-disabled={off || undefined} title={offline ? OFFLINE_HINT : title} className={`btn ${variant === 'primary' ? 'primary' : ''} ${className}`.trim()} {...rest}>
       {children}
     </a>
   );
 }
 
-export function Card({ title, aside, children, className = '', flush = false, stack = false, ...rest }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string; flush?: boolean; stack?: boolean } & Omit<React.HTMLAttributes<HTMLElement>, 'title'>) {
+/**
+ * `live` marks a card that shows data streamed from the daemon: while the connection is down its
+ * content is dimmed (CSS, `.shell[data-stale]`) and `aside` is replaced by the neutral stale label.
+ */
+export function Card({ title, aside, children, className = '', flush = false, stack = false, live = false, ...rest }: { title?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string; flush?: boolean; stack?: boolean; live?: boolean } & Omit<React.HTMLAttributes<HTMLElement>, 'title'>) {
+  const offline = useOffline();
+  const stale = live && offline;
   return (
-    <section className={`card ${flush ? 'flush' : ''} ${stack ? 'stack' : ''} ${className}`} {...rest}>
-      {(title || aside) && (
+    <section className={`card ${flush ? 'flush' : ''} ${stack ? 'stack' : ''} ${live ? 'live' : ''} ${className}`} data-stale={stale || undefined} {...rest}>
+      {(title || aside || stale) && (
         <div className="card-head">
           {title && <h2>{title}</h2>}
-          {aside}
+          {stale ? <StaleTag /> : aside}
         </div>
       )}
       {children}
@@ -77,9 +103,9 @@ export function Kv({ k, children, ui }: { k: ReactNode; children: ReactNode; ui?
  * Page title row. `primary` is the page's one main action: it stays in the title row on phones,
  * while `children` (secondary actions) drop to their own row below.
  */
-export function PageHead({ title, sub, children, primary }: { title: ReactNode; sub?: ReactNode; children?: ReactNode; primary?: ReactNode }) {
+export function PageHead({ title, sub, children, primary, together = false }: { title: ReactNode; sub?: ReactNode; children?: ReactNode; primary?: ReactNode; /** On phones keep primary and secondary actions in one row below the title instead of splitting them. */ together?: boolean }) {
   return (
-    <header className="page-head">
+    <header className={`page-head ${together ? 'together' : ''}`}>
       <div className="ph-title">
         <h1>{title}</h1>
         {sub && <div className="sub">{sub}</div>}

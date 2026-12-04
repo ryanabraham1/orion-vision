@@ -10,6 +10,8 @@ export type LiveState = {
   logs: LogLine[];
   /** Wall-clock ms when `recording` last arrived (for smooth duration counting). */
   recordingAt: number;
+  /** Wall-clock ms of the last `status` event (0 = none yet). Drives the "Stale · last update Ns ago" labels. */
+  lastUpdateAt: number;
 };
 
 const MAX_LOGS = 1000;
@@ -27,6 +29,7 @@ export class LiveStore {
     calibration: {},
     logs: [],
     recordingAt: 0,
+    lastUpdateAt: 0,
   };
   private listeners = new Set<() => void>();
   private frames = new Map<string, FrameResult>();
@@ -115,10 +118,12 @@ export class LiveStore {
 
   handle(e: ServerEvent) {
     switch (e.event) {
-      case 'status':
+      case 'status': {
         // `status` carries the recording state too (4 Hz), so it keeps `recording` fresh as well.
-        this.set({ status: e.data, recording: e.data.recording, recordingAt: Date.now() });
+        const at = Date.now();
+        this.set({ status: e.data, recording: e.data.recording, recordingAt: at, lastUpdateAt: at });
         break;
+      }
       case 'recording':
         this.set({ recording: e.data, recordingAt: Date.now() });
         break;

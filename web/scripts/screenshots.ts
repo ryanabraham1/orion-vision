@@ -1,7 +1,8 @@
-// Headless-Chromium screenshots of every page, light and dark, against the mock daemon serving the
-// production build. `npm run build && npm run screenshots` -> web/screenshots/*.png
+// Headless-Chromium screenshots of every page and state, light and dark, against the mock daemon serving the
+// production build. `npm run build && npm run screenshots` -> web/screenshots/*.png (the folder is emptied first,
+// so nothing stale survives).
 import { chromium, type Browser, type Page } from 'playwright-core';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { startMockServer } from '../mock/server';
@@ -9,6 +10,7 @@ import type { MockDaemon } from '../mock/daemon';
 
 const OUT = resolve(import.meta.dirname, '../screenshots');
 const DIST = resolve(import.meta.dirname, '../dist');
+rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
 function chromePath(): string {
@@ -24,6 +26,7 @@ function chromePath(): string {
 }
 
 const CAM = 'usb-0:1.2';
+const enc = encodeURIComponent(CAM);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function shot(page: Page, name: string, theme: string, full = true) {
@@ -52,87 +55,113 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     page.on('console', (m) => m.type() === 'error' && errors.push(`console(${width}): ${m.text()}`));
     return { ctx, page };
   };
+  /** Takes the daemon away (after the page has loaded), waits for the banner and shoots; the daemon is back afterwards. */
+  const offline = async (page: Page, name: string, full: boolean) => {
+    await sleep(1200); // let a frame arrive so the preview has something to freeze
+    await page.evaluate(() => fetch('/mock/offline?ms=60000'));
+    await page.waitForSelector('text=Disconnected from coprocessor', { timeout: 15_000 });
+    await sleep(2200); // the stale counter runs
+    await shot(page, name, theme, full);
+    daemon.downUntil = 0;
+  };
+  const visit = async (page: Page, hash: string, ready: string, settle = 1500) => {
+    await page.goto(`${base}/${hash}`);
+    await page.waitForSelector(ready, { timeout: 20_000 });
+    await sleep(settle);
+  };
 
   console.log(`[${theme}]`);
 
   // ---- desktop 1360 ----
   {
     const { ctx, page } = await context(1360, 900);
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(2200);
+    await visit(page, '#/', '.cam-card', 2200);
     await shot(page, 'overview', theme);
+    await offline(page, 'overview-disconnected', false);
+    await sleep(3500); // back online
 
-    await page.goto(`${base}/#/cameras/${encodeURIComponent(CAM)}`);
-    await page.waitForSelector('.cam-edit-video');
-    await sleep(1800);
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1800);
     await shot(page, 'cameras', theme);
+    await offline(page, 'cameras-disconnected', true);
+    await sleep(3500);
+    // forget-camera confirmation
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1000);
+    await page.getByRole('button', { name: 'Forget this camera' }).click();
+    await page.getByRole('alertdialog').waitFor();
+    await shot(page, 'cameras-forget-dialog', theme, false);
+    await page.keyboard.press('Escape');
     // unsaved changes: the bar sticks to the bottom of the viewport while the page scrolls
     await page.getByLabel('Max tag distance (m)').fill('7.5');
     await page.evaluate(() => window.scrollTo(0, 420));
     await shot(page, 'cameras-dirty', theme, false);
     await page.getByRole('button', { name: 'Discard' }).click();
-    await page.getByRole('button', { name: /Advanced detection/ }).click();
-    await page.evaluate(() => window.scrollTo(0, 300));
+    // advanced detection: scroll to the disclosure, open it and shoot that part of the page
+    const adv = page.getByRole('button', { name: /Advanced detection/ });
+    await adv.scrollIntoViewIfNeeded();
+    await adv.click();
+    await page.getByLabel('Detector threads').scrollIntoViewIfNeeded();
     await shot(page, 'cameras-advanced', theme, false);
 
-    await page.goto(`${base}/#/calibration/${encodeURIComponent(CAM)}`);
-    await page.waitForSelector('text=Calibration board');
+    await visit(page, `#/calibration/${enc}`, 'text=Calibration board', 800);
     await shot(page, 'calibration-setup', theme);
     await page.getByRole('button', { name: 'Start calibration' }).click();
     await page.waitForSelector('.calib-video');
+    await sleep(1200);
+    await shot(page, 'calibration-solve-disabled', theme, false); // primary button disabled: no views yet
     addCap(13);
     await sleep(2500);
     await shot(page, 'calibration-capture', theme);
+    await offline(page, 'calibration-disconnected', true);
+    await sleep(3500);
     await page.getByRole('button', { name: /^Solve with/ }).click();
     await page.waitForSelector('text=Accept and save', { timeout: 10_000 });
     await shot(page, 'calibration-result', theme);
     await page.getByRole('button', { name: 'Discard' }).click();
+    await page.getByRole('alertdialog').waitFor();
+    await shot(page, 'calibration-discard-dialog', theme, false);
     await page.getByRole('button', { name: 'Discard result' }).click();
 
     await post(page, '/api/v1/recording/start', { label: 'qm42' });
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(3200);
+    await visit(page, '#/', '.cam-card', 3200);
     await shot(page, 'overview-recording', theme);
-    await page.goto(`${base}/#/recordings`);
-    await page.waitForSelector('text=Saved recordings');
-    await sleep(2200);
+    await visit(page, '#/recordings', 'text=Saved recordings', 2200);
     await shot(page, 'recordings', theme);
+    await offline(page, 'recordings-disconnected', true);
+    await sleep(3500);
     await post(page, '/api/v1/recording/stop');
     await sleep(800);
     await shot(page, 'recordings-idle', theme);
+    await page.getByRole('button', { name: /^Delete / }).first().click();
+    await page.getByRole('alertdialog').waitFor();
+    await shot(page, 'recordings-delete-dialog', theme, false);
+    await page.keyboard.press('Escape');
 
-    await page.goto(`${base}/#/settings`);
-    await page.waitForSelector('text=Field layout');
-    await sleep(1000);
+    await visit(page, '#/settings', 'text=Field layout', 1000);
     await shot(page, 'settings', theme);
-
-    // Outage banner.
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(800);
-    await page.evaluate(() => fetch('/mock/offline?ms=60000'));
-    await page.waitForSelector('text=Disconnected from coprocessor', { timeout: 15_000 });
-    await shot(page, 'overview-disconnected', theme, false);
-    daemon.downUntil = 0;
+    await page.getByRole('button', { name: 'Reboot device' }).click();
+    await page.getByRole('alertdialog').waitFor();
+    await shot(page, 'settings-reboot-dialog', theme, false);
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Team number').fill('254');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shot(page, 'settings-dirty', theme, false);
+    await page.getByRole('link', { name: 'Cameras' }).click();
+    await page.getByRole('alertdialog', { name: 'Leave without saving?' }).waitFor();
+    await shot(page, 'leave-guard-dialog', theme, false);
+    await page.getByRole('button', { name: 'Keep editing' }).click();
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await offline(page, 'settings-disconnected', true);
     await ctx.close();
   }
 
   // ---- tablet 820 ----
   {
     const { ctx, page } = await context(820, 1100);
-    await page.goto(`${base}/#/recordings`);
-    await page.waitForSelector('text=Saved recordings');
-    await sleep(1500);
+    await visit(page, '#/recordings', 'text=Saved recordings');
     await shot(page, 'tablet-recordings', theme);
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(1500);
+    await visit(page, '#/', '.cam-card');
     await shot(page, 'tablet-overview', theme);
-    await page.goto(`${base}/#/cameras/${encodeURIComponent(CAM)}`);
-    await page.waitForSelector('.cam-edit-video');
-    await sleep(1200);
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1200);
     await shot(page, 'tablet-cameras', theme);
     await ctx.close();
   }
@@ -140,31 +169,24 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
   // ---- phone 390 ----
   {
     const { ctx, page } = await context(390, 844, 2);
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card', { timeout: 20_000 });
-    await sleep(2000);
+    await visit(page, '#/', '.cam-card', 2000);
     await shot(page, 'phone-overview', theme);
     await page.getByRole('button', { name: 'Menu' }).click();
     await shot(page, 'phone-menu', theme, false);
     await page.keyboard.press('Escape');
-    await page.goto(`${base}/#/cameras/${encodeURIComponent(CAM)}`);
-    await page.waitForSelector('.cam-edit-video');
-    await sleep(1500);
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1500);
     await shot(page, 'phone-cameras', theme);
     await page.getByLabel('Max tag distance (m)').fill('7.5');
     await page.evaluate(() => window.scrollTo(0, 700));
     await shot(page, 'phone-cameras-dirty', theme, false);
     await page.getByRole('button', { name: 'Discard' }).click();
-    await page.goto(`${base}/#/recordings`);
-    await page.waitForSelector('text=Saved recordings');
-    await sleep(1200);
+    await offline(page, 'phone-cameras-disconnected', false);
+    await sleep(3500);
+    await visit(page, '#/recordings', 'text=Saved recordings', 1200);
     await shot(page, 'phone-recordings', theme);
-    await page.goto(`${base}/#/settings`);
-    await page.waitForSelector('text=Field layout');
-    await sleep(800);
+    await visit(page, '#/settings', 'text=Field layout', 800);
     await shot(page, 'phone-settings', theme);
-    await page.goto(`${base}/#/calibration/${encodeURIComponent(CAM)}`);
-    await page.waitForSelector('text=Calibration board');
+    await visit(page, `#/calibration/${enc}`, 'text=Calibration board', 300);
     await page.getByRole('button', { name: 'Start calibration' }).click();
     await page.waitForSelector('.calib-video');
     addCap(11);
@@ -173,32 +195,30 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.getByRole('button', { name: 'Cancel', exact: true }).first().click();
     await page.getByRole('button', { name: 'Cancel calibration' }).click();
     await post(page, '/api/v1/recording/start', { label: 'qm43' });
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(3200);
+    await visit(page, '#/', '.cam-card', 3200);
     await shot(page, 'phone-overview-recording', theme, false);
     await post(page, '/api/v1/recording/stop');
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(800);
-    await page.evaluate(() => fetch('/mock/offline?ms=60000'));
-    await page.waitForSelector('text=Disconnected from coprocessor', { timeout: 15_000 });
-    await shot(page, 'phone-overview-disconnected', theme, false);
-    daemon.downUntil = 0;
+    await visit(page, '#/', '.cam-card', 800);
+    await offline(page, 'phone-overview-disconnected', false);
     await ctx.close();
   }
 
   // ---- phone 320 ----
   {
     const { ctx, page } = await context(320, 700, 2);
-    await page.goto(`${base}/#/recordings`);
-    await page.waitForSelector('text=Saved recordings');
-    await sleep(1500);
+    await visit(page, '#/recordings', 'text=Saved recordings');
     await shot(page, 'phone320-recordings', theme);
-    await page.goto(`${base}/#/`);
-    await page.waitForSelector('.cam-card');
-    await sleep(2000);
+    await visit(page, '#/', '.cam-card', 2000);
     await shot(page, 'phone320-overview', theme);
+    await visit(page, `#/calibration/${enc}`, 'text=Calibration board', 300);
+    await page.getByRole('button', { name: 'Start calibration' }).click();
+    await page.waitForSelector('.calib-video');
+    addCap(11);
+    await sleep(2200);
+    await shot(page, 'phone320-calibration-capture', theme);
+    await post(page, '/api/v1/recording/start', { label: 'qm44' });
+    await visit(page, '#/', '.cam-card', 2500);
+    await shot(page, 'phone320-overview-recording', theme, false);
     await ctx.close();
   }
 

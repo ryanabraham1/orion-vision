@@ -35,8 +35,8 @@ served from any path and on a robot network with no internet. Output is about 47
 | `npm test` | Vitest + Testing Library against the in-process mock daemon. |
 | `npm run lint` | ESLint (typescript-eslint, react-hooks, jsx-a11y). |
 | `npm run typecheck` | `tsc --noEmit`. |
-| `npm run screenshots` | Build first. Headless Chrome shoots every page, light and dark (desktop 1360, tablet 820, phone 390 and 320, dirty bar, phone menu, recording, calibration capture, outage), into `screenshots/`. |
-| `npm run check:layout` | Build first. Chromium at 320/390/768/1024/1360 px, light and dark: no page scrolls sideways, 44 px tap targets below 768 px, the unsaved bar is stuck to the viewport bottom, text contrast tokens, the outage banner appears within 2.5 s. Exits 1 on any failure. |
+| `npm run screenshots` | Build first. Headless Chrome shoots every page and state, light and dark (desktop 1360, tablet 820, phone 390 and 320; dirty bars, dialogs, leave guard, disabled button, recording, calibration capture/result, disconnected on every page), into `screenshots/` (emptied first). |
+| `npm run check:layout` | Build first (about 10 min). Chromium at 320/390/768/1024/1360 px, light and dark, every page and state: no sideways scroll; at 320/390 px every interactive element (a, button, input, select, textarea, label-wrapped checkboxes, REC pill) has a real >= 44 px box; unsaved bar stuck to the viewport bottom; disconnected state (floating banner, stale labels, dimmed cards, no green, frozen previews, disabled actions, nothing shifts); contrast of text tokens and placeholders; Tab order and visible focus on every page; focus trap / Esc / focus return for every dialog and the phone menu; every destructive confirmation; the leave guard on Cameras, Settings and Recordings; `prefers-reduced-motion`; disabled-button style. Exits 1 on any failure. `CHECK_THEME=light CHECK_WIDTHS=320,390 CHECK_ONLY=layout|behaviour|motion` narrows a run. |
 
 The mock (`mock/daemon.ts`) implements the whole API in memory, including calibration sessions,
 recordings, settings, SSE and a synthetic MJPEG stream whose tags line up with the `frame` events.
@@ -84,6 +84,10 @@ design/              the approved mockups (reference only; not part of the build
 - **Unsaved changes**: Cameras, Settings and the recording settings share one bar (`ui/DirtyBar.tsx`) that is sticky at
   the bottom of the viewport. While anything is unsaved, closing the tab asks first (`beforeunload`) and in-app
   navigation (sidebar, camera tiles, links, back/forward) shows "Leave without saving?" (`lib/guard.ts`).
+- **Disconnected**: while the stream is down, every page switches to a stale state: a floating banner (zero-height slot, so
+  nothing moves), live cards dimmed to 55 % with a neutral "Stale · last update Ns ago" instead of status chips (no green),
+  previews frozen on the last frame under "No connection", the sidebar/top bar reading "Disconnected", and every action that
+  needs the daemon disabled (`Button needsDaemon`, `LinkButton`, `DirtyBar`). See `useOffline`/`useStale` in `state/context.tsx`.
 - **Phones (< 900 px)**: the sidebar is a sticky top bar (logo, robot/clock status, REC pill, menu button); the menu is an
   overlay sheet with a scrim (focus trapped, Esc closes). Recordings render as stacked rows below 640 px.
 - **Recording**: a "REC m:ss" pill in the sidebar/top bar on every page, and a red-bordered banner on Overview and Recordings.

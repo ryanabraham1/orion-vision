@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { href, sameRoute, type Page } from './lib/route';
 import { cancelLeave, confirmLeave, isDirty, requestLeave, useBeforeUnloadGuard, usePendingLeave } from './lib/guard';
-import { useLive, useLiveStore } from './state/context';
+import { useLive, useLiveStore, useOffline, useStale } from './state/context';
 import { useTheme, type ThemeChoice } from './lib/theme';
 import { IconCalibrate, IconCamera, IconClose, IconMenu, IconOverview, IconRecord, IconSettings, Logo } from './ui/icons';
 import { ConfirmDialog } from './ui/Modal';
@@ -23,18 +23,25 @@ export function ConnectionBanner() {
   const conn = useLive((s) => s.connection);
   const store = useLiveStore();
   const now = useNow(500, conn.state === 'reconnecting');
-  if (conn.state === 'live') return null;
-  if (conn.state === 'connecting' && !conn.everLive && conn.attempt === 0) return null; // first connect: no banner flash
-  const left = conn.retryAt != null ? Math.max(0, Math.ceil((conn.retryAt - now) / 1000)) : null;
+  const shown = !(conn.state === 'live' || (conn.state === 'connecting' && !conn.everLive && conn.attempt === 0)); // first connect: no banner flash
+  // The slot is zero-height and sticky: the banner floats over the page edge, so showing or hiding it never moves the layout.
   return (
-    <div className="banner" role="alert">
-      <strong>Disconnected from coprocessor.</strong>
-      <span className="banner-text">
-        {conn.state === 'connecting' ? 'Reconnecting…' : left != null && left > 0 ? `Live data is paused. Retrying in ${left} s.` : 'Live data is paused. Retrying…'}
-      </span>
-      <button type="button" className="btn" onClick={() => store.reconnectNow()}>
-        Retry now
-      </button>
+    <div className="banner-slot">
+      {shown && (
+        <div className="banner" role="alert">
+          <strong>Disconnected from coprocessor.</strong>
+          <span className="banner-text">
+            {conn.state === 'connecting'
+              ? 'Reconnecting…'
+              : conn.retryAt != null && Math.ceil((conn.retryAt - now) / 1000) > 0
+                ? `Live data is paused. Retrying in ${Math.ceil((conn.retryAt - now) / 1000)} s.`
+                : 'Live data is paused. Retrying…'}
+          </span>
+          <button type="button" className="btn" onClick={() => store.reconnectNow()}>
+            Retry now
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -60,14 +67,14 @@ function ThemeToggle() {
 /** Robot and clock state: compact panel under the logo (desktop) or in the top bar (phone). */
 function SideStatus() {
   const status = useLive((s) => s.status);
-  const conn = useLive((s) => s.connection.state);
-  const offline = conn !== 'live';
+  const offline = useOffline();
+  const { agoS } = useStale();
   const nt = status?.nt;
   return (
     <div className="side-status" role="group" aria-label="Robot and clock status">
       <div className="ss-row">
         {offline ? (
-          <Status tone="bad">Coprocessor offline</Status>
+          <Status tone="bad">Disconnected</Status>
         ) : !status ? (
           <Status tone="neutral">Connecting…</Status>
         ) : nt?.connected ? (
@@ -75,27 +82,38 @@ function SideStatus() {
         ) : (
           <Status tone="warn">Robot not connected</Status>
         )}
-        {status && nt && <div className="sub mono">{nt.server || (nt.teamNumber ? `Team ${nt.teamNumber}` : 'No robot address')}</div>}
+        {/* every row keeps its second line (a placeholder when empty) so the panel never changes height */}
+        {offline ? (
+          <div className="sub">{agoS == null ? 'No data received' : `Last update ${agoS} s ago`}</div>
+        ) : status && nt ? (
+          <div className="sub mono">{nt.server || (nt.teamNumber ? `Team ${nt.teamNumber}` : 'No robot address')}</div>
+        ) : (
+          <div className="sub">{'\u00a0'}</div>
+        )}
       </div>
       <div className="ss-row">
         {status && nt && !offline ? nt.timeSynced ? <Status tone="ok">Clock synced</Status> : <Status tone="warn">Clock not synced</Status> : <Status tone="neutral">Clock unknown</Status>}
-        {status && !offline && nt?.timeSynced && <div className="sub mono">±{fmtNum(nt.jitterUs, 0)} µs</div>}
+        {status && !offline && nt?.timeSynced ? <div className="sub mono">±{fmtNum(nt.jitterUs, 0)} µs</div> : <div className="sub">{'\u00a0'}</div>}
       </div>
     </div>
   );
 }
 
-/** "● REC 0:04": visible on every page while a recording runs. */
+/**
+ * "● REC 0:04": visible on every page while a recording runs. The anchor is the 44 px tap target and
+ * the bordered pill sits inside it. While the connection is down the state is unknown: neutral colours, frozen timer.
+ */
 export function RecPill() {
   const { rec, elapsed } = useRecordingTimer();
+  const offline = useOffline();
   if (!rec?.active) return null;
   const t = fmtDuration(elapsed);
   return (
-    <a className="rec-pill" href={href('recordings')} aria-label={`Recording in progress, ${t}. Open recordings`}>
-      <span aria-hidden="true" className="rec-dot live" />
-      <span aria-hidden="true">REC</span>
-      <span aria-hidden="true" className="mono">
-        {t}
+    <a className="rec-pill" data-stale={offline || undefined} href={href('recordings')} aria-label={`${offline ? 'Recording, last known state' : 'Recording in progress'}, ${t}. Open recordings`}>
+      <span className="rec-pill-body" aria-hidden="true">
+        <span className={`rec-dot ${offline ? '' : 'live'}`} />
+        <span>REC</span>
+        <span className="mono">{t}</span>
       </span>
     </a>
   );
@@ -129,6 +147,7 @@ export function LeaveGuard() {
       confirmLabel="Discard and leave"
       cancelLabel="Keep editing"
       destructive
+      local
       onCancel={cancelLeave}
       onConfirm={confirmLeave}
     />
@@ -157,7 +176,9 @@ export function Sidebar({ page }: { page: Page }) {
           <span className="brand-name">Hyperion</span>
         </div>
         <SideStatus />
-        <RecPill />
+        <div className="rec-slot">
+          <RecPill />
+        </div>
         <button type="button" className="icon-btn nav-toggle" aria-label="Menu" aria-expanded={sheet} aria-controls="side-menu" onClick={() => setOpen((o) => !o)}>
           <IconMenu />
         </button>

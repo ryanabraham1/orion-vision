@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { urls } from '../api/client';
 import type { CalibrationSession } from '../api/types';
 import { useDocumentVisible } from '../lib/hooks';
-import { useLiveStore } from '../state/context';
+import { isOffline, useLive, useLiveStore } from '../state/context';
 
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
@@ -46,7 +46,31 @@ export type PreviewProps = {
 export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15, className = '', label, overlay = 'tags', tagDistance = false, children }: PreviewProps) {
   const [box, inView] = useInView<HTMLDivElement>();
   const docVisible = useDocumentVisible();
-  const want = inView && docVisible && streaming;
+  const store = useLiveStore();
+  const offline = useLive(isOffline);
+  const imgRef = useRef<HTMLImageElement>(null);
+  // While the daemon is unreachable the stream is closed and the last frame stays on screen, frozen, under a "No connection" overlay.
+  const [frozen, setFrozen] = useState<string | null>(null);
+  useEffect(() => {
+    // Runs inside the store notification, i.e. before React swaps the <img> to the blank gif.
+    return store.subscribe(() => {
+      const img = imgRef.current;
+      if (!img || !isOffline(store.getState()) || !img.naturalWidth || img.dataset.streaming !== 'true') return;
+      try {
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        c.getContext('2d')?.drawImage(img, 0, 0);
+        setFrozen(c.toDataURL('image/jpeg', 0.8));
+      } catch {
+        /* tainted or unsupported: the overlay alone says it */
+      }
+    });
+  }, [store]);
+  useEffect(() => {
+    if (!offline) setFrozen(null);
+  }, [offline]);
+  const want = inView && docVisible && streaming && !offline;
   const [nonce, setNonce] = useState(0);
   const [phase, setPhase] = useState<'idle' | 'loading' | 'live' | 'error'>('idle');
 
@@ -81,7 +105,14 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   }, []);
 
   let message: ReactNode = null;
-  if (!streaming) {
+  if (offline) {
+    message = (
+      <>
+        <strong>No connection</strong>
+        <span>{frozen ? 'Showing the last frame' : 'Live video is paused'}</span>
+      </>
+    );
+  } else if (!streaming) {
     message = (
       <>
         <strong>Camera not streaming</strong>
@@ -95,13 +126,14 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   }
 
   return (
-    <div ref={box} className={`video ${className}`}>
-      <img src={src} alt="" aria-hidden="true" draggable={false} onLoad={want ? onLoad : undefined} onError={want ? () => setPhase('error') : undefined} style={{ visibility: phase === 'live' && streaming ? 'visible' : 'hidden' }} data-testid={`preview-${camera}`} data-streaming={want ? 'true' : 'false'} />
-      {streaming && overlay === 'tags' && <TagOverlay camera={camera} showDistance={tagDistance} />}
-      {streaming && overlay === 'calibration' && <CalibrationOverlay camera={camera} />}
+    <div ref={box} className={`video ${offline ? 'frozen' : ''} ${className}`}>
+      {offline && frozen && <img src={frozen} alt="" aria-hidden="true" draggable={false} className="freeze" />}
+      <img ref={imgRef} src={src} alt="" aria-hidden="true" draggable={false} onLoad={want ? onLoad : undefined} onError={want ? () => setPhase('error') : undefined} style={{ visibility: phase === 'live' && streaming && !offline ? 'visible' : 'hidden' }} data-testid={`preview-${camera}`} data-streaming={want ? 'true' : 'false'} />
+      {streaming && !offline && overlay === 'tags' && <TagOverlay camera={camera} showDistance={tagDistance} />}
+      {streaming && !offline && overlay === 'calibration' && <CalibrationOverlay camera={camera} />}
       {message && <div className="msg" role="status">{message}</div>}
-      {label && streaming && <div className="corner tl">{label}</div>}
-      {children}
+      {label && streaming && !offline && <div className="corner tl">{label}</div>}
+      {!offline && children}
     </div>
   );
 }

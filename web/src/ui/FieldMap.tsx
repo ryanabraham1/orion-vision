@@ -3,7 +3,7 @@ import { api } from '../api/client';
 import type { RobotPose } from '../api/types';
 import { useAsync } from '../lib/hooks';
 
-const PAD = { l: 30, r: 12, t: 30, b: 24 };
+const PAD = { l: 38, r: 14, t: 34, b: 26 };
 
 /** Top-down field with the AprilTags and the robot (position + heading), drawn in screen pixels so marker sizes stay fixed. */
 export function FieldMap({ layout, pose }: { layout: string | undefined; pose: RobotPose | null }) {
@@ -40,7 +40,7 @@ export function FieldMap({ layout, pose }: { layout: string | undefined; pose: R
   const py = (y: number) => oy + (W - y) * s;
   const label = pose ? `Robot at x ${pose.x.toFixed(2)} metres, y ${pose.y.toFixed(2)} metres, heading ${pose.yawDeg.toFixed(0)} degrees` : 'Field map, no robot pose';
   return (
-    <div>
+    <div className="fm-root">
       <div ref={box} className="fieldmap">
         <span className="label">{data ? `Field map · ${data.name}` : 'Field map'}</span>
         <svg viewBox={`0 0 ${size.w} ${size.h}`} width={size.w} height={size.h} role="img" aria-label={label}>
@@ -56,10 +56,10 @@ export function FieldMap({ layout, pose }: { layout: string | undefined; pose: R
             <text x={ox + fw} y={oy + fh + 16} textAnchor="end">
               {L.toFixed(1)} m
             </text>
-            <text x={ox - 6} y={oy + 4} textAnchor="end">
+            <text x={ox - 8} y={oy + 14} textAnchor="end">
               {W.toFixed(1)}
             </text>
-            <text x={ox - 6} y={oy + fh} textAnchor="end">
+            <text x={ox - 8} y={oy + fh - 2} textAnchor="end">
               0
             </text>
           </g>

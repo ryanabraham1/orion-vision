@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { LiveStore, type LiveState } from './live';
+import { useNow } from '../lib/hooks';
 import type { FrameResult } from '../api/types';
 
 const Ctx = createContext<LiveStore | null>(null);
@@ -93,4 +94,31 @@ export function useLatestPose(hz = 5, staleMs = 2000): LatestPose | null {
     };
   }, [store, hz, staleMs]);
   return held;
+}
+
+/** True while the daemon is unreachable after having been seen (or while retrying a first connection that failed). */
+export function isOffline(s: LiveState): boolean {
+  const c = s.connection;
+  return c.state === 'reconnecting' || (c.state === 'connecting' && c.everLive);
+}
+
+/** Cheap flag for components that only need to grey things out or disable daemon actions (no ticking). */
+export function useOffline(): boolean {
+  return useLive(isOffline);
+}
+
+/** "Stale · last update 12 s ago", counting up once a second while the connection is down. */
+export function staleText(agoS: number | null): string {
+  if (agoS == null) return 'Stale · no data received yet';
+  if (agoS < 60) return `Stale · last update ${agoS} s ago`;
+  const m = Math.floor(agoS / 60);
+  return agoS < 3600 ? `Stale · last update ${m} min ${agoS % 60} s ago` : `Stale · last update ${Math.floor(agoS / 3600)} h ${m % 60} min ago`;
+}
+
+export function useStale(): { stale: boolean; agoS: number | null; text: string } {
+  const stale = useLive(isOffline);
+  const at = useLive((s) => s.lastUpdateAt);
+  const now = useNow(1000, stale);
+  const agoS = at > 0 ? Math.max(0, Math.round((now - at) / 1000)) : null;
+  return { stale, agoS, text: staleText(agoS) };
 }

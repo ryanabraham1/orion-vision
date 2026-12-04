@@ -7,7 +7,7 @@ import { useLive, useLiveStore } from '../state/context';
 import { useUnsavedGuard } from '../lib/guard';
 import { DirtyBar } from '../ui/DirtyBar';
 import { ConfirmDialog } from '../ui/Modal';
-import { Button, Card, ErrorNotice, InlineError, Kv, Loading, PageHead, SelectField, Status, TextField } from '../ui/primitives';
+import { Button, Card, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, SelectField, Status, TextField } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { TimeSyncRows } from './Overview';
 
@@ -70,7 +70,7 @@ function LogViewer() {
     saveText(r.lines, 'hyperion-logs.txt');
   });
   return (
-    <Card title="Logs" stack>
+    <Card title="Logs" stack live>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', alignItems: 'flex-end' }}>
         <div style={{ width: 160 }}>
           <SelectField label="Show" value={level} onChange={(e) => setLevel(e.target.value as LogLevel)}>
@@ -85,7 +85,7 @@ function LogViewer() {
           Follow new lines
         </label>
         <div style={{ marginLeft: 'auto' }}>
-          <Button onClick={() => download()} busy={dl.pending}>
+          <Button onClick={() => download()} busy={dl.pending} needsDaemon>
             Download logs
           </Button>
         </div>
@@ -255,11 +255,11 @@ export default function SettingsPage() {
               </div>
               {fields.error && <ErrorNotice title="Cannot load the field layouts" error={fields.error} onRetry={fields.reload} />}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <Button onClick={() => layoutRef.current?.click()} busy={uploading.pending}>
+                <Button onClick={() => layoutRef.current?.click()} busy={uploading.pending} needsDaemon>
                   Upload layout file
                 </Button>
                 {canDeleteLayout && (
-                  <Button variant="danger" onClick={() => setConfirm('delete-layout')}>
+                  <Button variant="danger" needsDaemon onClick={() => setConfirm('delete-layout')}>
                     Delete this layout
                   </Button>
                 )}
@@ -280,7 +280,7 @@ export default function SettingsPage() {
                 }}
               />
             </Card>
-            <Card title="Network">
+            <Card title="Network" live>
               <Kv k="Hostname">{status ? `${status.hostname}.local` : '—'}</Kv>
               <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
               <Kv k="Robot address">{nt?.server || '—'}</Kv>
@@ -293,7 +293,7 @@ export default function SettingsPage() {
             <LogViewer />
           </div>
           <div className="stack-24" style={{ flex: '2 1 340px' }}>
-            <Card title="Time sync">
+            <Card title="Time sync" live>
               {status ? <TimeSyncRows status={status} /> : <Loading />}
             </Card>
             <Card title="Settings and backup">
@@ -302,16 +302,18 @@ export default function SettingsPage() {
                   <div className="t">Export settings</div>
                   <div className="small muted">Save all settings, camera setups and calibrations to a file.</div>
                 </div>
-                <a className="btn" href={urls.exportConfig()} download="hyperion-config.zip">
+                <LinkButton href={urls.exportConfig()} download="hyperion-config.zip" needsDaemon>
                   Export
-                </a>
+                </LinkButton>
               </div>
               <div className="row-item">
                 <div className="grow">
                   <div className="t">Import settings</div>
                   <div className="small muted">Load settings from an exported file. Replaces what is here now.</div>
                 </div>
-                <Button onClick={() => importRef.current?.click()}>Import</Button>
+                <Button onClick={() => importRef.current?.click()} needsDaemon>
+                  Import
+                </Button>
                 <input
                   ref={importRef}
                   type="file"
@@ -330,7 +332,7 @@ export default function SettingsPage() {
                 />
               </div>
             </Card>
-            <Card title="Software">
+            <Card title="Software" live>
               {status ? (
                 <>
                   <Kv k="Version">{status.version}</Kv>
@@ -348,14 +350,18 @@ export default function SettingsPage() {
                   <div className="t">Restart vision software</div>
                   <div className="small muted">Stops detection and recording while it restarts.</div>
                 </div>
-                <Button onClick={() => setConfirm('restart')}>Restart software</Button>
+                <Button needsDaemon onClick={() => setConfirm('restart')}>
+                  Restart software
+                </Button>
               </div>
               <div className="row-item">
                 <div className="grow">
                   <div className="t">Reboot device</div>
                   <div className="small muted">Restarts the whole coprocessor. The dashboard reconnects when it is back.</div>
                 </div>
-                <Button onClick={() => setConfirm('reboot')}>Reboot device</Button>
+                <Button needsDaemon onClick={() => setConfirm('reboot')}>
+                  Reboot device
+                </Button>
               </div>
             </Card>
           </div>

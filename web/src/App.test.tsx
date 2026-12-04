@@ -67,7 +67,7 @@ describe('connection', () => {
     const banner = await screen.findByRole('alert');
     expect(banner).toHaveTextContent('Disconnected from coprocessor');
     expect(banner).toHaveTextContent(/Retrying in \d s/);
-    expect(screen.getByText('Coprocessor offline')).toBeInTheDocument();
+    expect(screen.getAllByText('Disconnected').length).toBeGreaterThan(0);
     const before = FakeEventSource.instances.length;
     await user.click(within(banner).getByRole('button', { name: 'Retry now' }));
     expect(FakeEventSource.instances.length).toBe(before + 1);
@@ -282,7 +282,10 @@ describe('calibration flow', () => {
     addCaptures(daemon, 5); // id 4 is rejected → only 4 usable
     await pump(200);
     expect(screen.getByRole('button', { name: /^Solve with 4 views/ })).toBeDisabled();
-    expect(screen.getByText(/View 4 is left out of the solve/)).toBeInTheDocument();
+    expect(screen.getByText('5 captured · 4 used')).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: /Captured views/ });
+    expect(list.querySelector('li')).toHaveTextContent(/Left out of the solve · 1/); // pinned to the top
+    expect(within(list).getByText('Left out')).toBeInTheDocument(); // and tagged in text, not by colour alone
     addCaptures(daemon, 2);
     await pump(200);
     const solve6 = await screen.findByRole('button', { name: /^Solve with 6 views/ });
