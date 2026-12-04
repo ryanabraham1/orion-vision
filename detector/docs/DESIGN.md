@@ -385,3 +385,69 @@ deterministic (independent of thread count); same threading rules as `Detector`.
   A periodic full scan makes every N-th frame a full-cost frame (p99 = full frame once N < 100);
   the band spreads the same coverage over every frame and keeps the per-frame cost flat, which is
   what the tail-latency goal needs. The band also finds new tags sooner at the same cost.
+
+### Evidence
+
+`orion-eval --sequence` (synthetic motion sequences, 60 fps, 1 ms exposure blur, sweeping
+occluder, noise; typical / clutter backgrounds; motions: drive = 4 m/s sideways + 60°/s yaw,
+spin = up to 720°/s, mixed = 3 m/s + 450°/s + vertical bumps, static; tags entering and leaving
+the view). Ground truth for every frame is `Detector::detect()` on the full frame:
+
+| run (defaults) | frames | tracked | lost (a) | not identical (b) | new-tag delay p50 / p95 / max | pixel fraction |
+|---|---|---|---|---|---|---|
+| 1600x1200, 4 motions x 2 scenes x 4 seeds | 3840 | 79 % | **0** | **0** | 0 / 4 / 8 frames (133 ms) | 0.54 |
+| 1280x720, 3 motions x 2 scenes x 2 seeds | 1440 | 64 % | **0** | **0** | 0 / 3 / 5 | 0.70 |
+| 640x480, same | 1440 | 65 % | **0** | **0** | 0 / 3 / 7 | 0.70 |
+| 1600x1200, `strict_rerun` | 1440 | 54 % (+19 % re-run) | 0 | 0 | 0 / 2 / 6 | 0.77 |
+
+(a) a tag reported on the previous frame and found by the full frame now, but missing from the
+tracked result; (b) a reported tag that differs in any bit from the full-frame detection.
+Full-scan frames come from: first frame + one velocity frame per (re)start, nothing tracked,
+windows + band over the work bound (fast spin), and full scans requested after an unresolved
+lost tag.
+
+Host latency, `orion-bench --tracking`, pinned (`--pin 2` / `--pin 2,3`), 480 frames of a
+120-frame sequence played forth and back, off (Detector) and on (TrackingDetector) timed on the
+same frames, ms p50 / p95 / p99 / max. These sequence frames are much busier than the bench scenes
+of §6 (textured panorama, blur, noise: 47-50 ms typical-sequence full frames on 1 thread vs 2.9 ms for a bench
+typical frame), so the ratios, not the absolute numbers, are what carries over:
+
+| scene / motion | threads | off | on | on: tracked frames | tracked |
+|---|---|---|---|---|---|
+| typical / drive | 1T | 49.4 / 50.6 / 51.0 / 54.1 | 16.6 / 23.8 / 28.1 / 31.4 | 16.6 / 23.8 / 28.1 / 31.4 | 100 % |
+| typical / drive | 2T | 25.6 / 26.3 / 26.4 / 26.5 | 9.4 / 13.3 / 15.8 / 17.5 | same | 100 % |
+| typical / spin | 1T | 47.7 / 52.5 / 53.9 / 54.3 | 28.2 / 51.8 / 53.4 / 53.9 | 20.6 / 35.8 / 40.3 / 43.0 | 64 % |
+| typical / spin | 2T | 24.7 / 27.2 / 27.9 / 28.1 | 15.8 / 26.8 / 27.6 / 28.0 | 11.7 / 19.8 / 22.1 / 24.0 | 64 % |
+| typical / mixed | 1T | 46.8 / 49.4 / 50.0 / 50.2 | 24.5 / 48.6 / 49.4 / 49.9 | 22.0 / 34.7 / 40.1 / 41.0 | 81 % |
+| typical / mixed | 2T | 24.2 / 25.7 / 26.0 / 26.1 | 13.8 / 25.1 / 25.6 / 25.7 | 12.4 / 19.3 / 22.1 / 22.4 | 81 % |
+| typical / static | 1T | 49.6 / 50.5 / 50.8 / 51.2 | 15.3 / 17.3 / 17.5 / 17.8 | same | 100 % |
+| typical / static | 2T | 25.3 / 25.9 / 26.7 / 27.6 | 8.7 / 9.8 / 10.1 / 10.6 | same | 100 % |
+| clutter / drive | 1T | 28.9 / 31.0 / 31.4 / 31.7 | 11.5 / 17.6 / 19.7 / 29.5 | 11.5 / 17.6 / 19.3 / 25.4 | 99.6 % |
+| clutter / drive | 2T | 15.1 / 16.1 / 16.4 / 16.4 | 6.8 / 10.3 / 11.4 / 15.5 | 6.8 / 10.3 / 11.3 / 14.2 | 99.6 % |
+| clutter / spin | 1T | 30.3 / 34.9 / 35.4 / 35.6 | 26.5 / 32.2 / 33.9 / 34.8 | 18.7 / 27.0 / 29.1 / 29.4 | 51 % |
+| clutter / spin | 2T | 15.8 / 18.1 / 18.3 / 18.4 | 14.2 / 16.7 / 17.8 / 18.3 | 10.6 / 15.4 / 16.4 / 16.8 | 51 % |
+| clutter / mixed | 1T | 29.8 / 34.0 / 34.6 / 35.9 | 22.4 / 30.9 / 33.4 / 36.1 | 18.3 / 24.3 / 29.1 / 31.9 | 59 % |
+| clutter / mixed | 2T | 16.0 / 18.1 / 18.6 / 19.1 | 12.8 / 16.1 / 17.5 / 18.6 | 10.5 / 13.8 / 16.2 / 17.7 | 59 % |
+| clutter / static | 1T | 28.7 / 29.5 / 30.0 / 30.3 | 10.3 / 12.4 / 16.6 / 18.8 | same | 100 % |
+| clutter / static | 2T | 15.0 / 15.4 / 15.6 / 15.7 | 6.0 / 7.2 / 9.7 / 10.7 | same | 100 % |
+
+p50, p95 and p99 are lower with tracking on in every row; max is lower or equal (clutter / mixed
+1T: 36.1 vs 35.9 ms, within run-to-run noise). No frame exceeded 1.1 x its full-frame time +
+0.3 ms (work bound). No fallback (windows + full) frames. Fast spin is the weakest case: windows +
+band exceed the work bound on about half the frames, which then run as plain full scans.
+
+**aarch64 instruction counts** (aarch64 build under qemu, same method as §7; 16 frames of a drive
+sequence at 1600x1200: 2 full + 14 tracked):
+
+| sequence | full frame | tracked frame | ratio |
+|---|---|---|---|
+| typical / drive | 201.1 M | 69.2 M | 0.34 |
+| clutter / drive | 219.7 M | 95.2 M | 0.43 |
+
+**A76 estimate.** Applying these ratios to §7's per-frame estimates for the bench scenes (2 A76
+cores: typical 5.1-7.7 ms, clutter 14.6-21.9 ms) gives tracked frames of about 1.7-2.6 ms
+(typical) and 6.3-9.4 ms (clutter). The daemon's field / clutter scenes show smaller savings (mean detect
+ratio 0.60-0.70 including the band), i.e. clutter tracked frames 8.8-15.3 ms. Full-scan frames
+(first frame, nothing tracked, fast spin over the work bound) still cost a full frame, so
+tracking lowers the median and keeps the tail at the full-frame cost; it does not make the
+clutter worst case meet 12 ms by itself.
