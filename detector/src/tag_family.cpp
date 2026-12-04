@@ -26,12 +26,15 @@ struct FamilyTables {
       fi.total_width = af->total_width;
       fi.reversed_border = af->reversed_border;
       fi.min_hamming = static_cast<int>(af->h);
-      fi.name = af->name;
+      static const char* const kNames[3] = {"tag36h11", "tag16h5", "tag25h9"};  // = af->name
+      fi.name = kNames[f];
       fi.codes.assign(af->codes, af->codes + af->ncodes);
       fi.bit_x.assign(af->bit_x, af->bit_x + af->nbits);
       fi.bit_y.assign(af->bit_y, af->bit_y + af->nbits);
     }
-    // Upstream families are intentionally leaked: they live for the whole process.
+    tag36h11_destroy(fams[0]);
+    tag16h5_destroy(fams[1]);
+    tag25h9_destroy(fams[2]);
   }
 };
 }  // namespace
