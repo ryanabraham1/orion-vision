@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { urls } from '../api/client';
-import type { CalibrationSession } from '../api/types';
+import type { CalibrationSession, FrameResult, Rect4 } from '../api/types';
 import { useDocumentVisible } from '../lib/hooks';
+import { reducedCaption, refusalText, streamFor, type StreamRefusal } from '../lib/network';
 import { isOffline, useLive, useLiveStore } from '../state/context';
+import { Button } from './primitives';
 
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
@@ -30,20 +32,73 @@ export type PreviewProps = {
   offlineReason?: string | null;
   scale?: number;
   fps?: number;
+  /** JPEG quality asked for (1..100); the daemon clamps it to the camera's setting. Omitted = the camera's own. */
+  quality?: number;
   className?: string;
   label?: string;
   overlay?: 'tags' | 'calibration' | 'none';
   /** Show the tag labels with distance. */
   tagDistance?: boolean;
+  /** Draw the tracking search windows and scan band (needs overlay="tags"). */
+  searchWindows?: boolean;
   children?: ReactNode;
 };
+
+/** Stream parameters follow edits with a delay, so typing "12" in a field does not open a connection for "1" first. */
+function useSettled<T extends Record<string, number | undefined>>(wanted: T, ms = 400): T {
+  const [held, setHeld] = useState(wanted);
+  const key = JSON.stringify(wanted);
+  useEffect(() => {
+    if (JSON.stringify(held) === key) return;
+    const t = setTimeout(() => setHeld(wanted), ms);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` stands for `wanted`
+  }, [key, ms]);
+  return held;
+}
+
+/** "Showing 480×360 at 8 fps, reduced to fit the budget" while the governor has this camera's preview below its setting. */
+function StreamNote({ camera }: { camera: string }) {
+  const net = useLive((s) => s.status?.network);
+  const mode = useLive((s) => s.status?.cameras.find((c) => c.id === camera)?.mode);
+  const text = reducedCaption(streamFor(net, camera), mode);
+  if (!text) return null;
+  return (
+    <div className="stream-note" role="status">
+      {text}
+    </div>
+  );
+}
+
+/** What the outlines on a preview mean. Drawn on the dark video surface, in the same strokes as the canvas. */
+function SearchLegend() {
+  return (
+    <ul className="stream-legend" aria-label="Overlay legend">
+      <li>
+        <span className="lg lg-win" aria-hidden="true" />
+        Search window
+      </li>
+      <li>
+        <span className="lg lg-band" aria-hidden="true" />
+        Scan band
+      </li>
+      <li>
+        <span className="lg lg-tag" aria-hidden="true" />
+        Tag
+      </li>
+    </ul>
+  );
+}
 
 /**
  * Live MJPEG preview. The multipart stream is expensive on the Pi, so the connection exists only
  * while the element is on screen, the tab is visible and the camera is streaming; otherwise the
  * <img> is pointed at a 1×1 gif, which makes the browser cancel the request.
  */
-export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15, className = '', label, overlay = 'tags', tagDistance = false, children }: PreviewProps) {
+/** Unique per connection for the life of the page: the same address would let the browser reuse a cancelled stream's image when a preview is mounted again (Overview, then back). */
+let connectionSeq = 0;
+
+export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15, quality, className = '', label, overlay = 'tags', tagDistance = false, searchWindows = false, children }: PreviewProps) {
   const [box, inView] = useInView<HTMLDivElement>();
   const docVisible = useDocumentVisible();
   const store = useLiveStore();
@@ -72,16 +127,21 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   }, [offline]);
   const want = inView && docVisible && streaming && !offline;
   const [nonce, setNonce] = useState(0);
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'live' | 'error'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'live' | 'error' | 'refused'>('idle');
+  const [refusal, setRefusal] = useState<StreamRefusal | null>(null);
+  const params = useSettled({ scale, fps, quality });
 
   // A fresh connection (new nonce) each time we go from "not wanted" to "wanted".
   const wasWanted = useRef(false);
   useEffect(() => {
     if (want && !wasWanted.current) {
-      setNonce((n) => n + 1);
+      setNonce(++connectionSeq);
       setPhase('loading');
     }
-    if (!want) setPhase('idle');
+    if (!want) {
+      setPhase('idle');
+      setRefusal(null);
+    }
     wasWanted.current = want;
   }, [want]);
 
@@ -98,7 +158,57 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
     return () => clearTimeout(t);
   }, [phase, want]);
 
-  const src = want && phase !== 'idle' ? urls.stream(camera, { overlay: false, scale, fps, nonce }) : BLANK;
+  const probeCtl = useRef<AbortController | null>(null);
+  const nonceAtError = useRef(0);
+  useEffect(() => {
+    nonceAtError.current = nonce;
+    return () => probeCtl.current?.abort();
+  }, [nonce]);
+  const retryNow = useCallback(() => {
+    retries.current = 0;
+    setRefusal(null);
+    setNonce((n) => n + 1);
+    setPhase('loading');
+  }, []);
+  // The daemon refuses a preview with 503 `bandwidth` (budget used up) or `busy`: an <img> only reports "error", so ask once
+  // what the answer was and show it in words. A refused stream is retried slowly, not hammered.
+  useEffect(() => {
+    if (phase !== 'refused' || !want) return;
+    const t = setTimeout(retryNow, 15_000);
+    return () => clearTimeout(t);
+  }, [phase, want, retryNow]);
+  const streamUrl = urls.stream(camera, { overlay: false, scale: params.scale, fps: params.fps, quality: params.quality, nonce });
+  const failed = useCallback(() => {
+    setPhase('error');
+    const ctl = new AbortController();
+    probeCtl.current?.abort();
+    probeCtl.current = ctl;
+    const at = nonceAtError.current;
+    fetch(streamUrl, { signal: ctl.signal, cache: 'no-store' })
+      .then(async (res) => {
+        if (res.status !== 503 || nonceAtError.current !== at) {
+          ctl.abort(); // an open stream has no end: only the status mattered
+          return;
+        }
+        let code = 'unavailable';
+        let message = '';
+        try {
+          const j = (await res.json()) as { error?: { code?: string; message?: string } };
+          code = j.error?.code ?? code;
+          message = j.error?.message ?? '';
+        } catch {
+          /* no body: the status alone */
+        }
+        if (code === 'bandwidth' || code === 'busy') {
+          setRefusal({ code, message });
+          setPhase('refused');
+        }
+      })
+      .catch(() => {
+        /* unreachable or aborted: the ordinary retry takes over */
+      });
+  }, [streamUrl]);
+  const src = want && phase !== 'idle' ? streamUrl : BLANK;
   const onLoad = useCallback(() => {
     retries.current = 0;
     setPhase('live');
@@ -119,6 +229,17 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
         {offlineReason && <span>{offlineReason}</span>}
       </>
     );
+  } else if (phase === 'refused' && refusal) {
+    const t = refusalText(refusal);
+    message = (
+      <>
+        <strong>{t.title}</strong>
+        <span>{t.detail}</span>
+        <Button size="sm" onClick={retryNow}>
+          Try again
+        </Button>
+      </>
+    );
   } else if (phase === 'error') {
     message = <strong>Preview unavailable, retrying…</strong>;
   } else if (phase === 'loading') {
@@ -128,11 +249,13 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   return (
     <div ref={box} className={`video ${offline ? 'frozen' : ''} ${className}`}>
       {offline && frozen && <img src={frozen} alt="" aria-hidden="true" draggable={false} className="freeze" />}
-      <img ref={imgRef} src={src} alt="" aria-hidden="true" draggable={false} onLoad={want ? onLoad : undefined} onError={want ? () => setPhase('error') : undefined} style={{ visibility: phase === 'live' && streaming && !offline ? 'visible' : 'hidden' }} data-testid={`preview-${camera}`} data-streaming={want ? 'true' : 'false'} />
-      {streaming && !offline && overlay === 'tags' && <TagOverlay camera={camera} showDistance={tagDistance} />}
+      <img ref={imgRef} src={src} alt="" aria-hidden="true" draggable={false} onLoad={want ? onLoad : undefined} onError={want ? failed : undefined} style={{ visibility: phase === 'live' && streaming && !offline ? 'visible' : 'hidden' }} data-testid={`preview-${camera}`} data-streaming={want ? 'true' : 'false'} />
+      {streaming && !offline && overlay === 'tags' && phase !== 'refused' && <TagOverlay camera={camera} showDistance={tagDistance} searchWindows={searchWindows} />}
       {streaming && !offline && overlay === 'calibration' && <CalibrationOverlay camera={camera} />}
       {message && <div className="msg" role="status">{message}</div>}
       {label && streaming && !offline && <div className="corner tl">{label}</div>}
+      {streaming && !offline && phase !== 'refused' && <StreamNote camera={camera} />}
+      {streaming && !offline && overlay === 'tags' && searchWindows && <SearchLegend />}
       {!offline && children}
     </div>
   );
@@ -176,7 +299,54 @@ function cssVar(el: Element, name: string, fallback: string): string {
   return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
 }
 
-export function TagOverlay({ camera, showDistance }: { camera: string; showDistance: boolean }) {
+const isRect = (r: unknown): r is Rect4 => Array.isArray(r) && r.length === 4 && r.every((v) => typeof v === 'number' && Number.isFinite(v));
+
+/** How long a scan band stays visible after it was searched: the real daemon moves it every tracked frame, which would flicker. */
+const BAND_TRAIL_MS = 450;
+
+/**
+ * Thin neutral outlines: search windows solid, the scan band dashed on a faint wash, each with a dark halo so they read on any
+ * picture and in both themes; distinct from the amber 2 px tag outlines. Nothing is drawn when the frame carries no geometry.
+ */
+export function drawSearch(ctx: CanvasRenderingContext2D, f: FrameResult, r: { x: number; y: number; scale: number }, trail: Map<number, { rect: Rect4; at: number }>, nowMs: number) {
+  const outline = (rect: Rect4, dash: number[], alpha: number) => {
+    const x = Math.round(r.x + rect[0] * r.scale) + 0.5;
+    const y = Math.round(r.y + rect[1] * r.scale) + 0.5;
+    const w = Math.max(1, Math.round(rect[2] * r.scale));
+    const h = Math.max(1, Math.round(rect[3] * r.scale));
+    ctx.globalAlpha = alpha;
+    ctx.setLineDash(dash);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.strokeRect(x, y, w, h);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#f5f5f5';
+    ctx.strokeRect(x, y, w, h);
+  };
+  ctx.save();
+  ctx.lineJoin = 'miter';
+  const band = f.trackingBand;
+  if (isRect(band)) {
+    const idx = typeof f.trackingBandIndex === 'number' ? f.trackingBandIndex : -1;
+    trail.set(idx, { rect: band, at: nowMs });
+  }
+  for (const [idx, e] of trail) {
+    const age = nowMs - e.at;
+    if (age > BAND_TRAIL_MS) {
+      trail.delete(idx);
+      continue;
+    }
+    const a = 1 - age / BAND_TRAIL_MS;
+    ctx.globalAlpha = 0.07 * a;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(r.x + e.rect[0] * r.scale, r.y + e.rect[1] * r.scale, e.rect[2] * r.scale, e.rect[3] * r.scale);
+    outline(e.rect, [6, 4], 0.35 + 0.65 * a);
+  }
+  for (const rect of Array.isArray(f.trackingRois) ? f.trackingRois : []) if (isRect(rect)) outline(rect, [], 1);
+  ctx.restore();
+}
+
+export function TagOverlay({ camera, showDistance, searchWindows = false }: { camera: string; showDistance: boolean; searchWindows?: boolean }) {
   const store = useLiveStore();
   const { ref, size } = useCanvas();
   useEffect(() => {
@@ -185,6 +355,7 @@ export function TagOverlay({ camera, showDistance }: { camera: string; showDista
     let raf = 0;
     let latest = store.getFrame(camera);
     let lastAt = latest ? performance.now() : 0;
+    const bandTrail = new Map<number, { rect: Rect4; at: number }>();
     const draw = () => {
       raf = 0;
       const ctx = canvas.getContext('2d');
@@ -194,6 +365,7 @@ export function TagOverlay({ camera, showDistance }: { camera: string; showDista
       ctx.clearRect(0, 0, w, h);
       if (!latest || performance.now() - lastAt > 1500) return;
       const r = containRect(w, h, latest.width, latest.height);
+      if (searchWindows) drawSearch(ctx, latest, r, bandTrail, performance.now());
       const stroke = cssVar(canvas, '--tag', '#b45309');
       const text = cssVar(canvas, '--on-tag', '#ffffff');
       ctx.lineWidth = 2;
@@ -250,7 +422,7 @@ export function TagOverlay({ camera, showDistance }: { camera: string; showDista
       clearInterval(clear);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [store, camera, showDistance, ref, size]);
+  }, [store, camera, showDistance, searchWindows, ref, size]);
   return <canvas ref={ref} aria-hidden="true" />;
 }
 

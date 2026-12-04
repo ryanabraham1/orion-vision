@@ -7,6 +7,7 @@ import { IconCalibrate, IconCamera, IconClose, IconMenu, IconOverview, IconRecor
 import { ConfirmDialog } from './ui/Modal';
 import { Status } from './ui/primitives';
 import { fmtDuration, fmtNum } from './lib/format';
+import { fieldModeIndicator } from './lib/network';
 import { useNow, useMedia } from './lib/hooks';
 import { useFocusTrap } from './lib/focus';
 import { useRecordingTimer } from './state/recording';
@@ -73,6 +74,8 @@ function SideStatus() {
   const offline = useOffline();
   const { agoS } = useStale();
   const nt = status?.nt;
+  // Only while the competition budget is in force. While disconnected the last known state stays, in neutral tones.
+  const field = fieldModeIndicator(status?.network);
   return (
     <div className="side-status" role="group" aria-label="Robot and clock status">
       <div className="ss-row">
@@ -98,6 +101,12 @@ function SideStatus() {
         {status && nt && !offline ? nt.timeSynced ? <Status tone="ok">Clock synced</Status> : <Status tone="warn">Clock not synced</Status> : <Status tone="neutral">Clock unknown</Status>}
         {status && !offline && nt?.timeSynced ? <div className="sub mono">±{fmtNum(nt.jitterUs, 0)} µs</div> : <div className="sub">{'\u00a0'}</div>}
       </div>
+      {field && (
+        <div className="ss-row" data-testid="field-mode-indicator">
+          <Status tone={offline ? 'neutral' : field.tone}>{field.text}</Status>
+          <div className="sub">{status?.network?.limited && !offline ? 'Previews are being limited' : 'Bandwidth budget in force'}</div>
+        </div>
+      )}
     </div>
   );
 }

@@ -8,6 +8,10 @@ import type {
   Camera,
   CameraConfig,
   NtCandidate,
+  NetworkSettings,
+  NetworkStatus,
+  NetworkStream,
+  StreamPreset,
   Control,
   FieldLayout,
   FrameResult,
@@ -39,6 +43,30 @@ export type MockOptions = {
   /** Camera ids that start streaming. Default: both configured cameras. */
   seed?: 'full' | 'empty' | 'calibrated';
 };
+
+/** Allowed ranges of Settings.network (docs/API.md): [min, max, integer]. */
+const NETWORK_RANGES: Record<string, [number, number, boolean]> = {
+  competitionBudgetMbps: [0.5, 100, false],
+  homeBudgetMbps: [0.5, 1000, false],
+  sseFrameHz: [1, 30, true],
+  ntConvenienceHz: [0, 1000, false],
+};
+
+/** Stream presets (docs/API.md CameraConfig.stream.preset). */
+const PRESETS: Record<string, { maxFps: number; scale: number; quality: number }> = {
+  low: { maxFps: 10, scale: 4, quality: 50 },
+  medium: { maxFps: 15, scale: 2, quality: 60 },
+  high: { maxFps: 30, scale: 2, quality: 70 },
+  full: { maxFps: 30, scale: 1, quality: 85 },
+};
+
+type Triple = { fps: number; scale: number; quality: number };
+export type MockStream = Omit<NetworkStream, 'mbps'> & { id: number };
+
+/** Rough size of a grey JPEG preview frame: bytes per pixel grow with quality. */
+const bytesPerPx = (q: number) => 0.03 + 0.17 * (q / 100) ** 2;
+const previewMbps = (w: number, h: number, t: Triple) => (((w / t.scale) * (h / t.scale) * bytesPerPx(t.quality) * t.fps * 8) / 1e6);
+const FLOOR_W = 160;
 
 const MODES: VideoMode[] = [
   { width: 1600, height: 1200, fps: 60, format: 'MJPG' },
@@ -86,7 +114,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
       allowedIds: [],
     },
     pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6 },
-    stream: { maxFps: 30, scale: 2, quality: 70, overlay: false },
+    stream: { maxFps: 30, scale: 2, quality: 70, overlay: false, preset: 'high' as StreamPreset },
     tracking: { enabled: true, fullScanInterval: 0, scanBands: 4, bandOverlapPx: 192, roiMargin: 0.5, velocityMargin: 1.5, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.6, maxFrameGapUs: 100000, maxMissedFrames: 3 },
   };
 }
@@ -165,6 +193,15 @@ export class MockDaemon {
   trackingPin: TrackingMode | null = null;
   /** Mock only: `false` makes the daemon behave like one without temporal tag tracking (no `tracking` anywhere). */
   trackingSupported = true;
+  /** Mock only: `false` imitates an older daemon with no bandwidth budgets (no Status.network, Settings.network or stream.preset). */
+  networkSupported = true;
+  /** Demo / test hook: what the robot published on /orion/robot/fms_attached (null = never; also settable with POST /debug/fault { network: { fmsAttached } }). */
+  fmsAttached: boolean | null = null;
+  /** Accepted for compatibility with the real daemon's debug route; the mock counts every client as radio. */
+  treatLoopbackAsRadio = false;
+  /** Open previews. The mock HTTP server registers one per stream.mjpg request; tests call openStream directly. */
+  streams: MockStream[] = [];
+  private streamSeq = 1;
   restarts = 0;
   /** Requests received, for assertions. */
   calls: { method: string; path: string; body?: unknown }[] = [];
@@ -242,6 +279,7 @@ export class MockDaemon {
       ntServer: null,
       hostname: 'orion-1',
       fieldLayout: '2026-welded',
+      network: { fieldMode: 'auto', competitionBudgetMbps: 4, homeBudgetMbps: null, sseFrameHz: 10, ntConvenienceHz: null },
       recording: { autoRecordOnEnable: true, maxDiskUseMb: 20000, reserveFreeMb: 2000, rawJpegQuality: 85, cameras: [] },
     };
     this.fields = [
@@ -378,6 +416,7 @@ export class MockDaemon {
   private cameraJson(c: Cam): Camera {
     const config = structuredClone(c.config);
     if (!this.trackingSupported) delete config.tracking;
+    if (!this.networkSupported) delete config.stream.preset;
     return { id: c.id, status: this.camStatus(c), config, configured: c.configured, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
   }
 
@@ -411,7 +450,167 @@ export class MockDaemon {
       },
       cameras: this.cams.map((c) => this.camStatus(c)),
       recording: this.recordingState(),
+      ...(this.networkSupported ? { network: this.networkStatus() } : {}),
     };
+  }
+
+  // ---------- bandwidth: field mode, budget, governor ----------
+
+  private fieldActive(): boolean {
+    const m = this.settings.network?.fieldMode ?? 'auto';
+    return m === 'on' || (m === 'auto' && this.fmsAttached === true);
+  }
+
+  /** The budget in force in Mbit/s, null = unlimited. */
+  budget(): number | null {
+    const n = this.settings.network;
+    if (!n) return null;
+    return this.fieldActive() ? n.competitionBudgetMbps : n.homeBudgetMbps;
+  }
+
+  private fieldReason(): NetworkStatus['fieldMode']['reason'] {
+    const m = this.settings.network?.fieldMode ?? 'auto';
+    if (m === 'on') return 'forced_on';
+    if (m === 'off') return 'forced_off';
+    return this.fmsAttached === true ? 'fms_attached' : this.fmsAttached === false ? 'fms_not_attached' : 'no_fms_topic';
+  }
+
+  private liveCams(): number {
+    return this.cams.filter((c) => c.streaming && c.config.enabled).length;
+  }
+
+  /** Radio traffic other than previews, modelled: `frame` events per camera at sseFrameHz, status at 4 Hz, a trickle of API calls. */
+  private sseMbps(): number {
+    const hz = this.settings.network?.sseFrameHz ?? 30;
+    return ((Math.min(hz, 30) * this.liveCams() * 1600 + 4 * 3200) * 8) / 1e6;
+  }
+  private apiMbps(): number {
+    return 0.03;
+  }
+  private ntMbps(): number {
+    const hz = this.settings.network?.ntConvenienceHz;
+    const conv = hz === 0 ? 0 : (hz == null ? 60 : Math.min(hz, 60)) * this.liveCams() * 220 * 8 / 1e6;
+    return 0.24 * (this.liveCams() / 2) + conv + 0.05;
+  }
+
+  private camDims(id: string): { w: number; h: number } {
+    const m = this.cam(id)?.config.mode ?? MODES[0]!;
+    return { w: m.width, h: m.height };
+  }
+  private floorScale(id: string): number {
+    return Math.ceil(this.camDims(id).w / FLOOR_W);
+  }
+  private radio(): MockStream[] {
+    return this.streams.filter((s) => !s.loopback || this.treatLoopbackAsRadio);
+  }
+  private atFloor(s: MockStream): boolean {
+    return s.effective.scale >= this.floorScale(s.camera) && s.effective.fps <= 2;
+  }
+
+  /**
+   * A simple governor: while a budget is in force the preview share of it is split evenly over the radio streams and each
+   * stream is lowered (fps down to 10, then picture size, then fps down to 2, then JPEG quality) until its modelled rate fits.
+   */
+  private govern() {
+    for (const s of this.streams) s.effective = { ...s.requested };
+    const budget = this.budget();
+    if (budget == null) return;
+    const radio = this.radio();
+    if (radio.length === 0) return;
+    const share = Math.max(0.001, (budget - this.sseMbps() - this.apiMbps()) / radio.length);
+    for (const s of radio) {
+      const { w, h } = this.camDims(s.camera);
+      const floor = this.floorScale(s.camera);
+      const e = s.effective;
+      for (let guard = 0; guard < 200 && previewMbps(w, h, e) > share; guard++) {
+        if (e.fps > 10) e.fps = Math.max(10, Math.floor(e.fps * 0.8));
+        else if (e.scale < floor) e.scale += 1;
+        else if (e.fps > 2) e.fps = Math.max(2, e.fps - 2);
+        else if (e.quality > 40) e.quality = Math.max(40, e.quality - 10);
+        else break;
+      }
+    }
+  }
+
+  private networkStatus(): NetworkStatus {
+    this.govern();
+    const budget = this.budget();
+    const wob = Math.sin(this.now / 1300) * 0.03;
+    const list = this.streams.map((s) => {
+      const { w, h } = this.camDims(s.camera);
+      return { camera: s.camera, client: s.client, loopback: s.loopback, requested: { ...s.requested }, effective: { ...s.effective }, mbps: Math.max(0, previewMbps(w, h, s.effective) * (1 + wob)) };
+    });
+    const radio = list.filter((s) => !s.loopback || this.treatLoopbackAsRadio);
+    const preview = radio.reduce((a, s) => a + s.mbps, 0);
+    const sse = this.sseMbps() * (1 + wob);
+    const api = this.apiMbps() * (1 + wob);
+    const reduced = radio.filter((s) => s.effective.fps < s.requested.fps || s.effective.scale > s.requested.scale || s.effective.quality < s.requested.quality);
+    const reducedBy = reduced[0];
+    const allFloor = budget != null && radio.length > 0 && this.radio().every((s) => this.atFloor(s));
+    const why = this.fieldActive() ? `field mode: ${this.fmsAttached === true ? 'FMS attached' : 'forced on'}` : 'home';
+    const limited = reduced.length > 0 && budget != null;
+    const t = this.now / 1e3;
+    return {
+      fieldMode: { active: this.fieldActive(), setting: this.settings.network?.fieldMode ?? 'auto', fmsAttached: this.fmsAttached, reason: this.fieldReason() },
+      budgetMbps: budget,
+      usage: {
+        windowS: 2,
+        totalMbps: preview + sse + api,
+        previewMbps: preview,
+        sseMbps: sse,
+        apiMbps: api,
+        loopbackMbps: 0.01,
+        ntMbps: this.ntMbps(),
+        totalBytes: { preview: Math.round(t * preview * 125000), sse: Math.round(t * sse * 125000), api: Math.round(t * api * 125000), nt: Math.round(t * this.ntMbps() * 125000), loopback: 4096 },
+      },
+      limited,
+      limitedReason: limited && reducedBy ? `budget ${budget!.toFixed(1)} Mbit/s (${why}): ${reduced.length} ${reduced.length === 1 ? 'preview' : 'previews'} reduced to ${reducedBy.effective.fps} fps / scale ${reducedBy.effective.scale} / quality ${reducedBy.effective.quality}${allFloor ? '; at floor: refusing new streams' : ''}` : null,
+      streams: list,
+    };
+  }
+
+  /**
+   * GET stream.mjpg admission: the parameters clamped to the camera's preset and, while a budget is in force and even the floor
+   * would no longer fit, 503 `bandwidth`. Returns the registered stream or the error response.
+   */
+  openStream(camera: string, query: URLSearchParams, client = '192.168.1.50', register = true): { stream: MockStream } | { error: MockResponse } {
+    const c = this.cam(camera);
+    if (!c) return { error: err(404, 'not_found', 'unknown camera') };
+    if (!c.streaming) return { error: err(503, 'unavailable', 'camera is not streaming') };
+    if (this.streams.length >= 32) return { error: err(503, 'busy', 'too many concurrent streams (32)') };
+    const num = (k: string, d: number) => {
+      const v = Number(query.get(k));
+      return query.get(k) !== null && Number.isFinite(v) && v > 0 ? v : d;
+    };
+    const st = c.config.stream;
+    const requested: Triple = {
+      fps: Math.min(num('fps', st.maxFps), st.maxFps),
+      scale: Math.max(num('scale', st.scale), st.scale),
+      quality: Math.min(num('quality', st.quality), st.quality),
+    };
+    const budget = this.budget();
+    if (this.networkSupported && budget != null) {
+      const w = c.config.mode.width;
+      const h = c.config.mode.height;
+      const floorT: Triple = { fps: 2, scale: Math.ceil(w / FLOOR_W), quality: 40 };
+      const floors = [...this.radio().map((s) => this.camDims(s.camera)), { w, h }].reduce((a, d) => a + previewMbps(d.w, d.h, floorT), 0);
+      if (budget - this.sseMbps() - this.apiMbps() < floors) {
+        return { error: err(503, 'bandwidth', `bandwidth budget ${budget.toFixed(1)} Mbit/s is used up: the previews already open are at the floor of 160x120 @ 2 fps`) };
+      }
+    }
+    const stream: MockStream = { id: this.streamSeq++, camera, client, loopback: false, requested, effective: { ...requested } };
+    if (register) this.streams.push(stream);
+    return { stream };
+  }
+
+  closeStream(id: number) {
+    this.streams = this.streams.filter((s) => s.id !== id);
+  }
+
+  /** The effective values of a registered stream (the HTTP wrapper paces its frames by them). */
+  streamNow(id: number): Triple | undefined {
+    this.govern();
+    return this.streams.find((s) => s.id === id)?.effective;
   }
 
 
@@ -473,6 +672,40 @@ export class MockDaemon {
     return r.active ? { ...r, durationS: Math.round(this.recMs / 100) / 10, files: r.files.map((f) => ({ ...f, frames: Math.round((this.recMs / 1000) * 59.9), bytes: Math.round((this.recMs / 1000) * 4_000_000) })) } : r;
   }
 
+  /**
+   * Search windows around the tags being followed and the rotating scan band, in full-resolution pixels (docs/API.md FrameResult).
+   * Full scans have neither; a fallback full scan reports the windows that were tried; the mock moves the band every 400 ms
+   * so a screenshot shows it (the real daemon advances it every tracked frame).
+   */
+  private trackGeometry(c: Cam, mode: TrackingMode, tags: { corners: [number, number][] }[]): Pick<FrameResult, 'trackingRois' | 'trackingBand' | 'trackingNumRois' | 'trackingBandIndex' | 'trackingTracks'> {
+    const t = c.config.tracking!;
+    const W = c.config.mode.width;
+    const H = c.config.mode.height;
+    if (!t.enabled || mode === 'full') return { trackingRois: [], trackingBand: null, trackingNumRois: 0, trackingBandIndex: null, trackingTracks: t.enabled ? tags.length : 0 };
+    const rois: [number, number, number, number][] = tags.slice(0, t.maxRois).map((tag) => {
+      const xs = tag.corners.map((p) => p[0] * (W / SRC_W));
+      const ys = tag.corners.map((p) => p[1] * (H / SRC_H));
+      const x0 = Math.min(...xs);
+      const x1 = Math.max(...xs);
+      const y0 = Math.min(...ys);
+      const y1 = Math.max(...ys);
+      const side = Math.max(x1 - x0, y1 - y0, t.minRoiPx);
+      const m = side * (t.roiMargin + 0.25 * t.velocityMargin);
+      const x = Math.max(0, Math.round(x0 - m));
+      const y = Math.max(0, Math.round(y0 - m));
+      return [x, y, Math.min(W, Math.round(x1 + m)) - x, Math.min(H, Math.round(y1 + m)) - y];
+    });
+    let band: [number, number, number, number] | null = null;
+    let bandIndex: number | null = null;
+    if (mode === 'tracked' && t.scanBands > 0) {
+      bandIndex = Math.floor(this.now / 400) % t.scanBands;
+      const bh = Math.ceil(H / t.scanBands);
+      const y = Math.max(0, bandIndex * bh - Math.round(t.bandOverlapPx / 2));
+      band = [0, y, W, Math.min(H - y, bh + t.bandOverlapPx)];
+    }
+    return { trackingRois: rois, trackingBand: band, trackingNumRois: rois.length, trackingBandIndex: bandIndex, trackingTracks: tags.length };
+  }
+
   frameFor(c: Cam, loopIndex: number): FrameResult {
     const tags = sceneTags(loopIndex, c.tagOffset);
     const calibrated = !!this.currentCal(c);
@@ -500,7 +733,7 @@ export class MockDaemon {
       timeSynced: true,
       ...(this.trackingSupported && c.config.tracking ? (() => {
         const n = this.trackNow(c, tags.length);
-        return { trackingMode: n.mode, pixelFraction: n.mode === 'tracked' ? n.pixels : n.mode === 'full' ? 1 : 1.15 };
+        return { trackingMode: n.mode, pixelFraction: n.mode === 'tracked' ? n.pixels : n.mode === 'full' ? 1 : 1.15, ...this.trackGeometry(c, n.mode, tags) };
       })() : {}),
     };
   }
@@ -603,7 +836,7 @@ export class MockDaemon {
     let r: RegExpMatchArray | null;
 
     if (m === 'GET' && p === '/status') return ok(this.statusJson());
-    if (m === 'GET' && p === '/settings') return ok(this.settings);
+    if (m === 'GET' && p === '/settings') return ok(this.settingsJson());
     if (m === 'PUT' && p === '/settings') return this.putSettings(body);
     if (m === 'GET' && p === '/logs') return ok({ lines: this.logs.slice(-Number(q.get('limit') ?? 500)) });
     if (m === 'POST' && p === '/system/restart') {
@@ -646,7 +879,26 @@ export class MockDaemon {
       }
       return ok(c.controls);
     }
-    if ((r = p.match(/^\/cameras\/([^/]+)\/(stream\.mjpg|snapshot\.jpg)$/))) return err(501, 'mock', 'binary routes are served by the mock HTTP server');
+    if ((r = p.match(/^\/cameras\/([^/]+)\/(stream\.mjpg|snapshot\.jpg)$/))) {
+      // The mock HTTP server serves the frames; this answers the same admission question for in-process callers (tests, probes).
+      if (r[2] === 'stream.mjpg' && m === 'GET') {
+        const o = this.openStream(decodeURIComponent(r[1]!), q, '192.168.1.50', false);
+        return 'error' in o ? o.error : { status: 200, raw: { type: 'multipart/x-mixed-replace; boundary=orionframe', data: '' } };
+      }
+      return err(501, 'mock', 'binary routes are served by the mock HTTP server');
+    }
+    if (p === '/debug/fault' && (m === 'GET' || m === 'POST')) {
+      // Demo / test hook, like the real daemon's: network.fmsAttached overrides what the robot published on /orion/robot/fms_attached.
+      const net = body.network as { fmsAttached?: boolean | null; treatLoopbackAsRadio?: boolean } | undefined;
+      if (m === 'POST' && net) {
+        if ('fmsAttached' in net) {
+          if (net.fmsAttached !== null && typeof net.fmsAttached !== 'boolean') return err(400, 'invalid', 'network.fmsAttached: must be true, false or null');
+          this.fmsAttached = net.fmsAttached ?? null;
+        }
+        if (typeof net.treatLoopbackAsRadio === 'boolean') this.treatLoopbackAsRadio = net.treatLoopbackAsRadio;
+      }
+      return ok({ network: { fmsAttached: this.fmsAttached, treatLoopbackAsRadio: this.treatLoopbackAsRadio } });
+    }
 
     if ((r = p.match(/^\/cameras\/([^/]+)\/calibration\/session(?:\/(capture|solve|accept|captures\/(\d+)))?$/))) return this.calibrationRoute(decodeURIComponent(r[1]!), m, r[2], r[3], body);
     if ((r = p.match(/^\/cameras\/([^/]+)\/calibrations(?:\/(\d+)x(\d+))?$/))) {
@@ -758,6 +1010,13 @@ export class MockDaemon {
     return err(404, 'not_found', 'no such API endpoint');
   }
 
+  private settingsJson(): Settings {
+    if (this.networkSupported) return this.settings;
+    const { network: _network, ...rest } = this.settings;
+    void _network;
+    return rest;
+  }
+
   private putSettings(patch: Record<string, unknown>): MockResponse {
     const next: Settings = { ...this.settings, recording: { ...this.settings.recording } };
     if ('teamNumber' in patch) {
@@ -794,6 +1053,32 @@ export class MockDaemon {
       if (typeof patch.fieldLayout !== 'string' || !this.fields.some((f) => f.name === patch.fieldLayout)) return err(400, 'invalid', `unknown field layout ${String(patch.fieldLayout)}`);
       next.fieldLayout = patch.fieldLayout;
     }
+    if ('network' in patch && this.networkSupported) {
+      const np = patch.network;
+      if (!np || typeof np !== 'object' || Array.isArray(np)) return err(400, 'invalid', 'network: must be an object');
+      const raw = np as Record<string, unknown>;
+      const merged: NetworkSettings = { ...(this.settings.network as NetworkSettings) };
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === 'fieldMode') {
+          if (v !== 'auto' && v !== 'on' && v !== 'off') return err(400, 'invalid', 'network.fieldMode: must be "auto", "on" or "off"');
+          merged.fieldMode = v;
+        } else if (NETWORK_RANGES[k]) {
+          const [lo, hi, int] = NETWORK_RANGES[k]!;
+          const nullable = k === 'homeBudgetMbps' || k === 'ntConvenienceHz';
+          if (v === null && nullable) {
+            (merged as Record<string, unknown>)[k] = null;
+            continue;
+          }
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi || (int && !Number.isInteger(v))) {
+            return err(400, 'invalid', `network.${k}: must be ${nullable ? 'null or ' : ''}${int ? 'an integer ' : 'a number '}in [${lo}, ${hi}]`);
+          }
+          (merged as Record<string, unknown>)[k] = v;
+        } else {
+          return err(400, 'invalid', `network.${k}: unknown field`);
+        }
+      }
+      next.network = merged;
+    }
     if (patch.recording && typeof patch.recording === 'object') {
       const r = patch.recording as Record<string, unknown>;
       if ('maxDiskUseMb' in r && (typeof r.maxDiskUseMb !== 'number' || r.maxDiskUseMb < 10)) return err(400, 'invalid', 'recording.maxDiskUseMb: must be in [10, 1e8]');
@@ -801,7 +1086,7 @@ export class MockDaemon {
     }
     this.settings = next;
     this.log('info', 'settings saved');
-    return ok(next);
+    return ok(this.settingsJson());
   }
 
   private putConfig(id: string, patch: Record<string, unknown>): MockResponse {
@@ -834,6 +1119,29 @@ export class MockDaemon {
         } else {
           return err(400, 'invalid', `tracking.${k}: unknown field`);
         }
+      }
+    }
+    if ('stream' in patch) {
+      const sp = patch.stream;
+      if (!sp || typeof sp !== 'object' || Array.isArray(sp)) return err(400, 'invalid', 'stream: must be an object');
+      const raw = sp as Record<string, unknown>;
+      const ranges: Record<string, [number, number]> = { maxFps: [1, 120], scale: [1, 8], quality: [10, 100] };
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === 'preset') {
+          if (!this.networkSupported) return err(400, 'invalid', 'stream.preset: unknown field');
+          if (typeof v !== 'string' || !(v === 'custom' || PRESETS[v])) return err(400, 'invalid', 'stream.preset: must be "low", "medium", "high", "full" or "custom"');
+        } else if (ranges[k]) {
+          const [lo, hi] = ranges[k]!;
+          if (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi) return err(400, 'invalid', `stream.${k}: must be an integer in [${lo}, ${hi}]`);
+        } else if (k !== 'overlay') {
+          return err(400, 'invalid', `stream.${k}: unknown field`);
+        }
+      }
+      if (this.networkSupported) {
+        const direct = ['maxFps', 'scale', 'quality'].some((k) => k in raw);
+        const named = typeof raw.preset === 'string' && raw.preset !== 'custom';
+        if (named && !direct) Object.assign(next.stream, PRESETS[raw.preset as string]!);
+        else if (direct) next.stream.preset = 'custom'; // "setting any of those directly makes it custom"
       }
     }
     const wasEnabled = c.config.enabled;

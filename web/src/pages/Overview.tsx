@@ -11,6 +11,8 @@ import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loa
 import { useToast } from '../ui/Toasts';
 import { href } from '../lib/route';
 import { TrackingLine } from '../ui/TrackingReadout';
+import { BandwidthUsage } from '../ui/BandwidthUsage';
+import { OVERVIEW_STREAM } from '../lib/network';
 
 const STAGE_NAMES = ['Exposure', 'Transfer', 'Decode', 'Detect', 'Pose + publish'] as const;
 
@@ -60,7 +62,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
         </div>
         <span className="mono muted cam-mode">{mode}</span>
       </div>
-      <Preview camera={cam.id} streaming={s.streaming} offlineReason={s.error ?? (s.connected ? null : 'Camera disconnected')} scale={2} fps={15} label="Live camera view" />
+      <Preview camera={cam.id} streaming={s.streaming} offlineReason={s.error ?? (s.connected ? null : 'Camera disconnected')} scale={OVERVIEW_STREAM.scale} fps={OVERVIEW_STREAM.fps} quality={OVERVIEW_STREAM.quality} label="Live camera view" />
       <div className="cam-body">
         <div className="cam-status">
           <div className="cam-state" aria-label="Pose state">
@@ -256,6 +258,7 @@ function SystemCard({ status }: { status: Status | null }) {
   return (
     <Card title="System" className="ov-system" live>
       <CpuLoad load={sys.cpuLoad} freqMHz={sys.cpuFreqMHz} />
+      {status.network && <BandwidthUsage compact />}
       <div className="kv-block">
         <Kv k="Memory">
           {fmtMb(sys.memUsedMb)} / {fmtMb(sys.memTotalMb)}

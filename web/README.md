@@ -45,6 +45,11 @@ Temporal tag tracking in the mock: a 20 s cycle (full scan after a start, tracke
 the `tracking.enabled` switch is honoured (off = full scans only), out-of-range `tracking.*` values get a 400 naming
 the field. `daemon.trackingPin = 'tracked' | 'full' | 'fallback_full'` holds one mode (tests, screenshots) and
 `daemon.trackingSupported = false` imitates an older daemon that sends no tracking fields.
+Bandwidth in the mock: a bytes-per-pixel model with a governor (fps down to 10, then smaller picture, then fps 2, then quality
+40), 503 `bandwidth` once every stream at its floor no longer fits, 400s naming `network.<field>`. `daemon.fmsAttached`
+(`true | false | null`, also `GET /mock/fms?attached=1|0|null` and `POST /debug/fault` with `network.fmsAttached`) plays the robot's
+field-connection report, `daemon.networkSupported = false` imitates an older daemon, `daemon.streams` lists open previews.
+Moving search windows and a rotating scan band ride on the `frame` events.
 The same mock core backs the unit tests (`src/test/harness.tsx`).
 
 ### Against a real daemon
@@ -91,7 +96,20 @@ design/              the approved mockups (reference only; not part of the build
   followed, last full-scan reason, detect p50/p99 tracked vs full) and Overview cards carry one line ("Tracking 3 tags · 12% of
   frame" / "Full scan" / "Tracking off"). Every mode, fallback and reset string has a plain-words label; unknown strings are
   shown raw. A daemon that sends no `tracking` object gets none of this (a one-line note instead of the switch).
-  The API does not expose the search windows, so the preview has no window overlay.
+  **Search windows**: with "Show search windows" on (default off, remembered per browser in `localStorage` `orion.searchWindows`)
+  the Camera setup preview outlines `trackingRois` (solid) and `trackingBand` (dashed, with a short fading trail because the
+  daemon moves the band every tracked frame) in a neutral colour, with a legend. Nothing is drawn while tracking is off or the
+  fields are absent (`drawSearch` in `ui/Preview.tsx`).
+- **Bandwidth** (`lib/network.ts`, `ui/BandwidthUsage.tsx`, Settings "Network bandwidth" card): field mode Auto/On/Off, competition
+  budget (default 4 Mbit/s; the field limit is 7), optional home budget, Advanced dashboard event rate and NetworkTables rate, range
+  checks in the form and the daemon's 400 shown under the field it names. A live meter (budget in force and why, "Limiting previews
+  to stay under X Mbit/s", per-kind breakdown; a compact version in Overview's System card) warns at 85 % of the budget or above
+  7 Mbit/s in any mode. The sidebar/top bar shows "Field mode · X Mbit/s" while the competition budget is in force. Camera setup's
+  "Preview stream" card has a Low/Medium/High/Full/Custom preset (a named preset is sent alone in the PUT) and shows what was
+  asked for versus what the governor delivers; the preview caption says "Showing 480x360 at 8 fps, reduced to fit the budget".
+  A 503 `bandwidth` or `busy` answer shows a message with "Try again" (and a slow automatic retry). Overview thumbnails ask for
+  the Medium preset, one connection per visible camera, and every connection gets a unique address (a re-mounted preview would
+  otherwise reuse a cancelled stream's image). A daemon with no `network` object gets none of this.
 - **Unsaved changes**: Cameras, Settings and the recording settings share one bar (`ui/DirtyBar.tsx`) that is sticky at
   the bottom of the viewport. While anything is unsaved, closing the tab asks first (`beforeunload`) and in-app
   navigation (sidebar, camera tiles, links, back/forward) shows "Leave without saving?" (`lib/guard.ts`).

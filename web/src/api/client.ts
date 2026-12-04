@@ -194,8 +194,8 @@ export const api = {
 /** URLs that the browser fetches itself (images, downloads); never fetched through `request`. */
 export const urls = {
   events: (cameras?: string[]) => `${API_BASE}/events${cameras?.length ? `?cameras=${cameras.map(enc).join(',')}` : ''}`,
-  stream: (id: string, o: { overlay?: boolean; scale?: number; fps?: number; nonce?: number } = {}) =>
-    `${API_BASE}/cameras/${enc(id)}/stream.mjpg${qs({ overlay: o.overlay ? 1 : 0, scale: o.scale, fps: o.fps, t: o.nonce })}`,
+  stream: (id: string, o: { overlay?: boolean; scale?: number; fps?: number; quality?: number; nonce?: number } = {}) =>
+    `${API_BASE}/cameras/${enc(id)}/stream.mjpg${qs({ overlay: o.overlay ? 1 : 0, scale: o.scale, fps: o.fps, quality: o.quality, t: o.nonce })}`,
   snapshot: (id: string, full = false) => `${API_BASE}/cameras/${enc(id)}/snapshot.jpg${full ? '?full=1' : ''}`,
   boardSvg: (b: CalibrationBoard) => `${API_BASE}/calibration/board.svg${qs(boardParams(b))}`,
   exportConfig: () => `${API_BASE}/system/export`,

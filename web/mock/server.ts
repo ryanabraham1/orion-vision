@@ -82,6 +82,12 @@ export async function startMockServer(opts: MockOptions & { port?: number; stati
           daemon.downUntil = clock() + Number(url.searchParams.get('ms') ?? 5000);
           return send(res, { status: 200, json: { downUntil: daemon.downUntil } });
         }
+        // /mock/fms?attached=1|0|null: what the robot published on /orion/robot/fms_attached (demos; tests use daemon.fmsAttached).
+        if (path === '/mock/fms') {
+          const v = url.searchParams.get('attached');
+          daemon.fmsAttached = v === '1' || v === 'true' ? true : v === '0' || v === 'false' ? false : null;
+          return send(res, { status: 200, json: { fmsAttached: daemon.fmsAttached } });
+        }
         return send(res, { status: 404, json: {} });
       }
       if (path.startsWith('/api/')) {
@@ -110,19 +116,25 @@ export async function startMockServer(opts: MockOptions & { port?: number; stati
             res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
             return void res.end(frame(Math.floor(clock() / 66) % LOOP_FRAMES));
           }
-          const fps = Math.min(30, Math.max(1, Number(url.searchParams.get('fps') ?? 15)));
+          // Admission and the bandwidth governor live in the mock daemon: 503 `bandwidth` when even the floor would not fit.
+          const admitted = daemon.openStream(id, url.searchParams, req.socket.remoteAddress ?? '192.168.1.50');
+          if ('error' in admitted) return send(res, admitted.error);
+          const stream = admitted.stream;
           res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=orionframe', 'Cache-Control': 'no-cache, no-store' });
           streams.add(res);
+          let timer: ReturnType<typeof setTimeout> | undefined;
           const push = () => {
             const jpg = frame((Math.floor(clock() / 66) + c.phase) % LOOP_FRAMES);
             res.write(`--orionframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.length}\r\n\r\n`);
             res.write(jpg);
             res.write('\r\n');
+            // paced by what the governor currently allows this stream
+            timer = setTimeout(push, 1000 / Math.min(30, Math.max(1, daemon.streamNow(stream.id)?.fps ?? 15)));
           };
           push();
-          const t = setInterval(push, 1000 / fps);
           req.on('close', () => {
-            clearInterval(t);
+            clearTimeout(timer);
+            daemon.closeStream(stream.id);
             streams.delete(res);
           });
           return;

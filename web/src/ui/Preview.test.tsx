@@ -58,6 +58,17 @@ describe('MJPEG preview', () => {
     expect(img().src).toMatch(/^data:image\/gif/);
   });
 
+  it('a preview mounted again (leave the page and come back) asks for a new connection, not the old address', () => {
+    const a = mount();
+    setIntersecting(true);
+    const first = img().src;
+    a.unmount();
+    mount();
+    setIntersecting(true);
+    expect(img().src).toContain('stream.mjpg');
+    expect(img().src).not.toBe(first);
+  });
+
   it('never opens a stream for a camera that is not streaming and says why', () => {
     mount(false);
     setIntersecting(true);

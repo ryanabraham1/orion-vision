@@ -557,6 +557,57 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     await click('Discard');
     await A('settings (discarded)');
 
+    // ---- bandwidth: field mode in force, previews limited, over the field limit, invalid input, a refused preview, search windows
+    const dm = mock.daemon;
+    const openPreviews = () => {
+      dm.streams = [];
+      for (const c of dm.cams.filter((x) => x.config.enabled)) dm.openStream(c.id, new URLSearchParams('fps=30&scale=2&quality=70'));
+    };
+    dm.fmsAttached = true;
+    openPreviews();
+    await go(p, '#/settings', 'text=Network bandwidth', 1200);
+    await A('settings (field mode, previews limited)');
+    expect(await page.getByTestId('field-mode-indicator').count() === 1, `settings @${width}: no field mode indicator in the sidebar / top bar`);
+    const bw = await page.evaluate(() => {
+      const t = document.querySelector('.side-status')!.getBoundingClientRect();
+      const rows = [...document.querySelectorAll('.side-status .ss-row')].map((r) => r.getBoundingClientRect());
+      const side = document.querySelector('.sidebar')!.getBoundingClientRect();
+      return { statusH: t.height, sideH: side.height, rowsInside: rows.every((r) => r.top >= side.top - 0.5 && r.bottom <= side.bottom + 0.5) };
+    });
+    expect(bw.rowsInside, `settings @${width}: the field mode row sticks out of the top bar / sidebar`);
+    await staleRound(p, 'settings (field mode)');
+    await page.getByRole('button', { name: 'Advanced' }).click();
+    await A('settings (network advanced)');
+    await page.getByLabel('Competition budget (Mbit/s)').fill('0.1');
+    await page.getByLabel('Dashboard event rate (per second)').fill('99');
+    await page.locator('.dirty-bar').waitFor();
+    await A('settings (network invalid)');
+    await click('Discard');
+    dm.streams = [];
+    dm.fmsAttached = null;
+    openPreviews(); // home, unlimited, two full-quality previews: above the 7 Mbit/s field limit
+    await go(p, '#/settings', 'text=Network bandwidth', 1200);
+    await A('settings (network above the field limit)');
+    await go(p, '#/', '.cam-card', 1200);
+    await page.getByRole('button', { name: 'Show breakdown' }).click();
+    await A('overview (bandwidth breakdown open)');
+    dm.streams = [];
+    dm.fmsAttached = true;
+    await page.evaluate(() => localStorage.setItem('orion.searchWindows', '1'));
+    await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video', 2500);
+    await A('cameras (field mode, search windows)');
+    await page.getByLabel('Quality preset').selectOption('custom');
+    await A('cameras (preset custom)');
+    await click('Discard');
+    await page.evaluate(() => localStorage.removeItem('orion.searchWindows'));
+    dm.fmsAttached = null;
+    dm.settings.network = { ...dm.settings.network!, fieldMode: 'on', competitionBudgetMbps: 0.5, sseFrameHz: 30 };
+    await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video', 800);
+    await page.waitForSelector('text=Preview paused to protect the bandwidth budget', { timeout: 10_000 });
+    await A('cameras (preview refused)');
+    dm.settings.network = { fieldMode: 'auto', competitionBudgetMbps: 4, homeBudgetMbps: null, sseFrameHz: 10, ntConvenienceHz: null };
+    dm.streams = [];
+
     // ---- phone menu sheet
     if (width < 900) {
       await go(p, '#/', '.cam-card');
@@ -588,6 +639,9 @@ async function checkTabOrder(page: Page, label: string) {
       const cs = getComputedStyle(el);
       if (cs.visibility === 'hidden' || cs.display === 'none' || (el as HTMLInputElement).disabled || el.closest('.sr-only, [hidden]')) continue;
       if (el.getBoundingClientRect().width === 0 && !el.classList.contains('skip-link')) continue;
+      // A native radio group is one Tab stop (the checked one); its other radios are reached with the arrow keys.
+      const r = el as HTMLInputElement;
+      if (r.type === 'radio' && !r.checked && r.name && document.querySelector(`input[type="radio"][name="${r.name}"]:checked`)) continue;
       el.setAttribute('data-kb', String(i++));
     }
   }, FOCUSABLE);

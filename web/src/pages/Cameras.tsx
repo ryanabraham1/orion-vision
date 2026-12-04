@@ -3,7 +3,9 @@ import { api, errorMessage, urls } from '../api/client';
 import type { Camera, CameraConfig, Control, VideoMode } from '../api/types';
 import { deepEqual, diffPatch, setPath } from '../lib/diff';
 import { fmtMode, fmtNum, middleTruncate } from '../lib/format';
-import { useDocumentTitle } from '../lib/hooks';
+import { useDocumentTitle, useStoredFlag } from '../lib/hooks';
+import { PRESET_ORDER, STREAM_PRESETS, fmtPreview, isReduced, presetLabel, presetOf, previewSize, streamFor, streamPatch, withPreset } from '../lib/network';
+import type { StreamPreset } from '../api/types';
 import { href, navigate } from '../lib/route';
 import { useUnsavedGuard } from '../lib/guard';
 import { useLive, useOffline } from '../state/context';
@@ -178,7 +180,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
     setSaving(true);
     setSaveError(undefined);
     try {
-      const patch = diffPatch(base, draft) ?? {};
+      const patch = streamPatch(diffPatch(base, draft)) ?? {};
       const updated = await api.saveCameraConfig(cam.id, patch);
       onSaved(updated);
       notify('success', 'Camera settings saved');
@@ -215,6 +217,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const p = draft.pose;
   const supportsTracking = draft.tracking !== undefined; // an older daemon does not send it
   const tr = trackingOf(draft);
+  const [showWindows, setShowWindows] = useStoredFlag('orion.searchWindows', false);
 
   const forget = async () => {
     try {
@@ -245,13 +248,13 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
             </div>
           </div>
 
-          <Preview camera={cam.id} streaming={status.streaming} offlineReason={status.error ?? (status.connected ? null : 'Camera disconnected')} scale={draft.stream.scale} fps={Math.min(30, draft.stream.maxFps)} className="cam-edit-video" label="Live camera view" tagDistance>
+          <Preview camera={cam.id} streaming={status.streaming} offlineReason={status.error ?? (status.connected ? null : 'Camera disconnected')} scale={draft.stream.scale} fps={Math.min(30, draft.stream.maxFps)} quality={draft.stream.quality} className="cam-edit-video" label="Live camera view" tagDistance searchWindows={showWindows && supportsTracking && tr.enabled}>
             <div className="chip" aria-label="Frame rate and latency">
               {fmtNum(status.fps, 1)} fps · {fmtNum(status.latencyMs.total, 1)} ms
             </div>
           </Preview>
 
-          <TrackingReadout tracking={status.tracking} streaming={status.streaming} />
+          <TrackingReadout tracking={status.tracking} streaming={status.streaming} searchWindows={showWindows} onSearchWindows={supportsTracking ? setShowWindows : undefined} />
 
           <Card title="Detection">
             {supportsTracking ? (
@@ -402,11 +405,13 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
             <div className="small muted">Measured from the robot centre on the floor. Forward, left and up are positive. Robot code can override these values.</div>
           </Card>
 
-          <Card title="Preview stream">
-            <RowNum label="Max frame rate" value={draft.stream.maxFps} min={1} max={120} decimals={0} integer onChange={(v) => set(['stream', 'maxFps'], v)} />
-            <RowNum label="Downscale" hint="1 to 8; higher is a smaller picture." value={draft.stream.scale} min={1} max={8} integer onChange={(v) => set(['stream', 'scale'], v)} />
-            <RowNum label="JPEG quality" value={draft.stream.quality} min={10} max={100} integer onChange={(v) => set(['stream', 'quality'], v)} />
-          </Card>
+          <PreviewStreamCard
+            camera={cam.id}
+            stream={draft.stream}
+            mode={status.mode ?? draft.mode}
+            onPreset={(p) => set(['stream'], withPreset(draft.stream, p))}
+            onValue={(k, v) => set(['stream', k], v)}
+          />
           <Card title="Camera" stack>
             <RowCheck label="Enabled" checked={draft.enabled} onChange={(v) => set(['enabled'], v)} />
             <Kv k="Source">
@@ -445,6 +450,71 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
         />
       )}
     </FormScope>
+  );
+}
+
+const PRESET_BLURB: Record<StreamPreset, string> = {
+  low: 'Smallest picture. Best for a congested radio.',
+  medium: 'Good for Overview thumbnails and a shared link.',
+  high: 'The default: sharp enough to check tags at a glance.',
+  full: 'Full resolution at the best quality. Home use: a field radio cannot carry it.',
+  custom: 'Set the frame rate, downscale and quality yourself.',
+};
+
+/**
+ * How previews of this camera look: a preset (or custom numbers) is the most the daemon will ever send; while a bandwidth
+ * budget is in force it may send less, and the card says what it is showing right now and why.
+ */
+function PreviewStreamCard({ camera, stream, mode, onPreset, onValue }: { camera: string; stream: CameraConfig['stream']; mode: VideoMode; onPreset: (p: StreamPreset) => void; onValue: (k: 'maxFps' | 'scale' | 'quality', v: number) => void }) {
+  const net = useLive((s) => s.status?.network);
+  const offline = useOffline();
+  const hasPreset = stream.preset !== undefined; // an older daemon has no presets: just the three numbers
+  const preset = presetOf(stream);
+  const live = streamFor(net, camera);
+  const sz = previewSize(mode, stream.scale);
+  return (
+    <Card title="Preview stream">
+      {hasPreset && (
+        <RowSelect
+          label="Quality preset"
+          value={preset}
+          onChange={(v) => onPreset(v as StreamPreset)}
+          options={[...PRESET_ORDER.map((p) => ({ value: p, label: presetLabel(p) })), { value: 'custom', label: 'Custom' }]}
+          hint={
+            <>
+              {preset !== 'custom' && STREAM_PRESETS[preset] && (
+                <span className="mono">
+                  {sz ? `${sz.w} × ${sz.h}` : `1/${stream.scale} size`}, up to {stream.maxFps} fps, quality {stream.quality}.{' '}
+                </span>
+              )}
+              {PRESET_BLURB[preset]}
+            </>
+          }
+        />
+      )}
+      {(!hasPreset || preset === 'custom') && (
+        <>
+          <RowNum label="Max frame rate" value={stream.maxFps} min={1} max={120} decimals={0} integer onChange={(v) => onValue('maxFps', v)} />
+          <RowNum label="Downscale" hint="1 to 8; higher is a smaller picture." value={stream.scale} min={1} max={8} integer onChange={(v) => onValue('scale', v)} />
+          <RowNum label="JPEG quality" value={stream.quality} min={10} max={100} integer onChange={(v) => onValue('quality', v)} />
+        </>
+      )}
+      {live && !live.loopback && (
+        <div className="stream-now live-dim" aria-label="Preview right now">
+          <Kv k="Asked for">{fmtPreview(mode, live.requested)}</Kv>
+          <Kv k="Showing now">{fmtPreview(mode, live.effective)}</Kv>
+          <div className="small stream-now-t">
+            {offline ? (
+              <span className="muted">Last known state.</span>
+            ) : isReduced(live) ? (
+              <Status tone="neutral">Reduced to fit the bandwidth budget</Status>
+            ) : (
+              <span className="muted">As asked for.</span>
+            )}
+          </div>
+        </div>
+      )}
+    </Card>
   );
 }
 

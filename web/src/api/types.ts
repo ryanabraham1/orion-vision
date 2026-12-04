@@ -124,7 +124,17 @@ export type TrackingConfig = {
   maxMissedFrames: number;
 };
 
-export type StreamConfig = { maxFps: number; scale: number; quality: number; overlay: boolean };
+/** Named upper bounds for previews of a camera (docs/API.md CameraConfig.stream). Setting maxFps / scale / quality directly makes it "custom". */
+export type StreamPreset = 'low' | 'medium' | 'high' | 'full' | 'custom';
+
+export type StreamConfig = {
+  maxFps: number;
+  scale: number;
+  quality: number;
+  overlay: boolean;
+  /** Additive: absent on a daemon without bandwidth presets. */
+  preset?: StreamPreset;
+};
 
 export type CameraConfig = {
   nickname: string;
@@ -190,7 +200,17 @@ export type FrameResult = {
   timeSynced?: boolean; // daemon extra
   trackingMode?: TrackingMode; // additive: how this frame was detected
   pixelFraction?: number; // additive: detector pixels / image pixels
+  /** Additive: search windows of this frame as [x, y, w, h] in full-resolution pixels (the band is not included); [] on full frames. */
+  trackingRois?: Rect4[];
+  /** Additive: the rotating scan band searched on this frame ([x, y, w, h], full width); null = none. */
+  trackingBand?: Rect4 | null;
+  trackingNumRois?: number; // additive: = trackingRois.length
+  trackingBandIndex?: number | null; // additive: band index 0..scanBands-1, null if none
+  trackingTracks?: number; // additive: tags tracked after this frame
 };
+
+/** [x, y, w, h] in full-resolution pixels. */
+export type Rect4 = [number, number, number, number];
 
 export type RecordingState = {
   active: boolean;
@@ -273,6 +293,67 @@ export type Status = {
   system: SystemStatus;
   cameras: CameraStatus[];
   recording: RecordingState;
+  /** Additive: bandwidth use and the budget in force. Absent on an older daemon. */
+  network?: NetworkStatus;
+};
+
+export type FieldModeSetting = 'auto' | 'on' | 'off';
+
+/** Why the budget in force is the one it is. Unknown strings (a newer daemon) are possible: show them raw. */
+export type FieldModeReason = 'fms_attached' | 'fms_not_attached' | 'no_fms_topic' | 'forced_on' | 'forced_off' | (string & {});
+
+/** One open MJPEG preview as the governor sees it. */
+export type NetworkStream = {
+  camera: string;
+  client: string;
+  /** Loopback clients are never limited. */
+  loopback: boolean;
+  /** After clamping to the camera's preset. */
+  requested: { fps: number; scale: number; quality: number };
+  /** What the governor currently allows. */
+  effective: { fps: number; scale: number; quality: number };
+  mbps: number;
+};
+
+/** Rates are bytes written to sockets over the last `windowS` seconds, in Mbit/s. Only radio traffic counts against a budget. */
+export type NetworkStatus = {
+  fieldMode: {
+    /** true = the competition budget is in force. */
+    active: boolean;
+    setting: FieldModeSetting;
+    /** null = never received (robot code does not publish it) or NT down. */
+    fmsAttached: boolean | null;
+    reason: FieldModeReason;
+  };
+  /** Budget in force; null = unlimited. */
+  budgetMbps: number | null;
+  usage: {
+    windowS: number;
+    totalMbps: number;
+    previewMbps: number;
+    sseMbps: number;
+    apiMbps: number;
+    loopbackMbps: number;
+    /** NT4 bytes oriond sends to the NT server (robot Ethernet; never limited). */
+    ntMbps: number;
+    totalBytes: { preview: number; sse: number; api: number; nt: number; loopback: number };
+  };
+  /** true = the governor is degrading previews below their settings. */
+  limited: boolean;
+  limitedReason: string | null;
+  streams: NetworkStream[];
+};
+
+export type NetworkSettings = {
+  fieldMode: FieldModeSetting;
+  /** 0.5..100, default 4. */
+  competitionBudgetMbps: number;
+  /** 0.5..1000 or null = unlimited. */
+  homeBudgetMbps: number | null;
+  /** 1..30, default 10: max `frame` events per camera per SSE client. */
+  sseFrameHz: number;
+  /** null = every frame; 0 = off; else at most this rate. */
+  ntConvenienceHz: number | null;
 };
 
 export type Settings = {
@@ -280,6 +361,8 @@ export type Settings = {
   ntServer: string | null;
   hostname: string;
   fieldLayout: string;
+  /** Additive: absent on a daemon without bandwidth budgets. */
+  network?: NetworkSettings;
   recording: {
     autoRecordOnEnable: boolean;
     maxDiskUseMb: number;

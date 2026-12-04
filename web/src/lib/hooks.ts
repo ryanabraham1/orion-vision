@@ -130,3 +130,31 @@ export function useMedia(query: string): boolean {
   }, [query]);
   return matches;
 }
+
+/**
+ * A boolean kept in localStorage (per browser). Storage can be blocked: the value then lives for this page only.
+ */
+export function useStoredFlag(key: string, initial = false): [boolean, (v: boolean) => void] {
+  const [value, setValue] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem(key);
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch {
+      /* storage blocked */
+    }
+    return initial;
+  });
+  const set = useCallback(
+    (v: boolean) => {
+      setValue(v);
+      try {
+        localStorage.setItem(key, v ? '1' : '0');
+      } catch {
+        /* storage blocked: the choice holds until the page closes */
+      }
+    },
+    [key],
+  );
+  return [value, set];
+}

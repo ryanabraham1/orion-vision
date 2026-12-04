@@ -128,12 +128,14 @@ export function PageHead({ title, sub, children, primary, together = false }: { 
 }
 
 /** Show/hide block with a real button (aria-expanded). Closed content is not rendered. */
-export function Disclosure({ label, closedLabel, openLabel, children, className = '' }: { label?: ReactNode; closedLabel?: ReactNode; openLabel?: ReactNode; children: ReactNode; className?: string }) {
+export function Disclosure({ label, closedLabel, openLabel, children, className = '', forceOpen = false }: { label?: ReactNode; closedLabel?: ReactNode; openLabel?: ReactNode; children: ReactNode; className?: string; /** Stays open while true (a field inside needs attention). */ forceOpen?: boolean }) {
   const [open, setOpen] = useState(false);
+  // A field inside needs attention: open it and keep it open (a later click cannot hide the problem, and the section does not collapse mid-edit).
+  if (forceOpen && !open) setOpen(true);
   const id = useId();
   return (
     <div className={`disclosure ${className}`}>
-      <button type="button" className="disclosure-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="disclosure-btn" aria-expanded={open} aria-controls={id} onClick={() => !forceOpen && setOpen(!open)}>
         <IconChevron open={open} />
         <span>{open ? (openLabel ?? label) : (closedLabel ?? label)}</span>
       </button>

@@ -1,7 +1,7 @@
 // Headless-Chromium screenshots of every page and state, light and dark, against the mock daemon serving the
 // production build. `npm run build && npm run screenshots` -> web/screenshots/*.png (the folder is emptied first,
 // so nothing stale survives).
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -35,6 +35,14 @@ async function shot(page: Page, name: string, theme: string, full = true) {
   console.log(`  ${name}-${theme}.png`);
 }
 
+/** One card (or any element) on its own: the details of a state without the rest of the page. */
+async function shotEl(loc: Locator, name: string, theme: string) {
+  await loc.scrollIntoViewIfNeeded();
+  await sleep(700);
+  await loc.screenshot({ path: join(OUT, `${name}-${theme}.png`) });
+  console.log(`  ${name}-${theme}.png`);
+}
+
 async function run(browser: Browser, theme: 'light' | 'dark') {
   const mock = await startMockServer({ port: 0, staticDir: DIST, root: true });
   const daemon: MockDaemon = mock.daemon;
@@ -63,6 +71,19 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await sleep(2200); // the stale counter runs
     await shot(page, name, theme, full);
     daemon.downUntil = 0;
+  };
+  const netCard = (page: Page) => page.locator('section.card', { has: page.getByRole('heading', { name: 'Network bandwidth' }) });
+  /** Two previews at full quality, registered like real streams (for pages that show no preview themselves). */
+  const openPreviews = () => {
+    daemon.streams = [];
+    for (const c of daemon.cams.filter((x) => x.config.enabled)) daemon.openStream(c.id, new URLSearchParams('fps=30&scale=2&quality=70'));
+  };
+  /** Back to the plain home state: auto field mode, robot silent, no previews, default budgets. */
+  const homeAgain = () => {
+    daemon.streams = [];
+    daemon.fmsAttached = null;
+    daemon.settings.network = { fieldMode: 'auto', competitionBudgetMbps: 4, homeBudgetMbps: null, sseFrameHz: 10, ntConvenienceHz: null };
+    daemon.faults = [];
   };
   const visit = async (page: Page, hash: string, ready: string, settle = 1500) => {
     await page.goto(`${base}/${hash}`);
@@ -184,6 +205,77 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.getByRole('button', { name: 'Keep editing' }).click();
     await page.getByRole('button', { name: 'Discard' }).click();
     await offline(page, 'settings-disconnected', true);
+    await sleep(3500);
+
+    // ---- bandwidth: the Settings card at home, on a field, limited, over the field limit, with errors ----
+    await visit(page, '#/settings', 'text=Network bandwidth', 1200);
+    await shotEl(netCard(page), 'settings-network-home', theme);
+    daemon.fmsAttached = true; // the robot reports a field connection: the competition budget applies
+    await sleep(1500);
+    await netCard(page).scrollIntoViewIfNeeded();
+    await shot(page, 'settings-network-field', theme, false); // viewport: the sidebar indicator and the card
+    openPreviews();
+    await sleep(1500);
+    await shotEl(netCard(page), 'settings-network-limited', theme);
+    daemon.settings.network!.competitionBudgetMbps = 1;
+    await sleep(1500);
+    await shotEl(netCard(page), 'settings-network-warning-budget', theme); // sweeping against a tight budget: close to it
+    homeAgain();
+    openPreviews(); // home, no limit, two full-quality previews: far above what a field radio carries
+    await sleep(1500);
+    await shotEl(netCard(page), 'settings-network-warning', theme);
+    homeAgain();
+    await sleep(1200);
+    // client-side range error, the Advanced section opens by itself; then a daemon 400 under its field
+    await page.getByLabel('Competition budget (Mbit/s)').fill('0.1');
+    await page.getByRole('button', { name: 'Advanced' }).click();
+    await page.getByLabel('Dashboard event rate (per second)').fill('45');
+    await shotEl(netCard(page), 'settings-network-invalid', theme);
+    await page.getByLabel('Competition budget (Mbit/s)').fill('6');
+    await page.getByLabel('Dashboard event rate (per second)').fill('10');
+    daemon.faults.push({ match: '/settings', method: 'PUT', once: true, res: { status: 400, json: { error: { code: 'invalid', message: 'network.competitionBudgetMbps: must be a number in [0.5, 100]' } } } });
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForSelector('.field-error');
+    await shotEl(netCard(page), 'settings-network-rejected', theme);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    homeAgain();
+
+    // ---- Overview on a field, previews limited ----
+    daemon.fmsAttached = true;
+    daemon.settings.network = { ...daemon.settings.network!, competitionBudgetMbps: 2 }; // two medium thumbnails fit 4 Mbit/s; 2 makes the governor step in
+    await visit(page, '#/', '.cam-card', 2000);
+    await page.waitForSelector('text=Previews are being limited', { timeout: 10_000 });
+    await shot(page, 'overview-field-limited', theme);
+    await page.getByRole('button', { name: 'Show breakdown' }).click();
+    await page.getByRole('heading', { name: 'System' }).scrollIntoViewIfNeeded();
+    await shot(page, 'overview-field-breakdown', theme, false);
+
+    // ---- Camera setup: the governor at work, the preset selector, the refused preview, search windows ----
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 3000);
+    await shot(page, 'cameras-degraded', theme);
+    homeAgain();
+    daemon.settings.network = { ...daemon.settings.network!, fieldMode: 'on', competitionBudgetMbps: 0.5, sseFrameHz: 30 };
+    await page.goto(`${base}/?fresh=1#/`); // a fresh page: the same address would only change the hash and keep the open preview
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 3500);
+    await page.waitForSelector('text=Preview paused to protect the bandwidth budget', { timeout: 10_000 });
+    await shot(page, 'cameras-preview-refused', theme, false);
+    homeAgain();
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1500);
+    await page.getByLabel('Quality preset').selectOption('custom');
+    await page.getByLabel('Quality preset').scrollIntoViewIfNeeded();
+    await shotEl(page.locator('section.card', { has: page.getByRole('heading', { name: 'Preview stream' }) }), 'cameras-preview-stream-custom', theme);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await page.getByLabel('Quality preset').selectOption('low');
+    await shotEl(page.locator('section.card', { has: page.getByRole('heading', { name: 'Preview stream' }) }), 'cameras-preview-stream-low', theme);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await page.evaluate(() => localStorage.setItem('orion.searchWindows', '1'));
+    await page.goto(`${base}/?fresh=2#/`);
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 2500);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shot(page, 'cameras-search-windows', theme, false);
+    await page.getByRole('switch', { name: 'Show search windows' }).scrollIntoViewIfNeeded();
+    await shot(page, 'cameras-search-windows-switch', theme, false);
+    await page.evaluate(() => localStorage.removeItem('orion.searchWindows'));
     await ctx.close();
   }
 
@@ -235,6 +327,11 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await shot(page, 'phone-recordings', theme);
     await visit(page, '#/settings', 'text=Field layout', 800);
     await shot(page, 'phone-settings', theme);
+    daemon.fmsAttached = true;
+    openPreviews();
+    await sleep(1500);
+    await shotEl(netCard(page), 'phone-settings-network', theme);
+    homeAgain();
     await visit(page, `#/calibration/${enc}`, 'text=Calibration board', 300);
     await page.getByRole('button', { name: 'Start calibration' }).click();
     await page.waitForSelector('.calib-video');
@@ -247,6 +344,18 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await visit(page, '#/', '.cam-card', 3200);
     await shot(page, 'phone-overview-recording', theme, false);
     await post(page, '/api/v1/recording/stop');
+    daemon.fmsAttached = true; // top bar indicator, limited previews under the thumbnails
+    daemon.settings.network = { ...daemon.settings.network!, competitionBudgetMbps: 2 };
+    await visit(page, '#/', '.cam-card', 3000);
+    await shot(page, 'phone-overview-field', theme, false);
+    await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 3000);
+    await page.evaluate(() => localStorage.setItem('orion.searchWindows', '1'));
+    await page.reload();
+    await page.waitForSelector('.cam-edit-video');
+    await sleep(2500);
+    await shot(page, 'phone-cameras-degraded', theme, false);
+    await page.evaluate(() => localStorage.removeItem('orion.searchWindows'));
+    homeAgain();
     await visit(page, '#/', '.cam-card', 800);
     await offline(page, 'phone-overview-disconnected', false);
     await sleep(3500);
@@ -274,6 +383,16 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await post(page, '/api/v1/recording/stop');
     await visit(page, '#/settings', 'text=Field layout', 800);
     await shot(page, 'phone320-settings', theme);
+    daemon.fmsAttached = true;
+    openPreviews();
+    await sleep(1500);
+    await shotEl(netCard(page), 'phone320-settings-network', theme);
+    await page.getByRole('button', { name: 'Advanced' }).click();
+    await shotEl(netCard(page), 'phone320-settings-network-advanced', theme);
+    await visit(page, '#/', '.cam-card', 3000);
+    await shot(page, 'phone320-overview-field', theme, false);
+    homeAgain();
+    await visit(page, '#/settings', 'text=Field layout', 800);
     await offline(page, 'phone320-settings-disconnected', false);
     await sleep(3500);
     // a long camera name beside the fps readout, and a saved camera that is switched off

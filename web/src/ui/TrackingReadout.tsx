@@ -1,6 +1,7 @@
 import type { DetectTimes, TrackingStatus } from '../api/types';
 import { fmtNum } from '../lib/format';
 import { fallbackLabel, fmtPct, modeLabel, resetLabel, summarize, summaryText } from '../lib/tracking';
+import { RowSwitch } from './form';
 import { Card, Kv, Status } from './primitives';
 
 function ms(t: DetectTimes | null | undefined, k: 'p50' | 'p99'): string {
@@ -8,7 +9,7 @@ function ms(t: DetectTimes | null | undefined, k: 'p50' | 'p99'): string {
 }
 
 /** Live "what is tag tracking doing" card on the camera setup page. Renders nothing when the daemon does not report tracking. */
-export function TrackingReadout({ tracking, streaming }: { tracking: TrackingStatus | undefined; streaming: boolean }) {
+export function TrackingReadout({ tracking, streaming, searchWindows, onSearchWindows }: { tracking: TrackingStatus | undefined; streaming: boolean; /** "Show search windows" on the preview; omitted = no switch. */ searchWindows?: boolean; onSearchWindows?: (v: boolean) => void }) {
   if (!tracking) return null;
   const t = tracking;
   const off = !t.enabled;
@@ -78,6 +79,15 @@ export function TrackingReadout({ tracking, streaming }: { tracking: TrackingSta
           </table>
           {speedup != null && speedup >= 1.05 && <div className="small muted">Tracked frames need {fmtNum(speedup, 1)}× less detect time than full scans.</div>}
         </>
+      )}
+      {onSearchWindows && (
+        <RowSwitch
+          className="win-switch"
+          label="Show search windows"
+          checked={!!searchWindows}
+          onChange={onSearchWindows}
+          hint={`Draws, on the preview above, a thin outline around every area the detector searched on the latest frame (search windows, solid) and the band it sweeps for new tags (dashed).${off ? ' Tracking is off, so nothing is drawn.' : ''} Remembered in this browser.`}
+        />
       )}
     </Card>
   );

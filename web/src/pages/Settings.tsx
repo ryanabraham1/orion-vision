@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, errorMessage, urls } from '../api/client';
-import type { FieldLayout, LogLevel, LogLine, NetworkInterface, NtCandidate, Settings, Status as StatusT } from '../api/types';
+import type { FieldLayout, FieldModeSetting, LogLevel, LogLine, NetworkInterface, NetworkSettings, NtCandidate, Settings, Status as StatusT } from '../api/types';
 import { fmtUptime } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { useLive, useLiveStore } from '../state/context';
 import { useUnsavedGuard } from '../lib/guard';
 import { DirtyBar } from '../ui/DirtyBar';
 import { ConfirmDialog } from '../ui/Modal';
-import { Button, Card, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, SelectField, Status, TextField } from '../ui/primitives';
+import { FIELD_LIMIT_MBPS, FIELD_MODES, NETWORK_RANGES } from '../lib/network';
+import { validateNumber } from '../ui/form';
+import { BandwidthUsage, NoBandwidthReport } from '../ui/BandwidthUsage';
+import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, SelectField, Status, TextField } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { TimeSyncRows } from './Overview';
 
@@ -25,8 +28,21 @@ export function validTeam(text: string): number | null {
 
 const isNumericHost = (h: string) => /^[\d.]+$/.test(h) || h.includes(':');
 
-/** The daemon refused the robot address: that message belongs under the field, not in the unsaved bar. */
-const isNtError = (e: unknown) => e instanceof ApiError && e.status === 400 && /ntServer/i.test(e.message);
+export type FormKey = 'team' | 'ntServer' | 'hostname' | 'fieldLayout' | 'fieldMode' | 'comp' | 'home' | 'sseHz' | 'ntHz';
+
+/** Which form field a daemon 400 is about (its message starts with the field name), so it can show under that field instead of in the unsaved bar. */
+const REJECT_FIELDS: [RegExp, FormKey][] = [
+  [/ntServer/i, 'ntServer'],
+  [/network\.competitionBudgetMbps/i, 'comp'],
+  [/network\.homeBudgetMbps/i, 'home'],
+  [/network\.sseFrameHz/i, 'sseHz'],
+  [/network\.ntConvenienceHz/i, 'ntHz'],
+  [/network\.fieldMode/i, 'fieldMode'],
+];
+export function rejectedField(e: unknown): FormKey | null {
+  if (!(e instanceof ApiError) || e.status !== 400) return null;
+  return REJECT_FIELDS.find(([re]) => re.test(e.message))?.[1] ?? null;
+}
 
 function fmtLink(n: NetworkInterface): string {
   const state = n.operstate === 'up' ? 'Up' : n.operstate === 'down' ? 'Down' : 'Unknown';
@@ -78,14 +94,43 @@ function NetworkRows({ status }: { status: StatusT }) {
   );
 }
 
-export type SettingsForm = { team: string; ntServer: string; hostname: string; fieldLayout: string };
+/** Bandwidth fields as typed. `null` = the daemon sends no `network` settings (older oriond): the card says so and nothing is sent. */
+export type NetForm = { fieldMode: FieldModeSetting; comp: string; home: string; sseHz: string; ntHz: string };
+export type SettingsForm = { team: string; ntServer: string; hostname: string; fieldLayout: string; net: NetForm | null };
 
 export function toForm(s: Settings): SettingsForm {
-  return { team: s.teamNumber == null ? '' : String(s.teamNumber), ntServer: s.ntServer ?? '', hostname: s.hostname, fieldLayout: s.fieldLayout };
+  const n = s.network;
+  return {
+    team: s.teamNumber == null ? '' : String(s.teamNumber),
+    ntServer: s.ntServer ?? '',
+    hostname: s.hostname,
+    fieldLayout: s.fieldLayout,
+    net: n ? { fieldMode: n.fieldMode, comp: String(n.competitionBudgetMbps), home: n.homeBudgetMbps == null ? '' : String(n.homeBudgetMbps), sseHz: String(n.sseFrameHz), ntHz: n.ntConvenienceHz == null ? '' : String(n.ntConvenienceHz) } : null,
+  };
 }
 
-export function validateSettings(f: SettingsForm): Partial<Record<keyof SettingsForm, string>> {
-  const e: Partial<Record<keyof SettingsForm, string>> = {};
+const rangeText = (min: number, max: number) => `${min} to ${max}`;
+
+/** A number field that may be left empty (meaning "no limit" / "every frame"). */
+function optionalNumber(text: string, o: { min: number; max: number; integer?: boolean }): { n: number | null; error?: string } {
+  if (text.trim() === '') return { n: null };
+  const r = validateNumber(text, o);
+  return r.error ? { n: null, error: `Enter a ${o.integer ? 'whole number' : 'number'} from ${rangeText(o.min, o.max)}, or leave empty` } : { n: r.n ?? null };
+}
+
+export function validateSettings(f: SettingsForm): Partial<Record<FormKey, string>> {
+  const e: Partial<Record<FormKey, string>> = {};
+  if (f.net) {
+    const r = NETWORK_RANGES;
+    const comp = validateNumber(f.net.comp, r.competitionBudgetMbps);
+    if (comp.error) e.comp = `Enter a number from ${rangeText(r.competitionBudgetMbps.min, r.competitionBudgetMbps.max)}`;
+    const home = optionalNumber(f.net.home, r.homeBudgetMbps);
+    if (home.error) e.home = home.error;
+    const hz = validateNumber(f.net.sseHz, { ...r.sseFrameHz, integer: true });
+    if (hz.error) e.sseHz = `Enter a whole number from ${rangeText(r.sseFrameHz.min, r.sseFrameHz.max)}`;
+    const nt = optionalNumber(f.net.ntHz, r.ntConvenienceHz);
+    if (nt.error) e.ntHz = `Enter a rate in Hz (0 turns them off), or leave empty for every frame`;
+  }
   if (f.team.trim() !== '') {
     if (!/^\d+$/.test(f.team.trim()) || Number(f.team) < 1 || Number(f.team) > 25599) e.team = 'Enter a team number from 1 to 25599, or leave empty';
   }
@@ -94,13 +139,140 @@ export function validateSettings(f: SettingsForm): Partial<Record<keyof Settings
   return e;
 }
 
-export function settingsPatch(f: SettingsForm): Partial<Settings> {
+/** The `network` part of the patch: only what changed against the saved settings (every field when `base` is not given). */
+function networkPatch(net: NetForm, base: NetworkSettings | undefined): Partial<NetworkSettings> | undefined {
+  const want: NetworkSettings = {
+    fieldMode: net.fieldMode,
+    competitionBudgetMbps: Number(net.comp.replace(',', '.')),
+    homeBudgetMbps: net.home.trim() === '' ? null : Number(net.home.replace(',', '.')),
+    sseFrameHz: Number(net.sseHz),
+    ntConvenienceHz: net.ntHz.trim() === '' ? null : Number(net.ntHz.replace(',', '.')),
+  };
+  if (!base) return want;
+  const out: Partial<NetworkSettings> = {};
+  for (const k of Object.keys(want) as (keyof NetworkSettings)[]) if (want[k] !== base[k]) (out as Record<string, unknown>)[k] = want[k];
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function settingsPatch(f: SettingsForm, base?: Settings): Partial<Settings> {
+  const network = f.net && (base ? base.network !== undefined : true) ? networkPatch(f.net, base?.network) : undefined;
   return {
     teamNumber: f.team.trim() === '' ? null : Number(f.team),
     ntServer: f.ntServer.trim() === '' ? null : f.ntServer.trim(),
     hostname: f.hostname,
     fieldLayout: f.fieldLayout,
+    ...(network ? { network: network as NetworkSettings } : {}),
   };
+}
+
+const formValue = (f: SettingsForm, k: FormKey): string => {
+  if (k === 'team' || k === 'ntServer' || k === 'hostname' || k === 'fieldLayout') return f[k];
+  if (!f.net) return '';
+  return k === 'fieldMode' ? f.net.fieldMode : f.net[k];
+};
+
+function robotReport(fms: boolean | null | undefined): string {
+  if (fms === true) return 'Robot reports: connected to a field';
+  if (fms === false) return 'Robot reports: not connected to a field';
+  return 'Robot reports: nothing yet (robot code does not publish the field state, or the robot is not connected)';
+}
+
+/** Field mode, budgets and the advanced rates, with the live usage readout on top. */
+function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; setForm: (f: SettingsForm) => void; errors: Partial<Record<FormKey, string>>; fms: boolean | null | undefined }) {
+  const net = form.net;
+  const set = (patch: Partial<NetForm>) => net && setForm({ ...form, net: { ...net, ...patch } });
+  const comp = net ? Number(net.comp.replace(',', '.')) : NaN;
+  return (
+    <Card title="Network bandwidth" stack>
+      {net && (
+        <>
+          <div className="small muted">
+            The field radio allows each team {FIELD_LIMIT_MBPS} Mbit/s, shared with the robot. Orion keeps the camera previews and dashboard traffic under a budget; the vision pipeline, NetworkTables and recording are never slowed.
+          </div>
+          <BandwidthUsage />
+        </>
+      )}
+      {!net ? (
+        <NoBandwidthReport />
+      ) : (
+        <>
+          <fieldset className="radio-group" aria-describedby="fm-robot">
+            <legend>Field mode</legend>
+            {FIELD_MODES.map((m) => (
+              <label key={m.value} className="radio-row">
+                <input type="radio" name="field-mode" value={m.value} checked={net.fieldMode === m.value} onChange={() => set({ fieldMode: m.value })} aria-labelledby={`fm-${m.value}-t`} aria-describedby={`fm-${m.value}-h`} />
+                <span className="rr-text">
+                  <span id={`fm-${m.value}-t`} className="rr-t">
+                    {m.label}
+                  </span>
+                  <span id={`fm-${m.value}-h`} className="small muted">
+                    {m.help}
+                  </span>
+                </span>
+              </label>
+            ))}
+            <div id="fm-robot" className="small muted fm-robot">
+              {robotReport(fms)}
+            </div>
+            {errors.fieldMode && <div className="field-error">{errors.fieldMode}</div>}
+          </fieldset>
+          <div className="form-grid">
+            <TextField
+              label="Competition budget (Mbit/s)"
+              inputMode="decimal"
+              autoComplete="off"
+              className="mono"
+              value={net.comp}
+              error={errors.comp}
+              hint={
+                <>
+                  Used while field mode is in force. The field limit is {FIELD_LIMIT_MBPS}: keep this below it to leave room for the robot.
+                  {!errors.comp && comp >= FIELD_LIMIT_MBPS && <span className="warn"> This is at or above the field limit.</span>}
+                </>
+              }
+              onChange={(e) => set({ comp: e.target.value })}
+            />
+            <TextField
+              label="Home budget (Mbit/s)"
+              inputMode="decimal"
+              autoComplete="off"
+              className="mono"
+              value={net.home}
+              error={errors.home}
+              placeholder="No limit"
+              hint="Used when field mode is not in force. Leave empty for no limit, so previews can be as sharp as you like."
+              onChange={(e) => set({ home: e.target.value })}
+            />
+          </div>
+          <Disclosure label="Advanced" forceOpen={!!(errors.sseHz || errors.ntHz)} className="advanced">
+            <div className="form-grid bw-adv">
+              <TextField
+                label="Dashboard event rate (per second)"
+                inputMode="numeric"
+                autoComplete="off"
+                className="mono"
+                value={net.sseHz}
+                error={errors.sseHz}
+                hint="Most tag updates per second sent to each open dashboard, per camera. Lower uses less bandwidth but moves the tag outlines less smoothly. 1 to 30."
+                onChange={(e) => set({ sseHz: e.target.value })}
+              />
+              <TextField
+                label="NetworkTables convenience rate (Hz)"
+                inputMode="decimal"
+                autoComplete="off"
+                className="mono"
+                value={net.ntHz}
+                error={errors.ntHz}
+                placeholder="Every frame"
+                hint="How often the extra topics (pose, tag ids, fps …) are published. Empty = every frame, 0 = off. The observation topic your robot code reads is always published every frame."
+                onChange={(e) => set({ ntHz: e.target.value })}
+              />
+            </div>
+          </Disclosure>
+        </>
+      )}
+    </Card>
+  );
 }
 
 // ---------- logs ----------
@@ -213,14 +385,13 @@ export default function SettingsPage() {
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [confirmError, setConfirmError] = useState<string | undefined>(undefined);
   const [pendingImport, setPendingImport] = useState<File | null>(null);
-  // The daemon validates the robot address too: its 400 message is shown under the field until the text changes.
-  const [ntRejected, setNtRejected] = useState<{ value: string; message: string } | null>(null);
+  // The daemon validates too: a 400 that names a field is shown under that field until its text changes.
+  const [rejected, setRejected] = useState<{ key: FormKey; value: string; message: string } | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const layoutRef = useRef<HTMLInputElement>(null);
 
   const errors = form ? validateSettings(form) : {};
-  const serverNtError = form && ntRejected && ntRejected.value === form.ntServer ? ntRejected.message : undefined;
-  if (serverNtError && !errors.ntServer) errors.ntServer = serverNtError;
+  if (form && rejected && formValue(form, rejected.key) === rejected.value && !errors[rejected.key]) errors[rejected.key] = rejected.message;
   const dirty = !!(base && form && JSON.stringify(toForm(base)) !== JSON.stringify(form));
   const valid = Object.keys(errors).length === 0;
   useUnsavedGuard(dirty);
@@ -229,12 +400,13 @@ export default function SettingsPage() {
     if (!form) return;
     let s: Settings;
     try {
-      s = await api.saveSettings(settingsPatch(form));
+      s = await api.saveSettings(settingsPatch(form, base));
     } catch (e) {
-      if (isNtError(e)) setNtRejected({ value: form.ntServer, message: (e as ApiError).message });
+      const key = rejectedField(e);
+      if (key) setRejected({ key, value: formValue(form, key), message: (e as ApiError).message.replace(/^network\.\w+:\s*/, '') });
       throw e;
     }
-    setNtRejected(null);
+    setRejected(null);
     settings.setData(s);
     notify('success', 'Settings saved');
   });
@@ -349,6 +521,7 @@ export default function SettingsPage() {
                 </div>
               )}
             </Card>
+            <BandwidthCard form={form} setForm={setForm} errors={errors} fms={status?.network?.fieldMode.fmsAttached} />
             <Card title="Device" stack>
               <div className="form-grid">
                 <TextField label="Device name" autoComplete="off" spellCheck={false} value={form.hostname} error={errors.hostname} hint="Used as the host name on the network." onChange={(e) => setForm({ ...form, hostname: e.target.value })} />
@@ -482,7 +655,7 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
-      <DirtyBar dirty={dirty} saving={saving.pending} error={dirty && saving.error && !isNtError(saving.error) ? errorMessage(saving.error) : undefined} problem={valid ? undefined : 'Fix the highlighted fields to save.'} onSave={() => save()} onDiscard={() => {
+      <DirtyBar dirty={dirty} saving={saving.pending} error={dirty && saving.error && !rejectedField(saving.error) ? errorMessage(saving.error) : undefined} problem={valid ? undefined : 'Fix the highlighted fields to save.'} onSave={() => save()} onDiscard={() => {
           saving.clear();
           if (base) setForm(toForm(base));
         }} label="Unsaved settings" />
