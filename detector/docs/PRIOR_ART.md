@@ -9,11 +9,11 @@ it passes our accuracy gate.
 
 Evidence comes from three tools in this directory:
 
-* **Gate**: `hyperion-eval --gate` over the 2200-frame synthetic dataset (9114 tags; lens
+* **Gate**: `hyperion-eval --gate` over the 2000-frame synthetic dataset (8317 tags; lens
   pinhole 70° / 55° / wide 100° with distortion; clean, clutter, defocus, exposure, JPEG,
   lighting, low contrast, motion, noise, occlusion; size and tilt buckets). Fast must not be worse
   than reference in any bucket (recall −0.2 %, false positives, wrong ids, corner RMSE +0.01 px).
-* **Differential**: `test_robust_differential`, 2000 random scenes / 6816 tags, per-tag comparison.
+* **Differential**: `test_robust_differential`, 2000 random scenes / 6991 tags, per-tag comparison (now 0 divergences either way).
 * **Bench**: `hyperion-bench`, 1600x1200, per-stage p50 / p95 (host Ryzen 9 8945HS; ARM numbers
   are instruction counts under qemu, see `DESIGN.md` §7).
 
@@ -24,10 +24,16 @@ sparse-grid proposal stage, no `min_tag_px`, and no mode in which small or far t
 skipped. Following the agreed order (exact path first; sparse grid only if the exact path cannot
 meet the target, then opt-in with full-resolution fallback and quantified loss):
 
-* Typical scene (1600x1200): exact path estimated at **4.1-6.2 ms on 2 A76 cores** (28.9 M
-  instructions / frame). Meets ≤ 8 ms.
-* Clutter scene: estimated **11.6-17.4 ms on 2 A76 cores** (90.2 M instructions / frame). The
-  ≤ 12 ms target is **probably not met**; only the optimistic end of the range is under it.
+* Typical scene (1600x1200): exact path estimated at **5.1-7.7 ms on 2 A76 cores** (35.4 M
+  instructions / frame). Meets ≤ 8 ms, with little margin at the pessimistic end.
+* Clutter scene: estimated **14.6-21.9 ms on 2 A76 cores** (108.6 M instructions / frame). The
+  ≤ 12 ms target is **probably not met**.
+* Real ARM data point (GitHub CI, Neoverse-V3, 2 vCPU, before the exact tie-order fix): typical
+  306.7 fps 1T / 499 fps 2T, clutter 170.5 fps 2T. A V3 is a much wider, faster core than an A76,
+  so this bounds the A76 from above only.
+
+(The exact upstream tie order, needed for platform-independent results identical to upstream,
+raised the estimate from 4.1-6.2 / 11.6-17.4 ms; see `DESIGN.md` §2 item 2 and §7.)
 
 The estimate's uncertainty (IPC 1.2-1.8 assumed, no hardware available) is larger than the miss,
 so we have not built the sparse-grid mode yet: it is the only change on the table that costs
@@ -40,14 +46,14 @@ nothing here claims them.
 
 | # | NAPA technique | Status | Evidence / reason |
 |---|---|---|---|
-| 1 | **Sparse grid of samples** (every ¾ cell at `min_tag_px`, coarser grids for big tags), full-resolution work only on candidates | **Not adopted** (see above) | It is lossy by construction below `min_tag_px`: NAPA's own table shows the default (`min_tag_px=22`) is 0.315 ms but drops tags vs `min_tag_px=16` (5519 vs 5521 on their corpus; on Spectrum's Orin, ~13 % fewer sightings at the default). Our gate requires no recall loss in the 8-12 px and 12-20 px buckets, where the reference finds 4.4 % and 49.6 % of tags. |
+| 1 | **Sparse grid of samples** (every ¾ cell at `min_tag_px`, coarser grids for big tags), full-resolution work only on candidates | **Not adopted** (see above) | It is lossy by construction below `min_tag_px`: NAPA's own table shows the default (`min_tag_px=22`) is 0.315 ms but drops tags vs `min_tag_px=16` (5519 vs 5521 on their corpus; on Spectrum's Orin, ~13 % fewer sightings at the default). Our gate requires no recall loss in the 8-12 px and 12-20 px buckets, where the reference finds 5.2 % and 50.3 % of tags. |
 | 2 | **Skip flat tiles**, contrast bar rising with measured noise | **Adopted, exact variant** (`contrast_floor_from_margin`, default on) | We only skip regions whose contrast is below the lowest contrast a tag can have and still reach `min_decision_margin` (floor = 0.6·margin/(1+2·sharpening) = 12 DN at defaults), so it cannot drop a reportable tag. Gate: PASS with it on (all buckets). Not noise-adaptive: a noise-scaled bar would drop low-contrast tags the reference reports (`scenario/low_contrast` bucket). Timing: typical 1600x1200 frame 54.8 → 2.6 ms, clutter 37.8 → 10.1 ms (1 thread, host; boundary points 1.11 M → 0.056 M typical). |
-| 3 | **SIMD row thresholding, runs from bitmasks, union-find on runs** (cost ∝ runs) | **Adopted, independently designed** | Same idea as our `threshold.cpp` (fused per 32-row strip: tile min/max, 3x3 dilation, classify 64 px per iteration into bitmasks, runs, union-find on runs, upstream connectivity: white 8-, black 4-connected). Bit-exact with upstream's segmentation. Typical: threshold+CCL 0.6 ms 1T host. |
+| 3 | **SIMD row thresholding, runs from bitmasks, union-find on runs** (cost ∝ runs) | **Adopted, independently designed** | Same idea as our `threshold.cpp` (fused per 32-row strip: tile min/max, 3x3 dilation, classify 64 px per iteration into bitmasks, runs, union-find on runs, upstream connectivity: white 8-, black 4-connected). Bit-exact with upstream's segmentation, including upstream's union-find behaviour in the first and last image columns. Typical: threshold+CCL 0.6 ms 1T host. |
 | 4 | **Diagonal-contact check / `split_touching`** for touching tags | Not adopted | Changes connectivity vs upstream (would change the detection set on non-calibration scenes). FRC tags never touch. |
 | 5 | **Early rejection of impossible blobs** (size, aspect, overall darkness) before fitting | Not adopted beyond upstream's own checks | Upstream's cluster-size, area, convexity and critical-angle checks are kept exactly. Extra heuristic rejects were not gate-tested; quad fitting already rejects wrong-polarity clusters before the angle sort (no division), which removes about half of all clusters cheaply. |
 | 6 | **Loose decode once, before refinement** | **Implemented, disabled** (`DecodeParams::prefilter`) | Trial decode (hamming + 2, `DecodeTable::any_within`) on the unrefined quad. Restricted to cells ≥ 2 px: identical detection set, ~0.1 ms / frame saved — too small to justify the risk. Allowed on cells ≥ 1 px: **fails the gate** in the 12-20 px bucket (unrefined corners mis-sample tiny cells). |
-| 7 | **Edge measurement at full resolution, line fit with outlier rejection, gradient centre / midpoint crossing** | **Adopted in a different form** (our sub-pixel stage 1) | We fit a 2-D blurred-step model (logistic, per-edge blur, levels, Huber weights, saturation censoring) to bilinear samples on an edge-aligned grid, then intersect. Gate: all-tag corner RMSE **0.358 px vs 0.663** reference; p50 0.070 vs 0.137; wide-100° lens RMSE 0.34 vs 1.03. Cost 0.46 ms / frame (typical, 1T). |
-| 8 | **Bowed sides** (wide lenses) | **Adopted** | Edges ≥ 48 px get a quadratic bow term, with a straight-line fallback if the sag is implausible. 250+ px bucket RMSE 0.18 px vs 1.86 reference. |
+| 7 | **Edge measurement at full resolution, line fit with outlier rejection, gradient centre / midpoint crossing** | **Adopted in a different form** (our sub-pixel stage 1) | We fit a 2-D blurred-step model (logistic, per-edge blur, levels, Huber weights, saturation censoring) to bilinear samples on an edge-aligned grid, then intersect. Gate: all-tag corner RMSE **0.406 px vs 0.666** reference; p50 0.069 vs 0.139; wide-100° lens RMSE 0.43 vs 1.03. Cost 0.47 ms / frame (typical, 1T). |
+| 8 | **Bowed sides** (wide lenses) | **Adopted** | Edges ≥ 48 px get a quadratic bow term, with a straight-line fallback if the sag is implausible. 250+ px bucket RMSE 0.81 px vs 1.87 reference (p50 0.074 vs 0.303). |
 | 9 | Sides cut by the frame (partial tags) | Not adopted | Upstream needs four visible sides; we keep upstream's detection set. Would add detections the reference does not have; not a priority for localisation (partial tags have poor geometry). |
 | 10 | Regrow small fragmented tags | Not adopted | Changes the detection set; no evidence it is needed at decimate 1. |
 | 11 | Grey quiet zone retry / side one cell out | Not adopted | Same reason. |
@@ -73,30 +79,32 @@ grid below. Not evaluated.
 Its AprilTag defaults (decimate 1, blur 0, refine_edges on, hamming 0, decision margin 35, 4
 threads) are reproduced in our evaluation with both backends:
 
-| Setting (gate dataset, 9114 tags) | recall | FP | wrong id | corner RMSE | p50 | p95 |
+| Setting (gate dataset, 2000 frames, 8317 tags) | recall | FP | wrong id | corner RMSE | p50 | p95 |
 |---|---|---|---|---|---|---|
-| fast, PhotonVision defaults | 46.82 % | 0 | 0 | **0.342 px** | 0.069 | 0.399 |
-| reference (upstream), PhotonVision defaults | 46.82 % | 0 | 0 | 0.657 px | 0.137 | 0.948 |
-| — JPEG scenario only: fast / reference | 61.04 / 61.04 % | 0 / 0 | 0 / 0 | **0.143 / 0.565 px** | 0.060 / 0.096 | 0.240 / 0.756 |
-| fast, our defaults (hamming 1, margin 30) | 48.43 % | 0 | 0 | 0.358 px | 0.070 | 0.413 |
-| reference, WPILib default decimate 2 | 37.18 % | 0 | 0 | 0.737 px | 0.134 | 1.154 |
+| fast, PhotonVision defaults | 47.25 % | 0 | 0 | **0.386 px** | 0.068 | 0.437 |
+| reference (upstream), PhotonVision defaults | 47.25 % | 0 | 0 | 0.658 px | 0.139 | 0.982 |
+| — JPEG scenario only: fast / reference | 59.65 / 59.65 % | 0 / 0 | 0 / 0 | **0.268 / 0.660 px** | 0.059 / 0.095 | 0.285 / 0.894 |
+| fast, our defaults (hamming 1, margin 30) | 48.86 % | 0 | 0 | 0.406 px | 0.069 | 0.452 |
+| reference, WPILib default decimate 2 | 36.60 % | 0 | 0 | 0.765 px | 0.134 | 1.155 |
 
-(The WPILib-default row loses 12-20 px tags almost entirely: 7.5 % vs 49.6 % recall. It finds 4
-more of the 265 tags ≥ 250 px than either full-resolution backend.) JPEG is the camera's native
-transport and is weighted heavily: on JPEG frames the fast backend's corners are 4x more accurate
-than upstream's at the same recall.
+With PhotonVision's settings the two backends find exactly the same tags (0 differences in any
+bucket). The WPILib-default row loses small tags almost entirely (12-20 px: 6.9 % vs 50.3 %
+recall; 8-12 px: 0.07 % vs 5.2 %). It finds 6 more of the 218 tags ≥ 250 px than either
+full-resolution backend (82.1 % vs 79.4 %). JPEG is the camera's native transport and is weighted
+heavily: on JPEG frames the fast backend's corners are 2.5x more accurate (RMSE) and 1.6x (p50)
+than upstream's, at the same recall.
 
 ## NAPA's published numbers vs ours (not like for like)
 
 | | NAPA (README, i7-12700H, 1 core, their corpus) | Hyperion fast (Ryzen 8945HS host, 1 thread, 1600x1200) |
 |---|---|---|
-| median latency | 0.315 ms (default `min_tag_px=22`), 0.569 ms (`min_tag_px=16`) | 2.6 ms typical, 9.1-10.1 ms clutter (p50) |
-| upstream full resolution on the same machine | 54.6 ms median (173x NAPA default, 96x `min_tag_px=16`) | 93 ms typical, 65 ms clutter (36x / 6.5x slower than fast) |
-| recall | 5519/5521 (default), 5521/5521 (16 px) | identical to upstream AprilTag at decimate 1 within ±0.1 % per bucket |
-| corner error | median / p95 worst-corner 0.017 / 0.080 px | p50 / p95 per-corner 0.070 / 0.41 px over all conditions (0.05 / 0.26 px clean), RMSE 0.36 px |
+| median latency | 0.315 ms (default `min_tag_px=22`), 0.569 ms (`min_tag_px=16`) | 2.9 ms typical, 10.1 ms clutter (p50) |
+| upstream full resolution on the same machine | 54.6 ms median (173x NAPA default, 96x `min_tag_px=16`) | 97 ms typical, 66 ms clutter (33x / 6.5x slower than fast) |
+| recall | 5519/5521 (default), 5521/5521 (16 px) | identical to upstream AprilTag at decimate 1 (bit-identical quads; 1 extra tag of 8317 from the contrast floor) |
+| corner error | median / p95 worst-corner 0.017 / 0.080 px | p50 / p95 per-corner 0.069 / 0.45 px over all conditions (0.057 / 0.29 px clean), RMSE 0.41 px |
 
 Their corpus, resolution and error metric differ from ours (worst-corner of matched tags vs our
-per-corner over 9114 tags including motion blur, occlusion and wide lenses), so the corner columns
+per-corner over 8317 tags including motion blur, occlusion and wide lenses), so the corner columns
 are not comparable; NAPA's latency advantage comes from not processing most pixels, which is the
 sparse-grid trade-off above. Spectrum's Chief Delphi report on an Orin (NAPA default 0.48 ms,
 `min_tag_px=16` 2.38 ms, AprilTag decimate 1 20.8 ms on 4 threads, −13 % sightings at the default

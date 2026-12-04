@@ -6,11 +6,14 @@ versus upstream AprilTag 3 at decimate 1 with refine_edges on**. No pixel is ski
 on the default path.
 
 Status in one paragraph: the full-resolution path is implemented, passes the accuracy gate in
-every bucket and is more accurate than upstream at the corners (RMSE 0.358 vs 0.663 px). On the
-host it runs a typical 1600x1200 frame in 2.6 ms on one thread (upstream: 93 ms). ARM numbers are
-**estimates** from instruction counts under qemu (no hardware here): typical meets the 8 ms budget
-on 2 A76 cores with margin; clutter is estimated at 11.6-17.4 ms on 2 cores against a 12 ms
-budget, i.e. probably a miss — see §7 and `PRIOR_ART.md` for what would follow.
+every bucket, finds bit-for-bit the same quads as upstream (§2), gives identical results on x86-64
+and aarch64 and with any compiler (§2, `test_xarch_consistency`), and is more accurate than
+upstream at the corners (RMSE 0.406 vs 0.666 px). On the host it runs a typical 1600x1200 frame
+in 2.9 ms on one thread (upstream: 97 ms). A76 numbers are **estimates** from instruction counts
+under qemu (no Orange Pi here): typical 5.1-7.7 ms on 2 A76 cores against an 8 ms budget; clutter
+14.6-21.9 ms against 12 ms, i.e. probably a miss — see §7 and `PRIOR_ART.md` for what would
+follow. A real Neoverse-V3 (GitHub CI, before the exact tie-order change) ran typical at
+306.7 fps 1T / 499 fps 2T and clutter at 170.5 fps 2T.
 
 ## 1. Pipeline (fast backend)
 
@@ -33,32 +36,68 @@ Strip boundaries are fixed (independent of the thread count) and every reduction
 order, so the output is bit-identical for 1-8 threads and for SIMD vs scalar kernels
 (`test_determinism`, `test_robust_determinism`).
 
-## 2. Exactness versus upstream
+## 2. Exactness versus upstream, and across platforms
 
 The reference backend is upstream AprilTag 3.4.5, unmodified. The fast backend reproduces its
-maths with the same floating-point types (corners stored as float where upstream stores float,
-float key for the angle sort, float/double exactly as upstream in fit_line, refine_edges and
-decode), so decision margins and quad geometry mean the same thing. Known, deliberate differences:
+maths with the same floating-point types and **the same order of every accumulation**, so up to
+the sub-pixel stage (§4) its quads, decision margins and ids are bit-identical to upstream's. On
+the 2000-frame gate dataset, fast with `subpixel` off vs reference: identical detection sets,
+margins and corners (0 differences) except one tag that only the contrast floor (item 1) changes.
+Points that took work to match exactly:
 
-1. **Contrast floor** (`contrast_floor_from_margin`, default on). Upstream marks a 4x4 tile
-   "unknown" if its 3x3-dilated max−min < `min_white_black_diff` (5). We raise that to the lowest
-   contrast a tag can have and still reach `min_decision_margin`:
+1. **Contrast floor** (`contrast_floor_from_margin`, default on; the one deliberate difference).
+   Upstream marks a 4x4 tile "unknown" if its 3x3-dilated max−min < `min_white_black_diff` (5). We
+   raise that to the lowest contrast a tag can have and still reach `min_decision_margin`:
    `floor = 0.6·margin / (1 + 2·sharpening)` = 12 DN at the defaults. Regions below it cannot
    produce a reportable tag, but with sensor noise they produce most of the segmentation work.
    Effect: typical scene 1.11 M → 0.056 M boundary points, **54.8 → 2.6 ms** (1 thread);
    clutter 37.8 → 10.1 ms. Gate: PASS with it on, in every bucket including `low_contrast`.
    Set it false for upstream thresholding.
 2. **Angle-sort tie order.** Upstream adds quadrant offsets of 2^17-2^18 to a float key, so keys
-   in three quadrants are quantised to 1/64-1/32 and distinct points tie often; upstream's merge
-   sort is unstable and its input order comes from a hash merge. We use a stable radix sort on
-   raster-ordered points, so tie groups can be ordered differently, which changes the last bits of
-   the cumulative moments and, on rare marginal clusters, a maxima or angle decision. Measured: 4
-   gate tags found only by the reference and 5 only by the fast backend (of 9114); on the
-   differential suite about 1 in 7000 either way. Reproducing upstream exactly would need
-   upstream's point order and its merge sort per cluster (an O(n log n) pass over 0.06-0.22 M
-   points per frame); not done.
-3. **Polarity dot product** accumulated in double (upstream: float). Same decision except when
-   the sum is within float rounding of zero.
+   in three quadrants are quantised to 1/64-1/32 and distinct points tie often. The tie order
+   changes the last bits of the cumulative line-fit moments, and on marginal clusters that moves
+   an error maximum by one point, after which every 4-segment partition can exceed
+   `max_line_fit_mse` and the tag is lost (this was the cause of the CI ARM gate failure: e.g.
+   dataset frame 526 tag 377, a 250+ px tag, maximum at point 529 vs upstream's 530). We now
+   reproduce upstream's order exactly: (a) the cluster's points are put in upstream's insertion
+   order (raster order of the *origin* pixel, then its connection direction (1,0), (0,1), (-1,1),
+   (1,1); key `(oy<<15|ox)<<2|dir`, a per-row natural merge since rows are already sorted);
+   (b) upstream's `ptsort` (sorting networks for ≤ 5 elements, merge sort splitting n/2 | n−n/2,
+   right element first on equal keys) is reproduced on top of a stable radix sort: within a run of
+   equal keys, upstream's result is the leaf blocks in descending order and, inside one leaf
+   block, the network's order, which we compute directly (`quad_fit.cpp`, `sort_by_slope`).
+   Cost: quad stage typical 0.56 → 0.80 ms, clutter 2.75 → 3.84 ms (1T host).
+3. **Polarity dot product** is summed in float in upstream's point order. A double sum decides
+   instead when its magnitude exceeds a bound on the float sum's rounding error (same sign
+   guaranteed), which is nearly always.
+4. **Image-border connectivity.** Upstream's union-find visits only x in [1, w-2]: column 0 has
+   no vertical links (it joins column 1 only), and column w-1 joins nothing except a white pixel
+   reached through the upper-right link from x = w-2, which upstream skips when (w-2, y-1) is
+   white too. Our run-based CCL splits columns 0 and w-1 into single-pixel runs and applies those
+   exact rules (`threshold.cpp`, `union_rows`), so boundary points at the image border match.
+
+**Platform independence.** CI on native ARM64 (gcc 13, Neoverse-V3) failed the gate because
+results depended on the compiler and libm, not only on the algorithm:
+
+* gcc defaults to `-ffp-contract=fast` and fuses a·b+c into FMA on aarch64 (and on x86 with
+  `-mfma`); clang does not. All detector targets now build with `-ffp-contract=off`
+  (`detector/CMakeLists.txt`).
+* libm results differ between glibc versions and musl (glibc's `sinf/cosf` are not correctly
+  rounded). Every transcendental that feeds a decision or a reported value now goes through
+  `src/detmath.h` (portable exp / log / sin / cos / tan / atan2 / acos / hypot / pow, ≤ 1-3 ulp,
+  `test_detmath`). The unmodified upstream C sources get the same functions through a
+  force-included header (`src/portable_libm/upstream_libm.h`, `-include` for the upstream target
+  only), so the reference backend is platform-independent too.
+* The synthetic dataset renderer used `std::` distributions (library-specific) and drew random
+  numbers inside function-argument lists (unspecified evaluation order: gcc evaluates them in a
+  different order on x86 and aarch64). It now uses its own PRNG transforms (`tools/synth/prng.h`)
+  with sequenced draws; the dataset stamp carries `synth=2` so old datasets are regenerated.
+* `test_xarch_consistency` (label `unit`) renders 22 frames covering every scenario and lens,
+  hashes the pixels, the fast detections (2 threads) and the reference detections (all fields,
+  bitwise), and compares against a golden table (`tests/xarch_golden.inc`; regenerate with
+  `test_xarch_consistency --print`). It passes with the same table on x86-64 gcc 15, x86-64 gcc
+  with `-mfma -ffp-contract=fast` requested, and aarch64 zig/clang/musl under qemu, so CI's
+  aarch64 job checks it natively.
 
 ## 3. SIMD kernels
 
@@ -75,8 +114,8 @@ zig/clang `-mcpu=cortex-a76`):
   8 `bic`, 8 `and`, 6+2 `addp` for the bitmask, 2 `str d`) — 0.8 instructions / pixel, no spills.
 * `tile_minmax_neon`: `ldp q` + `umin/umax` trees + `uminp/umaxp`; no scalar per-pixel work.
 * Sub-pixel edge model (`fit_edge` evaluation lambda): fully vectorised over 4 samples (`fmla /
-  fmul / fadd .4s`, branch-free exp), libm (`exp/sin/cos`) called per parameter set only, not per
-  sample. The 21 + 6 normal-equation accumulators exceed the 32 vector registers, so there are
+  fmul / fadd .4s`, branch-free exp), `detmath` (`exp/sin/cos`, §2) called per parameter set only,
+  not per sample. The 21 + 6 normal-equation accumulators exceed the 32 vector registers, so there are
   stack spills (`stp/str q`); fine at ~3 % of the frame.
 * Instruction counting found that clang did not inline the boundary-point emitter
   (`Emitter::cluster/emit`): ~6.7 M instructions per clutter frame of call overhead, removed with
@@ -114,65 +153,69 @@ the cell (`1.8·s ≥ 0.5·cell`). When added: gate corner p50 0.108 → 0.068 p
 
 Cost: 0.46 ms / frame (typical, 35 quads, 1 thread, host); 3.3 M ARM instructions / frame.
 
-## 5. Accuracy (gate, `hyperion-eval --gate`, 2200 frames, 9114 tags)
+## 5. Accuracy (gate, `hyperion-eval --gate`, 2000 frames, 8317 tags)
 
-Fast (A) vs reference (B), default config (decimate 1, refine_edges, hamming 1, margin 30).
-Gate: recall_A ≥ recall_B − 0.2 % (absolute), FP_A ≤ FP_B, wrong-id_A ≤ wrong-id_B,
-corner RMSE_A ≤ RMSE_B + 0.01 px (on tags both found). **PASS in every bucket.**
+The dataset is `hyperion-dataset`'s default (`--frames 2000`, seed fixed, renderer `synth=2`);
+the gate test in ctest uses the same definition. Fast (A) vs reference (B), default config
+(decimate 1, refine_edges, hamming 1, margin 30). Gate: recall_A ≥ recall_B − 0.2 % (absolute),
+FP_A ≤ FP_B, wrong-id_A ≤ wrong-id_B, corner RMSE_A ≤ RMSE_B + 0.01 px (on tags both found).
+**PASS in every bucket, with bit-identical results on x86-64 and aarch64** (full gate run under
+qemu-aarch64, and `test_xarch_consistency`).
 
 | Bucket | GT | recall A / B % | FP | wrong id | RMSE A / B px | p50 A / B | p95 A / B |
 |---|---|---|---|---|---|---|---|
-| all | 9114 | 48.43 / 48.42 | 0 / 0 | 0 / 0 | **0.358 / 0.663** | 0.070 / 0.137 | 0.413 / 0.962 |
-| lens 55° | 3147 | 51.13 / 51.06 | 0 / 0 | 0 / 0 | 0.439 / 0.489 | 0.064 / 0.123 | 0.402 / 0.629 |
-| pinhole 70° | 2901 | 51.57 / 51.57 | 0 / 0 | 0 / 0 | 0.266 / 0.327 | 0.060 / 0.104 | 0.388 / 0.578 |
-| wide 100° | 3066 | 42.69 / 42.73 | 0 / 0 | 0 / 0 | 0.337 / 1.031 | 0.091 / 0.233 | 0.447 / 1.930 |
-| clean | 838 | 61.34 / 61.34 | 0 / 0 | 0 / 0 | 0.167 / 0.490 | 0.054 / 0.095 | 0.260 / 0.638 |
-| clutter | 839 | 62.57 / 62.69 | 0 / 0 | 0 / 0 | 0.213 / 0.453 | 0.050 / 0.096 | 0.264 / 0.681 |
-| defocus | 855 | 41.87 / 41.87 | 0 / 0 | 0 / 0 | 0.289 / 0.846 | 0.068 / 0.306 | 0.598 / 1.152 |
-| high exposure | 825 | 53.82 / 53.70 | 0 / 0 | 0 / 0 | 0.237 / 0.635 | 0.113 / 0.333 | 0.479 / 0.928 |
-| JPEG | 824 | 61.29 / 61.29 | 0 / 0 | 0 / 0 | **0.144 / 0.564** | 0.060 / 0.096 | 0.244 / 0.756 |
-| lighting | 807 | 39.65 / 39.65 | 0 / 0 | 0 / 0 | 0.315 / 0.531 | 0.067 / 0.107 | 0.318 / 0.576 |
-| low contrast | 829 | 24.73 / 24.73 | 0 / 0 | 0 / 0 | 0.167 / 0.624 | 0.068 / 0.088 | 0.273 / 0.820 |
-| low exposure | 844 | 50.59 / 50.59 | 0 / 0 | 0 / 0 | 0.189 / 0.740 | 0.072 / 0.130 | 0.275 / 0.853 |
-| motion | 810 | 40.99 / 40.99 | 0 / 0 | 0 / 0 | 0.327 / 0.770 | 0.135 / 0.337 | 0.726 / 1.325 |
-| noise | 821 | 62.97 / 62.97 | 0 / 0 | 0 / 0 | 0.156 / 0.466 | 0.075 / 0.110 | 0.282 / 0.904 |
-| occlusion | 822 | 32.48 / 32.36 | 0 / 0 | 0 / 0 | 1.167 / 1.225 | 0.073 / 0.126 | 1.773 / 2.009 |
-| 8-12 px | 2947 | 4.45 / 4.41 | 0 / 0 | 0 / 0 | 0.266 / 0.275 | 0.189 / 0.201 | 0.523 / 0.531 |
-| 12-20 px | 1568 | 49.55 / 49.55 | 0 / 0 | 0 / 0 | 0.275 / 0.299 | 0.114 / 0.138 | 0.392 / 0.461 |
-| 20-40 px | 1595 | 69.34 / 69.28 | 0 / 0 | 0 / 0 | 0.435 / 0.467 | 0.062 / 0.104 | 0.497 / 0.624 |
-| 40-100 px | 1610 | 77.52 / 77.45 | 0 / 0 | 0 / 0 | 0.431 / 0.511 | 0.053 / 0.130 | 0.423 / 0.813 |
-| 100-250 px | 1129 | 82.46 / 82.64 | 0 / 0 | 0 / 0 | 0.228 / 0.754 | 0.064 / 0.186 | 0.331 / 1.550 |
-| 250+ px | 265 | 83.40 / 83.40 | 0 / 0 | 0 / 0 | 0.178 / 1.856 | 0.072 / 0.253 | 0.345 / 4.785 |
-| tilt 0-30 | 1323 | 70.22 / 70.22 | 0 / 0 | 0 / 0 | 0.239 / 0.559 | 0.062 / 0.123 | 0.330 / 0.884 |
-| tilt 30-50 | 2246 | 66.52 / 66.38 | 0 / 0 | 0 / 0 | 0.361 / 0.681 | 0.064 / 0.131 | 0.388 / 0.931 |
-| tilt 50-65 | 2196 | 54.14 / 54.23 | 0 / 0 | 0 / 0 | 0.217 / 0.584 | 0.069 / 0.129 | 0.339 / 0.849 |
-| tilt 65-80 | 3349 | 23.95 / 23.95 | 0 / 0 | 0 / 0 | 0.572 / 0.829 | 0.102 / 0.184 | 0.699 / 1.278 |
+| all | 8317 | 48.86 / 48.85 | 0 / 0 | 0 / 0 | **0.406 / 0.666** | 0.069 / 0.139 | 0.452 / 0.994 |
+| lens 55° | 2839 | 51.85 / 51.81 | 0 / 0 | 0 / 0 | 0.370 / 0.394 | 0.064 / 0.124 | 0.418 / 0.628 |
+| pinhole 70° | 2663 | 51.78 / 51.78 | 0 / 0 | 0 / 0 | 0.419 / 0.459 | 0.059 / 0.107 | 0.446 / 0.597 |
+| wide 100° | 2815 | 43.09 / 43.09 | 0 / 0 | 0 / 0 | 0.431 / 1.028 | 0.086 / 0.241 | 0.497 / 1.922 |
+| clean | 766 | 62.79 / 62.79 | 0 / 0 | 0 / 0 | 0.174 / 0.405 | 0.057 / 0.097 | 0.290 / 0.750 |
+| clutter | 762 | 63.25 / 63.25 | 0 / 0 | 0 / 0 | 0.145 / 0.482 | 0.048 / 0.096 | 0.279 / 0.698 |
+| defocus | 787 | 42.95 / 42.95 | 0 / 0 | 0 / 0 | 0.373 / 0.864 | 0.076 / 0.310 | 0.672 / 1.411 |
+| high exposure | 752 | 53.59 / 53.59 | 0 / 0 | 0 / 0 | 0.288 / 0.672 | 0.114 / 0.344 | 0.480 / 0.874 |
+| JPEG | 751 | 59.79 / 59.79 | 0 / 0 | 0 / 0 | 0.269 / 0.661 | 0.059 / 0.096 | 0.294 / 0.918 |
+| lighting | 736 | 40.76 / 40.76 | 0 / 0 | 0 / 0 | 0.255 / 0.489 | 0.070 / 0.110 | 0.384 / 0.583 |
+| low contrast | 759 | 26.09 / 26.09 | 0 / 0 | 0 / 0 | 0.266 / 0.579 | 0.068 / 0.089 | 0.375 / 1.043 |
+| low exposure | 773 | 51.88 / 51.88 | 0 / 0 | 0 / 0 | 0.460 / 0.822 | 0.073 / 0.131 | 0.262 / 0.897 |
+| motion | 742 | 40.30 / 40.30 | 0 / 0 | 0 / 0 | 0.689 / 0.906 | 0.128 / 0.329 | 0.781 / 1.364 |
+| noise | 752 | 62.77 / 62.77 | 0 / 0 | 0 / 0 | 0.279 / 0.401 | 0.070 / 0.112 | 0.275 / 0.688 |
+| occlusion | 737 | 32.70 / 32.56 | 0 / 0 | 0 / 0 | 0.989 / 1.022 | 0.070 / 0.124 | 1.770 / 1.959 |
+| 8-12 px | 2693 | 5.16 / 5.16 | 0 / 0 | 0 / 0 | 0.318 / 0.329 | 0.213 / 0.225 | 0.587 / 0.594 |
+| 12-20 px | 1422 | 50.35 / 50.28 | 0 / 0 | 0 / 0 | 0.288 / 0.311 | 0.108 / 0.135 | 0.423 / 0.481 |
+| 20-40 px | 1492 | 69.57 / 69.57 | 0 / 0 | 0 / 0 | 0.354 / 0.393 | 0.063 / 0.110 | 0.519 / 0.647 |
+| 40-100 px | 1479 | 79.45 / 79.45 | 0 / 0 | 0 / 0 | 0.418 / 0.520 | 0.054 / 0.137 | 0.437 / 0.852 |
+| 100-250 px | 1013 | 81.24 / 81.24 | 0 / 0 | 0 / 0 | 0.422 / 0.878 | 0.062 / 0.179 | 0.306 / 1.646 |
+| 250+ px | 218 | 79.36 / 79.36 | 0 / 0 | 0 / 0 | 0.810 / 1.869 | 0.074 / 0.303 | 0.584 / 4.181 |
+| tilt 0-30 | 1171 | 69.26 / 69.26 | 0 / 0 | 0 / 0 | 0.229 / 0.519 | 0.061 / 0.128 | 0.356 / 0.866 |
+| tilt 30-50 | 2131 | 66.17 / 66.17 | 0 / 0 | 0 / 0 | 0.364 / 0.642 | 0.062 / 0.129 | 0.393 / 0.921 |
+| tilt 50-65 | 1917 | 55.29 / 55.24 | 0 / 0 | 0 / 0 | 0.389 / 0.676 | 0.069 / 0.132 | 0.445 / 0.962 |
+| tilt 65-80 | 3098 | 25.27 / 25.27 | 0 / 0 | 0 / 0 | 0.598 / 0.813 | 0.096 / 0.193 | 0.755 / 1.283 |
 
-Tag-set differences: 4 tags found only by the reference, 5 only by the fast backend (§2 item 2).
-Recall in a bucket can differ by up to 0.18 % absolute (100-250 px: 2 tags) in either direction;
-overall recall is equal (48.43 vs 48.42 %). Recall is low in absolute terms because the dataset
-deliberately includes tags too small or too oblique to decode (8-12 px, 65-80°).
+Tag-set differences: none found only by the reference; 1 found only by the fast backend (frame
+1109, tag 466, 14.5 px, occlusion), caused by the contrast floor (§2 item 1; with the floor off
+the sets are identical). Recall is therefore equal or higher in every bucket. Recall is low in
+absolute terms because the dataset deliberately includes tags too small or too oblique to decode
+(8-12 px, 65-80°). The corner maxima (15.1 px, found by both backends) are partly occluded or
+motion-blurred tags; RMSE is computed only over tags both backends found.
 
 ## 6. Host timing (Ryzen 9 PRO 8945HS, 1600x1200, `hyperion-bench`, pinned)
 
-p50 / p95 ms per stage, 600 frames over 24 distinct frames. **The machine was shared with other
-teams' builds and daemons during these runs (load average 12-30)**; the numbers are noisy and
-the p95s in particular are inflated. Quieter earlier runs of essentially the same code gave
-typical 2.64 / 1.53 ms and clutter 9.12 / 4.74 ms (1T / 2T p50).
+p50 / p95 ms per stage, 600 frames over 24 distinct frames, `--pin 2,3`, run under the machine-wide
+`scripts/heavy` lock (no competing heavy jobs; load average ~4 from interactive work).
 
 | Stage | typical 1T | typical 2T | clutter 1T | clutter 2T |
 |---|---|---|---|---|
-| threshold + runs + CCL | 0.60 / 0.74 | 0.42 / 0.52 | 1.68 / 1.83 | 0.76 / 0.85 |
-| segment + clusters | 0.60 / 0.92 | 0.51 / 0.78 | 3.17 / 3.59 | 1.45 / 1.63 |
-| quad fit | 0.60 / 1.13 | 0.40 / 0.73 | 2.88 / 5.02 | 1.32 / 2.38 |
-| refine_edges + decode | 0.35 / 1.45 | 0.20 / 0.86 | 1.67 / 4.78 | 0.74 / 2.24 |
-| sub-pixel | 0.46 / 0.67 | 0.28 / 0.42 | 0.60 / 0.82 | 0.32 / 0.43 |
-| **total** | **2.60 / 4.01** | **1.81 / 2.72** | **10.07 / 14.45** | **4.69 / 6.78** |
+| threshold + runs + CCL | 0.60 / 0.73 | 0.32 / 0.39 | 1.54 / 1.73 | 0.81 / 0.92 |
+| segment + clusters | 0.59 / 0.82 | 0.41 / 0.60 | 2.52 / 2.94 | 1.58 / 1.90 |
+| quad fit | 0.78 / 1.33 | 0.44 / 0.72 | 3.76 / 6.39 | 1.97 / 3.33 |
+| refine_edges + decode | 0.30 / 1.01 | 0.17 / 0.52 | 1.41 / 4.55 | 0.76 / 2.32 |
+| sub-pixel | 0.47 / 0.66 | 0.27 / 0.38 | 0.56 / 0.80 | 0.31 / 0.47 |
+| **total** | **2.92 / 4.09** | **1.71 / 2.26** | **10.09 / 14.60** | **5.51 / 7.81** |
 
-Per frame: typical 56 k boundary points, 174 clusters, 35 quads; clutter 218 k, 798, 146.
-Upstream (reference backend) 1 thread on the same frames: 93 ms typical, 65 ms clutter p50.
-Host targets: 1T typical ≤ 3 ms met; 1T clutter ≤ 5 ms **not met** (9-10 ms); 2T clearly better
-(1.7-2.1x).
+Per frame: typical 55 k boundary points, 161 clusters, 30 quads; clutter 224 k, 810, 147.
+Upstream (reference backend) 1 thread on the same frames: 97.5 ms typical, 65.7 ms clutter p50.
+Exact upstream tie order (§2 item 2) costs about 0.2 ms typical / 1 ms clutter in the quad stage
+(1T). Host targets: 1T typical ≤ 3 ms met; 1T clutter ≤ 5 ms **not met** (10 ms); 2T is 1.7x
+(typical) to 1.8x (clutter) faster than 1T.
 
 ## 7. A76 estimate (no hardware; derivation)
 
@@ -184,19 +227,27 @@ frames loaded from PGM, so start-up and frame loading cancel). Tooling: a small 
 
 | Scene | instructions / frame | threshold | segment | quad fit | refine+decode | sub-pixel |
 |---|---|---|---|---|---|---|
-| typical | **28.9 M** | 7.8 M | 7.2 M | 7.1 M | 3.4 M | 3.3 M |
-| clutter | **90.2 M** | 18.8 M | 29.7 M | 24.0 M | 13.6 M | 3.9 M |
+| typical | **35.4 M** | 7.9 M | 7.1 M | 12.4 M | 3.8 M | 3.8 M |
+| clutter | **108.6 M** | 19.2 M | 29.2 M | 40.4 M | 14.5 M | 4.5 M |
+
+Before the exact tie order and portable maths the counts were 28.9 M / 90.2 M (quad fit 7.1 M /
+24.0 M). The difference is mostly putting points in upstream's order (`to_upstream_order`, 2.4 M /
+7.5 M) and the tie-run fix in the sort. On the host the same change costs only +30 % in the quad
+stage (the extra instructions are cheap, predictable integer work), so this instruction-count
+method probably overstates its A76 cost. Emitting points directly in upstream order in
+`segment.cpp` would remove most of `to_upstream_order` (an optimisation not yet done).
 
 Time = instructions / (IPC · f). Assumptions: f = 2.256 GHz (RK3588 A76 under sustained load;
 2.4 GHz peak would be 6 % faster); IPC 1.2-1.8 for this mix of branchy integer code, NEON and
-scalar FP on a 4-wide A76 (the host Zen 4 runs the same work at an implied IPC of ~2.5-3 if its
-x86 instruction count is similar; the A76 is typically 0.55-0.7x of that). Two threads: the host
-measured 1.7x (typical) to 1.9x (clutter) over one thread.
+scalar FP on a 4-wide A76. Two threads: the host measured 1.71x (typical) and 1.83x (clutter)
+over one thread. Cross-check: the CI Neoverse-V3 ran the old 28.9 M-instruction typical frame in
+3.26 ms on one thread (8.9 G instructions/s); the estimate assumes an A76 delivers 2.7-4.1 G/s,
+i.e. 2.2-3.3x less, consistent with V3 being a much wider core at a higher clock.
 
 | Scene | 1 A76 core | 2 A76 cores | budget |
 |---|---|---|---|
-| typical | 7.1-10.7 ms | **4.1-6.2 ms** | ≤ 8 ms: met (estimate) |
-| clutter | 22.2-33.3 ms | **11.6-17.4 ms** | ≤ 12 ms: **probably not met** |
+| typical | 8.7-13.1 ms | **5.1-7.7 ms** | ≤ 8 ms: met (estimate, small margin at the pessimistic end) |
+| clutter | 26.7-40.1 ms | **14.6-21.9 ms** | ≤ 12 ms: **probably not met** |
 
 What the estimate does not capture: cache misses (a 1.9 MB frame plus ~30 MB of run/label
 buffers vs 512 KB L2 / 3 MB L3 — the strip structure keeps the working set per strip in L2),
@@ -223,10 +274,10 @@ See `README.md` for the robustness suite and `PRIOR_ART.md` for NAPA / MLTag / P
 
 | Technique (source) | In this detector | Speed | Per-bucket effect (gate) |
 |---|---|---|---|
-| Skip flat regions (NAPA) | exact variant: contrast floor from the decision margin | typical 54.8 → 2.6 ms, clutter 37.8 → 10.1 ms (1T) | none: gate PASS in all buckets, incl. low contrast (24.73 / 24.73 %) |
-| Runs + union-find on runs (NAPA, independently) | threshold/CCL stage | threshold+CCL 0.6 ms typical 1T | bit-exact segmentation |
-| Full-resolution edge fit, outlier-robust (NAPA) | sub-pixel stage 1 | 0.46 ms typical 1T | RMSE lower in every bucket; largest gains wide 100° (1.03 → 0.34), 250+ px (1.86 → 0.18), JPEG (0.56 → 0.14) |
-| Bowed sides (NAPA) | bow term on edges ≥ 48 px | included above | 100-250 px 0.75 → 0.23, 250+ px 1.86 → 0.18 |
+| Skip flat regions (NAPA) | exact variant: contrast floor from the decision margin | typical 54.8 → 2.6 ms, clutter 37.8 → 10.1 ms (1T) | gate PASS in all buckets, incl. low contrast (26.09 / 26.09 %); 1 extra tag found (of 8317) |
+| Runs + union-find on runs (NAPA, independently) | threshold/CCL stage | threshold+CCL 0.6 ms typical 1T | bit-exact segmentation (incl. image-border columns) |
+| Full-resolution edge fit, outlier-robust (NAPA) | sub-pixel stage 1 | 0.46 ms typical 1T | RMSE lower in every bucket; largest gains wide 100° (1.03 → 0.43), 250+ px (1.87 → 0.81), JPEG (0.66 → 0.27) |
+| Bowed sides (NAPA) | bow term on edges ≥ 48 px | included above | 100-250 px 0.88 → 0.42, 250+ px 1.87 → 0.81 |
 | Blur / tone-curve shrink correction (NAPA) | sub-pixel stage 2 | included above | p50 0.108 → 0.068, RMSE 0.39 → 0.355 when introduced |
 | Loose decode before refine (NAPA) | implemented, **off** | −0.1 ms typical | cells ≥ 1 px: fails the 12-20 px recall gate; cells ≥ 2 px: identical set |
 | Sparse-grid proposal (NAPA) | **not used** | — | — (would lose tags below `min_tag_px`) |

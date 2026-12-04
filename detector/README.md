@@ -58,7 +58,7 @@ without it the synthetic JPEG degradation is disabled.)
 ## Accuracy gate and benchmark
 
 ```sh
-build/detector-host/tools/hyperion-dataset --out build/detector-host/dataset   # 2200 frames, once
+build/detector-host/tools/hyperion-dataset --out build/detector-host/dataset   # 2000 frames / 8317 tags, once (regenerated if the renderer version changes)
 build/detector-host/tools/hyperion-eval --dataset build/detector-host/dataset --gate --jobs 4
 build/detector-host/tools/hyperion-bench --scene typical --threads 1     # also: clutter, far, empty; --threads 2
 build/detector-host/tools/hyperion-bench --scene clutter --threads 2 --pin 4,5   # on the Orange Pi 5 (A76 = CPUs 4-7)
@@ -78,6 +78,12 @@ or corner RMSE +0.01 px.
 | `test_robust_api` | odd sizes, unaligned pointers, stride > width, guard pages (0 bytes of slack for fast, 64 for reference), size and config changes between frames |
 | `test_robust_determinism` | bit-identical results across runs, frame order, 1-8 threads, SIMD vs scalar |
 | `test_robust_soak` | 100k mixed frames: zero allocations, no result drift, no latency drift |
+
+Platform independence (`ctest -L unit`): `test_xarch_consistency` hashes the pixels and both
+backends' detections on 22 fixed frames and compares them with `tests/xarch_golden.inc`; the same
+table must pass on x86-64 and aarch64 and with any compiler (regenerate with
+`test_xarch_consistency --print` only for an intended change of results). `test_detmath` checks
+the portable maths against libm.
 
 Environment: `HYPERION_ROBUST_SCALE` (iteration scale), `HYPERION_ROBUST_TIME_FACTOR` (wall-clock
 bound multiplier for sanitizer / qemu builds), `HYPERION_ROBUST_DUMP` (where failing frames go),
