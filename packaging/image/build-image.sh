@@ -103,6 +103,10 @@ PART_NAME=$PART_NAME
 M
 cat "$WORK/base.meta"
 
+fsinfo() {  # diagnostics: where does the space go?
+  echo "--- fs $1: $(resize2fs -P "$P1" 2>&1 | tail -1)"
+  dumpe2fs -h "$P1" 2>/dev/null | grep -E '^(Block count|Free blocks|Inode count|Free inodes|Inode size|Journal size|Reserved GDT blocks|Filesystem features|Flex block group size|Blocks per group)' || true
+}
 repart() {  # repart <image> <last-sector|0>: same start/type/GUID/name, new end
   sgdisk -d1 -n "1:${START_SECTOR}:$2" -t "1:$TYPE_GUID" -u "1:$PART_GUID" -c "1:$PART_NAME" "$1" >/dev/null
 }
@@ -116,7 +120,9 @@ sgdisk -e "$IMG" >/dev/null
 repart "$IMG" 0
 attach
 e2fsck -f -p "$P1" || [ $? -le 1 ]
+fsinfo "base, before growing"
 resize2fs "$P1"
+fsinfo "after growing"
 
 # ---- 4. mount and customize in a chroot ------------------------------------------------------
 stamp "3/8 customize in chroot"
@@ -144,10 +150,17 @@ e2fsck -f -n "$P1"
 # ---- 5. shrink: minimum + headroom, zero the free space -------------------------------------
 stamp "4/8 shrink filesystem to minimum + ${HEADROOM_MB} MiB"
 e2fsck -f -y "$P1" || [ $? -le 1 ]
+fsinfo "after customizing"
+PART_BLK="$(( $(blockdev --getsize64 "$P1") / $(dumpe2fs -h "$P1" 2>/dev/null | awk -F: '/^Block size/{gsub(/ /,"",$2);print $2}') ))"
 resize2fs -M "$P1"
+fsinfo "after resize2fs -M"
 BS="$(dumpe2fs -h "$P1" 2>/dev/null | awk -F: '/^Block size/{gsub(/ /,"",$2);print $2}')"
 MINBLK="$(dumpe2fs -h "$P1" 2>/dev/null | awk -F: '/^Block count/{gsub(/ /,"",$2);print $2}')"
 TARGET_BYTES=$(( (MINBLK * BS + HEADROOM_MB * 1048576 + 1048575) / 1048576 * 1048576 ))
+if [ $(( TARGET_BYTES / BS )) -gt "$PART_BLK" ]; then
+  echo "minimum + headroom does not fit the grown partition; using all of it (raise --grow-mb for more headroom)"
+  TARGET_BYTES=$(( PART_BLK * BS / 1048576 * 1048576 ))
+fi
 resize2fs "$P1" "$(( TARGET_BYTES / BS ))"
 mount "$P1" "$MNT"
 ( cat /dev/zero > "$MNT/.zero" 2>/dev/null || true ); sync; rm -f "$MNT/.zero"; sync   # make free space compressible
