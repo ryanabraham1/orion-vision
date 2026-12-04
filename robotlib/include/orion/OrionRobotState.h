@@ -1,11 +1,13 @@
 // Orion Vision robot library — publishes the robot state Orion uses: gyro heading (for
-// heading-constrained pose solving), enabled state and match name (for automatic, log-synced
-// recording). Also starts the UDP time server the coprocessor synchronises against.
+// heading-constrained pose solving), the fused robot pose (to predict where tags appear in the
+// image), enabled state and match name (for automatic, log-synced recording). Also starts the
+// UDP time server the coprocessor synchronises against.
 //
 //   orion::OrionRobotState orion;
 //
 //   // every loop (ideally right where the gyro is sampled):
 //   orion.SetHeading(gyro.GetRotation2d(), yawRate);
+//   orion.SetPose(poseEstimator.GetEstimatedPosition(), fieldRelativeSpeeds);
 //   orion.SetEnabled(geo::DriverStation::IsEnabled());
 //   orion.SetFmsAttached(geo::DriverStation::IsFMSAttached());
 #pragma once
@@ -32,6 +34,8 @@ class OrionRobotState {
     auto robot = inst.GetTable("orion")->GetSubTable("robot");
     auto control = inst.GetTable("orion")->GetSubTable("control");
     m_headingPub = robot->GetDoubleArrayTopic("heading").Publish(
+        {.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
+    m_posePub = robot->GetDoubleArrayTopic("pose").Publish(
         {.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
     m_enabledPub = robot->GetBooleanTopic("enabled").Publish();
     m_matchPub = robot->GetStringTopic("match").Publish();
@@ -65,6 +69,38 @@ class OrionRobotState {
     m_inst.Flush();
   }
 
+  /// Publishes the robot's fused pose estimate (WPILib blue-origin field frame) and its
+  /// FIELD-relative velocity, timestamped now. Orion only uses it to predict where tags will
+  /// appear in the next frames (map-guided detection); it never enters the pose solve, so a wrong
+  /// pose costs detection time, not accuracy. Publish it every loop next to SetHeading().
+  void SetPose(const geo::Pose2d& pose, const ChassisSpeeds& fieldRelativeSpeeds) {
+    SetPose(pose, fieldRelativeSpeeds, ntc::Now());
+  }
+
+  /// As above, for a robot that is not moving (or whose velocity is unknown): zero velocity.
+  void SetPose(const geo::Pose2d& pose) { SetPose(pose, ChassisSpeeds{}, ntc::Now()); }
+
+  /// Publishes a pose estimate valid at a known FPGA time (microseconds), e.g. the timestamp of
+  /// the odometry update that produced it. Timestamps must not go backwards: NetworkTables drops
+  /// a value older than the topic's current one.
+  void SetPose(const geo::Pose2d& pose, const ChassisSpeeds& fieldRelativeSpeeds,
+               int64_t timestampMicros) {
+    double v[6] = {pose.X().value(),
+                   pose.Y().value(),
+                   pose.Rotation().Radians().value(),
+                   fieldRelativeSpeeds.vx.value(),
+                   fieldRelativeSpeeds.vy.value(),
+                   fieldRelativeSpeeds.omega.value()};
+    m_posePub.Set(v, timestampMicros);
+    // Same reason as SetHeading: a late pose makes the prediction extrapolate further.
+    m_inst.Flush();
+  }
+
+  /// As above with zero velocity, at a known FPGA time (microseconds).
+  void SetPose(const geo::Pose2d& pose, int64_t timestampMicros) {
+    SetPose(pose, ChassisSpeeds{}, timestampMicros);
+  }
+
   /// Publishes whether the robot is enabled (drives automatic recording).
   void SetEnabled(bool enabled) { m_enabledPub.Set(enabled); }
   /// Publishes a match label such as "2027casj_qm42"; used to name recordings.
@@ -85,6 +121,7 @@ class OrionRobotState {
  private:
   ntc::NetworkTableInstance m_inst;
   ntc::DoubleArrayPublisher m_headingPub;
+  ntc::DoubleArrayPublisher m_posePub;
   ntc::BooleanPublisher m_enabledPub;
   ntc::StringPublisher m_matchPub;
   ntc::StringPublisher m_alliancePub;

@@ -18,6 +18,11 @@ public final class ObservationPacket {
   public static final int FLAG_MULTI_TAG = 1 << 2;
   public static final int FLAG_HEADING_CONSTRAINED = 1 << 3;
   public static final int FLAG_CALIBRATED = 1 << 4;
+  /**
+   * std_x / std_y / std_theta and the corr fields are the measurement covariance propagated from
+   * the per-corner uncertainty (clear: distance heuristic, correlations 0).
+   */
+  public static final int FLAG_COVARIANCE = 1 << 5;
 
   public static final int TAG_FLAG_USED = 1;
   public static final int TAG_FLAG_IN_LAYOUT = 1 << 1;
@@ -47,6 +52,13 @@ public final class ObservationPacket {
   public int imageWidth;
   public int imageHeight;
   public float fps;
+  /**
+   * Correlations of the robot pose errors x 32767 (x-y, x-theta, y-theta); 0 unless {@link
+   * #covariance()}. These bytes were reserved (= 0) before 0.3, so old packets decode as 0.
+   */
+  public short corrXY;
+  public short corrXTheta;
+  public short corrYTheta;
 
   /** Field → robot: x, y, z, qw, qx, qy, qz. */
   public final double[] robotPose = new double[7];
@@ -90,8 +102,10 @@ public final class ObservationPacket {
     p.imageWidth = b.getShort() & 0xFFFF;
     p.imageHeight = b.getShort() & 0xFFFF;
     p.fps = b.getFloat();
-    b.getInt();
-    b.getInt();
+    p.corrXY = b.getShort();
+    p.corrXTheta = b.getShort();
+    p.corrYTheta = b.getShort();
+    b.getShort();
 
     for (int i = 0; i < 7; i++) {
       p.robotPose[i] = b.getDouble();
@@ -152,5 +166,9 @@ public final class ObservationPacket {
 
   public boolean calibrated() {
     return (flags & FLAG_CALIBRATED) != 0;
+  }
+
+  public boolean covariance() {
+    return (flags & FLAG_COVARIANCE) != 0;
   }
 }

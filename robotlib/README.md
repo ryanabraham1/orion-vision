@@ -17,8 +17,11 @@ class Vision {
 
   // Call once per robot loop.
   void Periodic(frc::SwerveDrivePoseEstimator<4>& estimator, frc::Rotation2d gyroYaw,
-                units::radians_per_second_t yawRate) {
+                units::radians_per_second_t yawRate, const frc::ChassisSpeeds& robotSpeeds) {
     m_state.SetHeading(gyroYaw, yawRate);
+    // Field-relative velocity: rotate the robot-relative speeds by the heading.
+    m_state.SetPose(estimator.GetEstimatedPosition(),
+                    frc::ChassisSpeeds::FromRobotRelativeSpeeds(robotSpeeds, gyroYaw));
     m_state.SetEnabled(frc::DriverStation::IsEnabled());
     for (auto* cam : {&m_front, &m_rear}) {
       for (const auto& obs : cam->ReadObservations()) {
@@ -42,6 +45,26 @@ class Vision {
 * `OrionRobotState` publishes the gyro heading (enables heading-constrained solving),
   enabled state and match name (automatic, log-synced recording), and runs the time server the
   coprocessor synchronises against.
+* `SetPose(pose, fieldRelativeSpeeds)` publishes the robot's fused pose and **field-relative**
+  velocity (`/orion/robot/pose`). Publish it every loop next to `SetHeading`. Orion uses it only
+  to predict where tags will appear in the image (map-guided detection: smaller search windows,
+  tags entering the view found on their first frame); it never enters the pose solve, so a wrong
+  pose costs detection time, not accuracy. Without it Orion falls back to its own last vision
+  pose advanced by the gyro heading. Overloads without speeds (zero velocity) and with an explicit
+  FPGA timestamp exist; explicit timestamps must not go backwards (NetworkTables drops an older
+  value).
+
+## Measurement covariance
+
+When the coprocessor propagates the per-corner uncertainty of the detections through the pose
+solve, observations carry `covarianceValid = true`. Then `stdX/stdY/stdTheta` (and `StdDevs()`)
+are the square roots of the diagonal of that covariance, and `corrXY / corrXTheta / corrYTheta`
+are the correlations of the errors. `Covariance()` returns the full 3x3 matrix
+(x m, y m, heading rad), `cov(a, b) = corr_ab * std_a * std_b`. It is in the **field frame**
+(WPILib blue-origin), the same frame as `RobotPose2d()`. With an older daemon, or when no
+covariance was computed, `covarianceValid` is false, the correlations are 0 and `Covariance()`
+is diagonal. `AddVisionMeasurement` takes only the std devs, so `StdDevs()` remains the thing to
+pass there; the full matrix is for estimators that accept correlated measurements.
 
 Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.0.0-alpha-6 desktop libraries
 and runs the suite against a real in-process NetworkTables server and client on each.
@@ -50,7 +73,7 @@ A Java port with the same API lives in `java/`.
 
 ## NetworkTables notes
 
-- `SetHeading` flushes NetworkTables after publishing. ntcore otherwise forwards robot-side
+- `SetHeading` and `SetPose` flush NetworkTables after publishing. ntcore otherwise forwards robot-side
   values only every 100 ms, and a heading that arrives late makes the coprocessor drop the
   heading constraint for that frame. Call it once per loop, right after reading the gyro.
 - Do not close robot-side NT publishers under `/orion` while the robot is running. After a

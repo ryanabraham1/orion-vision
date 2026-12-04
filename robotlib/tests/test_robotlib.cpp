@@ -28,13 +28,15 @@ static void Put(std::vector<uint8_t>& b, T v) {
 }
 
 // Builds a packet field by field exactly as docs/NT_SCHEMA.md lays it out.
-static std::vector<uint8_t> Build(int numTags, uint8_t flags, uint32_t seq, int64_t captureUs) {
+static std::vector<uint8_t> Build(int numTags, uint8_t flags, uint32_t seq, int64_t captureUs,
+                                  int16_t cxy = 0, int16_t cxt = 0, int16_t cyt = 0) {
   std::vector<uint8_t> b;
   Put<uint8_t>(b, 1); Put<uint8_t>(b, flags); Put<uint16_t>(b, numTags);
   Put<uint32_t>(b, seq); Put<int64_t>(b, captureUs);
   Put<uint32_t>(b, 9500); Put<uint32_t>(b, 800);
   Put<uint16_t>(b, 1600); Put<uint16_t>(b, 1304);
-  Put<float>(b, 59.94f); Put<uint32_t>(b, 0); Put<uint32_t>(b, 0);
+  Put<float>(b, 59.94f);
+  Put<int16_t>(b, cxy); Put<int16_t>(b, cxt); Put<int16_t>(b, cyt); Put<uint16_t>(b, 0);
   CHECK(b.size() == 40);
   Put<double>(b, 1.5); Put<double>(b, 2.5); Put<double>(b, 0.01);
   Put<double>(b, std::cos(0.25)); Put<double>(b, 0); Put<double>(b, 0); Put<double>(b, std::sin(0.25));
@@ -109,6 +111,60 @@ static void TestDecode() {
   NEAR(o.tags[0].corners[3].Y().value(), 107.0, 1e-6);
 }
 
+// Covariance fields (flag bit5 + correlations in the former reserved header bytes).
+static void TestCovariance() {
+  using P = orion::ObservationPacket;
+  const uint8_t base = P::kFlagTimeSynced | P::kFlagPoseValid | P::kFlagCalibrated;
+  // Old daemon: flag clear, bytes zero -> decodes exactly as before, diagonal covariance.
+  auto old = P::Decode(Build(1, base, 5, 1000));
+  CHECK(old.has_value());
+  if (old) {
+    CHECK(!old->Covariance());
+    CHECK(old->corrXY == 0 && old->corrXTheta == 0 && old->corrYTheta == 0);
+    auto o = orion::OrionObservation::From("front", *old, 0);
+    CHECK(!o.covarianceValid);
+    CHECK(o.corrXY == 0 && o.corrXTheta == 0 && o.corrYTheta == 0);
+    auto c = o.Covariance();
+    NEAR(c(0, 0), 0.02 * 0.02, 1e-9);
+    NEAR(c(1, 1), 0.03 * 0.03, 1e-9);
+    NEAR(c(2, 2), 0.04 * 0.04, 1e-9);
+    CHECK(c(0, 1) == 0 && c(1, 0) == 0 && c(0, 2) == 0 && c(1, 2) == 0);
+    NEAR(o.StdDevs()[0], 0.02, 1e-7);
+  }
+  // New daemon: flag set, correlations x 32767.
+  auto pk = P::Decode(Build(1, base | P::kFlagCovariance, 6, 1000, 16384, -32767, 3277));
+  CHECK(pk.has_value());
+  if (pk) {
+    CHECK(pk->Covariance());
+    CHECK(pk->corrXY == 16384 && pk->corrXTheta == -32767 && pk->corrYTheta == 3277);
+    auto o = orion::OrionObservation::From("front", *pk, 0);
+    CHECK(o.covarianceValid);
+    NEAR(o.corrXY, 16384 / 32767.0, 1e-12);
+    NEAR(o.corrXTheta, -1.0, 1e-12);
+    NEAR(o.corrYTheta, 0.1, 1e-4);
+    auto c = o.Covariance();
+    const double sx = 0.02f, sy = 0.03f, st = 0.04f;
+    NEAR(c(0, 0), sx * sx, 1e-12);
+    NEAR(c(0, 1), 16384 / 32767.0 * sx * sy, 1e-12);
+    NEAR(c(1, 0), c(0, 1), 0);
+    NEAR(c(0, 2), -sx * st, 1e-12);
+    NEAR(c(2, 1), 3277 / 32767.0 * sy * st, 1e-12);
+    // StdDevs() unchanged by the covariance.
+    NEAR(o.StdDevs()[2], 0.04, 1e-7);
+  }
+  // -32768 is clamped to a correlation of -1.
+  auto ext = P::Decode(Build(0, base | P::kFlagCovariance, 7, 1000, -32768, 0, 0));
+  CHECK(ext.has_value());
+  if (ext) CHECK(orion::OrionObservation::From("x", *ext, 0).corrXY == -1.0);
+  // Correlations are ignored when the flag is clear (garbage in the formerly reserved bytes).
+  auto junk = P::Decode(Build(0, base, 8, 1000, 1000, 2000, 3000));
+  CHECK(junk.has_value());
+  if (junk) {
+    auto o = orion::OrionObservation::From("x", *junk, 0);
+    CHECK(!o.covarianceValid && o.corrXY == 0 && o.Covariance()(0, 1) == 0);
+  }
+}
+
 static void TestTimeServer() {
   orion::OrionTimeServer server{[] { return int64_t{987654321}; }, 0};
   CHECK(server.IsRunning());
@@ -171,6 +227,8 @@ static void TestNetworkTables() {
   auto headingSub = table->GetSubTable("robot")->GetDoubleArrayTopic("heading").Subscribe(
       {}, {.pollStorage = 20, .sendAll = true, .keepDuplicates = true});
   auto r2cSub = table->GetSubTable("front")->GetDoubleArrayTopic("robot_to_camera").Subscribe({});
+  auto poseSub = table->GetSubTable("robot")->GetDoubleArrayTopic("pose").Subscribe(
+      {}, {.pollStorage = 20, .sendAll = true, .keepDuplicates = true});
   std::this_thread::sleep_for(200ms);
 
   using P = orion::ObservationPacket;
@@ -227,6 +285,40 @@ static void TestNetworkTables() {
     NEAR(headings[1].value[1], 0.5, 1e-12);
     CHECK(headings[1].serverTime > headings[0].serverTime);
   }
+  // Robot pose: {x, y, yaw, vx, vy, omega}, one value per call, explicit timestamps kept.
+  state.SetPose(geo::Pose2d{un::meter_t{3.0}, un::meter_t{4.0}, geo::Rotation2d{un::radian_t{0.7}}},
+                ChassisSpeeds{un::meters_per_second_t{1.5}, un::meters_per_second_t{-0.5},
+                              un::radians_per_second_t{2.0}});
+  state.SetPose(geo::Pose2d{un::meter_t{3.1}, un::meter_t{4.1}, geo::Rotation2d{un::radian_t{0.8}}});
+  const int64_t poseTime = ntc::Now() + 2000;  // must not be older than the previous sample
+  state.SetPose(geo::Pose2d{un::meter_t{3.2}, un::meter_t{4.2}, geo::Rotation2d{un::radian_t{0.9}}},
+                ChassisSpeeds{un::meters_per_second_t{0.25}, un::meters_per_second_t{0},
+                              un::radians_per_second_t{-1.0}},
+                poseTime);
+  std::this_thread::sleep_for(300ms);
+  auto poses = poseSub.ReadQueue();
+  CHECK(poses.size() == 3);
+  if (poses.size() == 3) {
+    CHECK(poses[0].value.size() == 6 && poses[1].value.size() == 6 && poses[2].value.size() == 6);
+    if (poses[0].value.size() == 6) {
+      NEAR(poses[0].value[0], 3.0, 1e-12);
+      NEAR(poses[0].value[1], 4.0, 1e-12);
+      NEAR(poses[0].value[2], 0.7, 1e-12);
+      NEAR(poses[0].value[3], 1.5, 1e-12);
+      NEAR(poses[0].value[4], -0.5, 1e-12);
+      NEAR(poses[0].value[5], 2.0, 1e-12);
+    }
+    if (poses[1].value.size() == 6) {
+      NEAR(poses[1].value[2], 0.8, 1e-12);
+      CHECK(poses[1].value[3] == 0 && poses[1].value[4] == 0 && poses[1].value[5] == 0);
+    }
+    if (poses[2].value.size() == 6) {
+      NEAR(poses[2].value[3], 0.25, 1e-12);
+      NEAR(poses[2].value[5], -1.0, 1e-12);
+    }
+    // The explicit timestamp is carried through.
+    CHECK(poses[2].time >= poses[1].time + 1500);
+  }
   auto r2c = r2cSub.Get();
   CHECK(r2c.size() == 7);
   if (r2c.size() == 7) { NEAR(r2c[0], 0.3, 1e-12); NEAR(r2c[2], 0.5, 1e-12); }
@@ -237,6 +329,7 @@ static void TestNetworkTables() {
 
 int main() {
   TestDecode();
+  TestCovariance();
   TestTimeServer();
   TestNetworkTables();
   std::printf(g_failures ? "%d FAILURES\n" : "robotlib: all tests passed\n", g_failures);

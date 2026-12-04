@@ -1,6 +1,8 @@
 package com.orion.vision;
 
+import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.networktables.BooleanPublisher;
 import edu.wpi.first.networktables.DoubleArrayPublisher;
 import edu.wpi.first.networktables.IntegerArrayPublisher;
@@ -19,6 +21,7 @@ import edu.wpi.first.networktables.StringPublisher;
  *
  * // every loop (ideally from the odometry thread, right when the gyro is sampled):
  * orion.setHeading(gyro.getRotation2d(), gyroYawRateRadPerSec);
+ * orion.setPose(poseEstimator.getEstimatedPosition(), fieldRelativeSpeeds);
  * orion.setEnabled(DriverStation.isEnabled());
  * orion.setFmsAttached(DriverStation.isFMSAttached());
  * }</pre>
@@ -26,6 +29,7 @@ import edu.wpi.first.networktables.StringPublisher;
 public class OrionRobotState {
   private final NetworkTableInstance inst;
   private final DoubleArrayPublisher headingPub;
+  private final DoubleArrayPublisher posePub;
   private final BooleanPublisher enabledPub;
   private final StringPublisher matchPub;
   private final StringPublisher alliancePub;
@@ -44,6 +48,13 @@ public class OrionRobotState {
     headingPub =
         robot
             .getDoubleArrayTopic("heading")
+            .publish(
+                PubSubOption.sendAll(true),
+                PubSubOption.keepDuplicates(true),
+                PubSubOption.periodic(0.005));
+    posePub =
+        robot
+            .getDoubleArrayTopic("pose")
             .publish(
                 PubSubOption.sendAll(true),
                 PubSubOption.keepDuplicates(true),
@@ -81,6 +92,48 @@ public class OrionRobotState {
   public void setHeading(Rotation2d yaw, double yawRateRadPerSec, long timestampMicros) {
     headingPub.set(new double[] {yaw.getRadians(), yawRateRadPerSec}, timestampMicros);
     // ntcore only forwards server-side values every 100 ms unless flushed.
+    inst.flush();
+  }
+
+  /**
+   * Publishes the robot's fused pose estimate (WPILib blue-origin field frame) and its
+   * FIELD-relative velocity, timestamped now. Orion only uses it to predict where tags will appear
+   * in the next frames (map-guided detection); it never enters the pose solve, so a wrong pose
+   * costs detection time, not accuracy. Publish it every loop next to {@link #setHeading}.
+   */
+  public void setPose(Pose2d pose, ChassisSpeeds fieldRelativeSpeeds) {
+    setPose(pose, fieldRelativeSpeeds, NetworkTablesJNI.now());
+  }
+
+  /** As above, for a robot that is not moving (or whose velocity is unknown): zero velocity. */
+  public void setPose(Pose2d pose) {
+    setPose(pose, new ChassisSpeeds(), NetworkTablesJNI.now());
+  }
+
+  /** As above with zero velocity, valid at a known FPGA time (microseconds). */
+  public void setPose(Pose2d pose, long timestampMicros) {
+    setPose(pose, new ChassisSpeeds(), timestampMicros);
+  }
+
+  /**
+   * Publishes a pose estimate valid at a known time, e.g. the timestamp of the odometry update
+   * that produced it. Timestamps must not go backwards: NetworkTables drops a value older than the
+   * topic's current one.
+   *
+   * @param timestampMicros FPGA timestamp in microseconds
+   */
+  public void setPose(Pose2d pose, ChassisSpeeds fieldRelativeSpeeds, long timestampMicros) {
+    posePub.set(
+        new double[] {
+          pose.getX(),
+          pose.getY(),
+          pose.getRotation().getRadians(),
+          fieldRelativeSpeeds.vxMetersPerSecond,
+          fieldRelativeSpeeds.vyMetersPerSecond,
+          fieldRelativeSpeeds.omegaRadiansPerSecond
+        },
+        timestampMicros);
+    // Same reason as setHeading: a late pose makes the prediction extrapolate further.
     inst.flush();
   }
 

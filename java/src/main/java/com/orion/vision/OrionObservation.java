@@ -1,5 +1,6 @@
 package com.orion.vision;
 
+import edu.wpi.first.math.MatBuilder;
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.geometry.Pose2d;
@@ -33,6 +34,11 @@ import java.util.List;
  * @param tagAreaFraction fraction of the image covered by tags
  * @param stdDevs suggested measurement standard deviations (x m, y m, heading rad)
  * @param tags every tag seen in the frame, sorted by id
+ * @param covarianceValid the std devs and correlations are a covariance propagated from the
+ *     per-corner uncertainty of the detections (field frame), not the distance heuristic
+ * @param corrXY correlation (-1..1) of the x and y errors; 0 unless covarianceValid
+ * @param corrXTheta correlation of the x and heading errors; 0 unless covarianceValid
+ * @param corrYTheta correlation of the y and heading errors; 0 unless covarianceValid
  */
 public record OrionObservation(
     String camera,
@@ -53,7 +59,11 @@ public record OrionObservation(
     Matrix<N3, N1> stdDevs,
     int tagsUsed,
     double fps,
-    List<OrionTag> tags) {
+    List<OrionTag> tags,
+    boolean covarianceValid,
+    double corrXY,
+    double corrXTheta,
+    double corrYTheta) {
 
   /**
    * Builds an observation from a decoded packet.
@@ -99,7 +109,34 @@ public record OrionObservation(
         VecBuilder.fill(p.stdX, p.stdY, p.stdTheta),
         p.numTagsUsed,
         p.fps,
-        List.of(tags));
+        List.of(tags),
+        p.covariance(),
+        p.covariance() ? corr(p.corrXY) : 0.0,
+        p.covariance() ? corr(p.corrXTheta) : 0.0,
+        p.covariance() ? corr(p.corrYTheta) : 0.0);
+  }
+
+  private static double corr(short v) {
+    return Math.max(-1.0, Math.min(1.0, v / 32767.0));
+  }
+
+  /**
+   * 3x3 covariance of the planar pose (x m, y m, heading rad) in the field frame, built from the
+   * std devs and correlations: cov(a, b) = corr_ab * std_a * std_b. Diagonal (std devs squared)
+   * when {@link #covarianceValid} is false.
+   */
+  public Matrix<N3, N3> covariance() {
+    double sx = stdDevs.get(0, 0);
+    double sy = stdDevs.get(1, 0);
+    double st = stdDevs.get(2, 0);
+    double cxy = covarianceValid ? corrXY : 0.0;
+    double cxt = covarianceValid ? corrXTheta : 0.0;
+    double cyt = covarianceValid ? corrYTheta : 0.0;
+    double xy = cxy * sx * sy;
+    double xt = cxt * sx * st;
+    double yt = cyt * sy * st;
+    return MatBuilder.fill(
+        N3.instance, N3.instance, sx * sx, xy, xt, xy, sy * sy, yt, xt, yt, st * st);
   }
 
   /** The robot pose projected onto the floor, or null if there is no valid pose. */

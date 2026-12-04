@@ -36,6 +36,9 @@ struct ObservationPacket {
   static constexpr uint8_t kFlagMultiTag = 1 << 2;
   static constexpr uint8_t kFlagHeadingConstrained = 1 << 3;
   static constexpr uint8_t kFlagCalibrated = 1 << 4;
+  /// std_x / std_y / std_theta and the corr_* fields are the measurement covariance propagated
+  /// from the per-corner uncertainty (clear: distance heuristic, correlations 0).
+  static constexpr uint8_t kFlagCovariance = 1 << 5;
   static constexpr uint8_t kTagFlagUsed = 1;
   static constexpr uint8_t kTagFlagInLayout = 1 << 1;
 
@@ -47,6 +50,9 @@ struct ObservationPacket {
   int imageWidth = 0;
   int imageHeight = 0;
   float fps = 0;
+  /// Correlations of the robot pose errors x 32767 (x-y, x-theta, y-theta); 0 unless
+  /// Covariance(). Bytes that were reserved (= 0) before 0.3, so old packets decode as 0.
+  int16_t corrXY = 0, corrXTheta = 0, corrYTheta = 0;
 
   double robotPose[7] = {};  // field → robot: x y z qw qx qy qz
   float reprojErrorPx = 0;
@@ -64,6 +70,7 @@ struct ObservationPacket {
   bool MultiTag() const { return flags & kFlagMultiTag; }
   bool HeadingConstrained() const { return flags & kFlagHeadingConstrained; }
   bool Calibrated() const { return flags & kFlagCalibrated; }
+  bool Covariance() const { return flags & kFlagCovariance; }
 
   /// Decodes a packet; returns nullopt if it is malformed or of an unknown version.
   static std::optional<ObservationPacket> Decode(std::span<const uint8_t> data) {
@@ -85,7 +92,10 @@ struct ObservationPacket {
     p.imageWidth = r.Get<uint16_t>();
     p.imageHeight = r.Get<uint16_t>();
     p.fps = r.Get<float>();
-    r.Skip(8);
+    p.corrXY = r.Get<int16_t>();
+    p.corrXTheta = r.Get<int16_t>();
+    p.corrYTheta = r.Get<int16_t>();
+    r.Skip(2);
 
     for (double& v : p.robotPose) v = r.Get<double>();
     p.reprojErrorPx = r.Get<float>();

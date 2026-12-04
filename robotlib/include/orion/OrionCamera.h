@@ -13,6 +13,7 @@
 // time base, ready for AddVisionMeasurement.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -70,6 +71,11 @@ struct OrionObservation {
   un::meter_t avgTagDistance{0};
   double tagAreaFraction = 0;
   double stdX = 0, stdY = 0, stdTheta = 0;  ///< suggested std devs: m, m, rad
+  /// The std devs and the correlations below are a covariance propagated from the per-corner
+  /// uncertainty of the detections (field frame), not the distance heuristic.
+  bool covarianceValid = false;
+  /// Correlation coefficients (-1..1) of the field-frame pose errors; 0 unless covarianceValid.
+  double corrXY = 0, corrXTheta = 0, corrYTheta = 0;
   int tagsUsed = 0;
   double fps = 0;
   std::vector<OrionTag> tags;
@@ -77,6 +83,19 @@ struct OrionObservation {
   geo::Pose2d RobotPose2d() const { return robotPose.ToPose2d(); }
   /// Suggested measurement standard deviations for AddVisionMeasurement (x m, y m, heading rad).
   Array<double, 3> StdDevs() const { return {stdX, stdY, stdTheta}; }
+  /// 3x3 covariance of the planar pose (x m, y m, heading rad) in the field frame, built from the
+  /// std devs and correlations: cov(a, b) = corr_ab * std_a * std_b. Diagonal (std devs squared)
+  /// when !covarianceValid.
+  Matrixd<3, 3> Covariance() const {
+    const double s[3] = {stdX, stdY, stdTheta};
+    const double c01 = covarianceValid ? corrXY : 0.0, c02 = covarianceValid ? corrXTheta : 0.0,
+                 c12 = covarianceValid ? corrYTheta : 0.0;
+    const double r[3][3] = {{1, c01, c02}, {c01, 1, c12}, {c02, c12, 1}};
+    Matrixd<3, 3> m;
+    for (int i = 0; i < 3; ++i)
+      for (int j = i; j < 3; ++j) m(i, j) = m(j, i) = r[i][j] * s[i] * s[j];
+    return m;
+  }
   bool HasTags() const { return !tags.empty(); }
 
   static OrionObservation From(std::string_view camera, const ObservationPacket& p,
@@ -109,6 +128,12 @@ struct OrionObservation {
     o.stdX = p.stdX;
     o.stdY = p.stdY;
     o.stdTheta = p.stdTheta;
+    o.covarianceValid = p.Covariance();
+    if (o.covarianceValid) {
+      o.corrXY = Corr(p.corrXY);
+      o.corrXTheta = Corr(p.corrXTheta);
+      o.corrYTheta = Corr(p.corrYTheta);
+    }
     o.tagsUsed = p.numTagsUsed;
     o.fps = p.fps;
     o.tags.reserve(p.tags.size());
@@ -135,6 +160,7 @@ struct OrionObservation {
   }
 
  private:
+  static double Corr(int16_t v) { return std::clamp(v / 32767.0, -1.0, 1.0); }
   static std::optional<geo::Transform3d> ToTransform(const float* v) {
     if (std::isnan(v[0]) || std::isnan(v[3])) return std::nullopt;
     return geo::Transform3d{

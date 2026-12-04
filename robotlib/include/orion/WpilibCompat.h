@@ -16,6 +16,8 @@
 #include <wpi/math/geometry/Transform3d.hpp>
 #include <wpi/math/geometry/Translation2d.hpp>
 #include <wpi/math/geometry/Translation3d.hpp>
+#include <wpi/math/kinematics/ChassisVelocities.hpp>
+#include <wpi/math/linalg/EigenCore.hpp>
 #include <wpi/nt/BooleanTopic.hpp>
 #include <wpi/nt/DoubleArrayTopic.hpp>
 #include <wpi/nt/DoubleTopic.hpp>
@@ -29,6 +31,7 @@
 #include <wpi/units/angular_velocity.hpp>
 #include <wpi/units/length.hpp>
 #include <wpi/units/time.hpp>
+#include <wpi/units/velocity.hpp>
 #include <wpi/util/array.hpp>
 
 namespace orion {
@@ -38,6 +41,10 @@ namespace un = ::wpi::units;
 template <typename T, size_t N>
 using Array = ::wpi::util::array<T, N>;
 inline constexpr auto kEmptyArray = ::wpi::util::empty_array;
+/// Field- or robot-relative chassis velocity (2027 renamed ChassisSpeeds to ChassisVelocities).
+using ChassisSpeeds = ::wpi::math::ChassisVelocities;
+template <int Rows, int Cols>
+using Matrixd = ::wpi::math::Matrixd<Rows, Cols>;
 }  // namespace orion
 
 #else
@@ -51,6 +58,8 @@ inline constexpr auto kEmptyArray = ::wpi::util::empty_array;
 #include <frc/geometry/Transform3d.h>
 #include <frc/geometry/Translation2d.h>
 #include <frc/geometry/Translation3d.h>
+#include <frc/EigenCore.h>
+#include <frc/kinematics/ChassisSpeeds.h>
 #include <networktables/BooleanTopic.h>
 #include <networktables/DoubleArrayTopic.h>
 #include <networktables/DoubleTopic.h>
@@ -64,6 +73,7 @@ inline constexpr auto kEmptyArray = ::wpi::util::empty_array;
 #include <units/angular_velocity.h>
 #include <units/length.h>
 #include <units/time.h>
+#include <units/velocity.h>
 #include <wpi/array.h>
 
 namespace orion {
@@ -73,6 +83,10 @@ namespace un = ::units;
 template <typename T, size_t N>
 using Array = ::wpi::array<T, N>;
 inline constexpr auto kEmptyArray = ::wpi::empty_array;
+/// Field- or robot-relative chassis velocity (2027 renamed ChassisSpeeds to ChassisVelocities).
+using ChassisSpeeds = ::frc::ChassisSpeeds;
+template <int Rows, int Cols>
+using Matrixd = ::frc::Matrixd<Rows, Cols>;
 }  // namespace orion
 
 #endif

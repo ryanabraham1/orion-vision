@@ -13,6 +13,10 @@ import org.junit.jupiter.api.Test;
 class ObservationPacketTest {
   /** Builds a packet field by field exactly as docs/NT_SCHEMA.md lays it out. */
   static byte[] build(int numTags, int flags) {
+    return build(numTags, flags, (short) 0, (short) 0, (short) 0);
+  }
+
+  static byte[] build(int numTags, int flags, short cxy, short cxt, short cyt) {
     ByteBuffer b =
         ByteBuffer.allocate(40 + 100 + 112 * numTags).order(ByteOrder.LITTLE_ENDIAN);
     b.put((byte) 1).put((byte) flags).putShort((short) numTags);
@@ -20,7 +24,7 @@ class ObservationPacketTest {
     b.putLong(123_456_789_012L);
     b.putInt(9_500).putInt(800);
     b.putShort((short) 1600).putShort((short) 1304);
-    b.putFloat(59.94f).putInt(0).putInt(0);
+    b.putFloat(59.94f).putShort(cxy).putShort(cxt).putShort(cyt).putShort((short) 0);
     assertEquals(40, b.position());
 
     b.putDouble(1.5).putDouble(2.5).putDouble(0.01);
@@ -130,5 +134,64 @@ class ObservationPacketTest {
     assertNull(none.robotPose());
     assertNull(none.robotPose2d());
     assertFalse(none.hasTags());
+  }
+
+  @Test
+  void oldPacketsHaveNoCovariance() {
+    int flags = ObservationPacket.FLAG_TIME_SYNCED | ObservationPacket.FLAG_POSE_VALID;
+    ObservationPacket p = ObservationPacket.decode(build(1, flags));
+    assertFalse(p.covariance());
+    assertEquals(0, p.corrXY);
+    OrionObservation o = OrionObservation.from("front", p, 5);
+    assertFalse(o.covarianceValid());
+    assertEquals(0.0, o.corrXY());
+    var c = o.covariance();
+    assertEquals(0.02 * 0.02, c.get(0, 0), 1e-9);
+    assertEquals(0.03 * 0.03, c.get(1, 1), 1e-9);
+    assertEquals(0.04 * 0.04, c.get(2, 2), 1e-9);
+    assertEquals(0.0, c.get(0, 1));
+    assertEquals(0.0, c.get(1, 2));
+    // Garbage in the formerly reserved bytes is ignored without the flag.
+    OrionObservation junk =
+        OrionObservation.from(
+            "front",
+            ObservationPacket.decode(build(0, flags, (short) 100, (short) 200, (short) 300)),
+            5);
+    assertFalse(junk.covarianceValid());
+    assertEquals(0.0, junk.covariance().get(0, 1));
+  }
+
+  @Test
+  void decodesCovariance() {
+    int flags =
+        ObservationPacket.FLAG_TIME_SYNCED
+            | ObservationPacket.FLAG_POSE_VALID
+            | ObservationPacket.FLAG_COVARIANCE;
+    ObservationPacket p =
+        ObservationPacket.decode(build(1, flags, (short) 16384, (short) -32767, (short) 3277));
+    assertTrue(p.covariance());
+    assertEquals(16384, p.corrXY);
+    assertEquals(-32767, p.corrXTheta);
+    assertEquals(3277, p.corrYTheta);
+    OrionObservation o = OrionObservation.from("front", p, 5);
+    assertTrue(o.covarianceValid());
+    assertEquals(16384 / 32767.0, o.corrXY(), 1e-12);
+    assertEquals(-1.0, o.corrXTheta(), 1e-12);
+    assertEquals(0.1, o.corrYTheta(), 1e-4);
+    double sx = 0.02f;
+    double sy = 0.03f;
+    double st = 0.04f;
+    var c = o.covariance();
+    assertEquals(sx * sx, c.get(0, 0), 1e-12);
+    assertEquals(16384 / 32767.0 * sx * sy, c.get(0, 1), 1e-12);
+    assertEquals(c.get(0, 1), c.get(1, 0));
+    assertEquals(-sx * st, c.get(0, 2), 1e-12);
+    assertEquals(3277 / 32767.0 * sy * st, c.get(2, 1), 1e-12);
+    assertEquals(0.04, o.stdDevs().get(2, 0), 1e-7);
+    // -32768 is clamped to -1.
+    OrionObservation ext =
+        OrionObservation.from(
+            "front", ObservationPacket.decode(build(0, flags, (short) -32768, (short) 0, (short) 0)), 5);
+    assertEquals(-1.0, ext.corrXY());
   }
 }
