@@ -144,8 +144,9 @@ struct TrackingDetector::Impl {
   // Constant-velocity prediction of the corners of `tr` at time `ts`. Returns the predicted
   // motion (px, max over corners); `accel` = displacement the last observed acceleration would add
   // over the same interval (0.5 |a| dt^2, px), the expected size of the prediction error.
-  // A track without velocity yet (seen once) moves with the global image velocity `g` (if given),
-  // with an uncertainty of half that motion.
+  // A track without velocity yet (seen once) moves with the global image velocity `g` (if given);
+  // its window also spans the last box and +-1/4 of that motion (the lost-tag re-search covers
+  // larger deviations).
   static double predict(const Track& tr, int64_t ts, double p[4][2], double* accel = nullptr,
                         const double* g = nullptr) {
     double motion = 0, acc = 0;
@@ -155,7 +156,7 @@ struct TrackingDetector::Impl {
       double vx = 0, vy = 0;
       if (!(tr.has_prev && dt1 > 0) && g) {
         vx = g[0], vy = g[1];
-        acc = std::max(acc, 0.25 * std::hypot(vx, vy) * std::fabs(dt));
+        acc = std::max(acc, 0.0625 * std::hypot(vx, vy) * std::fabs(dt));  // window: +-1/4 of it
       }
       if (tr.has_prev && dt1 > 0) {
         vx = (tr.c[k][0] - tr.pc[k][0]) / dt1;
@@ -404,7 +405,10 @@ struct TrackingDetector::Impl {
       bbox(p, x0, y0, x1, y1);
       bbox(tracks[i].c, a0, b0, a1, b1);
       const double side = std::max(a1 - a0, b1 - b0);
-      x0 = std::min(x0, a0), y0 = std::min(y0, b0), x1 = std::max(x1, a1), y1 = std::max(y1, b1);
+      // A track with its own velocity: the predicted box (the margins below cover the prediction
+      // error); a young track predicted with the global velocity: also the last box.
+      if (!tracks[i].has_prev)
+        x0 = std::min(x0, a0), y0 = std::min(y0, b0), x1 = std::max(x1, a1), y1 = std::max(y1, b1);
       // Prediction error budget: tag size (shape change, roll), a fraction of the motion, 4x the
       // last observed acceleration's displacement, more while coasting; plus the exactness pad.
       const double m = tc.roi_margin * side * (1 + tracks[i].missed) + tc.velocity_margin * motion + 4.0 * acc +

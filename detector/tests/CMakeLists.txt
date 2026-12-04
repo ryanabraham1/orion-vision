@@ -15,6 +15,7 @@ hd_test(test_determinism)
 hd_test(test_alloc)
 hd_test(test_detmath)
 hd_test(test_xarch_consistency)
+hd_test(test_tracking)
 
 # Robustness suite: ctest -L robustness. ORION_DETECTOR_ROBUST_SCALE scales iteration counts
 # (sanitizer builds: e.g. 0.1). Failing frames are dumped to the build's robust_dumps directory.
@@ -43,3 +44,7 @@ hd_robust_test(test_robust_soak)
 
 # Renders 22 full-size frames and runs the reference backend: slow under qemu.
 set_tests_properties(test_xarch_consistency PROPERTIES TIMEOUT 3600)
+# Tracking: identity, never-lose sequences, triggers, determinism, zero allocation. Sequence
+# counts scale with ORION_DETECTOR_ROBUST_SCALE (sanitizer builds).
+set_tests_properties(test_tracking PROPERTIES TIMEOUT 3600
+  ENVIRONMENT "ORION_ROBUST_SCALE=${ORION_DETECTOR_ROBUST_SCALE}")

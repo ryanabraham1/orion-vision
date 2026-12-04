@@ -65,14 +65,15 @@ struct TrackingConfig {
   /// the frame (overlapping by band_overlap_px), cycling, so the whole image is covered every
   /// scan_bands frames with a bounded per-frame cost instead of a periodic full-frame spike.
   /// 0 = off.
-  int scan_bands = 4;
+  int scan_bands = 6;
   /// Overlap between adjacent bands in pixels. A new tag whose window (tag + exactness margin)
   /// fits in the overlap is always found by some band; larger new tags are found by the band that
   /// sees them partially (which seeds a window for the next frame) or by the next full scan.
-  int band_overlap_px = 192;
+  int band_overlap_px = 128;
 
-  /// Window around each predicted tag (constant-velocity prediction of its corners): the union of
-  /// the last and the predicted quad's bounding boxes, grown by
+  /// Window around each predicted tag (constant-velocity prediction of its corners): the
+  /// predicted quad's bounding box (for a tag seen only once, predicted with the median image
+  /// velocity of the other tags: the union with its last box), grown by
   ///   roi_margin * (tag side) + velocity_margin * (predicted motion, px)
   ///   + 4 * (displacement of the last observed acceleration over the interval)
   ///   + an exactness pad the library adds internally (40 px the detector needs around a tag to

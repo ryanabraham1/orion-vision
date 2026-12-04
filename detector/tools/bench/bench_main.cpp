@@ -22,6 +22,8 @@
 #include "dataset.h"
 #include "eval.h"
 #include "orion/detector.h"
+#include "orion/tracking.h"
+#include "sequence.h"
 
 using namespace orion;
 using namespace orion::synth;
@@ -42,6 +44,10 @@ struct Opts {
   bool compare = true;
   uint64_t seed = 42;
   std::vector<std::string> sets;
+  bool tracking = false;
+  std::string motion = "mixed";
+  int seq_frames = 120;
+  std::vector<std::string> tsets;
 };
 
 void usage() {
@@ -60,7 +66,13 @@ void usage() {
       "  --set key=value      detector option (threads, decimate, subpixel, refine, ...)\n"
       "  --no-compare         skip the reference-backend comparison\n"
       "  --json FILE          also write results as JSON\n"
-      "  --seed S             scene seed (default 42)\n");
+      "  --seed S             scene seed (default 42)\n"
+      "  --tracking           temporal tracking: play a synthetic motion sequence (--scene typical |\n"
+      "                       clutter) forth and back with 60 fps timestamps; time Detector (off) and\n"
+      "                       TrackingDetector (on) on the same frames, per tracking mode\n"
+      "  --motion M           drive | spin | mixed | static (default mixed)\n"
+      "  --seq-frames N       distinct sequence frames (default 120)\n"
+      "  --t key=value        tracking option (bands, overlap, interval, strict, max_work, ...)\n");
 }
 
 struct Stats {
@@ -162,6 +174,109 @@ void print_accuracy(const char* name, DatasetStats& a) {
               percentile(b.err, .95), percentile(b.err, 1.0));
 }
 
+// --tracking: per-frame time with tracking off / on over a ping-pong played sequence.
+int run_tracking(const Opts& o, const DetectorConfig& cfg) {
+  SequenceSpec sp;
+  sp.scene = o.scene == "clutter" ? "clutter" : "typical";
+  sp.motion = o.motion;
+  sp.seed = o.seed;
+  sp.frames = o.seq_frames;
+  sp.width = o.width;
+  sp.height = o.height;
+  TrackingConfig tc;
+  for (auto& s : o.tsets)
+    if (!tools::apply_tracking_opt(tc, s)) {
+      std::fprintf(stderr, "bad --t %s\n", s.c_str());
+      return 2;
+    }
+  SequenceRenderer seq(sp);
+  std::vector<Gray8> imgs(static_cast<size_t>(sp.frames));
+  {
+    std::vector<std::thread> th;
+    const int nj = std::max(1u, std::thread::hardware_concurrency());
+    for (int j = 0; j < nj; ++j)
+      th.emplace_back([&, j] {
+        for (int i = j; i < sp.frames; i += nj) seq.render(i, imgs[static_cast<size_t>(i)]);
+      });
+    for (auto& t : th) t.join();
+  }
+  std::printf("tracking: '%s' scene, '%s' motion, %d distinct frames %dx%d played forth and back, %d timed frames\n",
+              sp.scene.c_str(), sp.motion.c_str(), sp.frames, sp.width, sp.height, o.frames);
+  std::printf("tracking config: bands %d overlap %d interval %d max_work %.2f strict %d lost_search %.0f\n",
+              tc.scan_bands, tc.band_overlap_px, tc.full_scan_interval, tc.max_frame_work, tc.strict_rerun,
+              tc.lost_search_px);
+  Detector off(cfg);
+  TrackingDetector on(cfg, tc);
+  std::vector<Detection> a, b;
+  a.reserve(64), b.reserve(64);
+  std::vector<double> t_off, t_on, by_mode[3];
+  int mode_n[3] = {}, over = 0, missing = 0;
+  const int period = std::max(1, 2 * sp.frames - 2);
+  using Clock = std::chrono::steady_clock;
+  for (int k = -o.warmup; k < o.frames; ++k) {
+    const int kk = k + o.warmup;
+    const int p = kk % period;
+    const int i = sp.frames == 1 ? 0 : (p < sp.frames ? p : period - p);
+    const int64_t ts = 1000000 + static_cast<int64_t>(std::llround(kk * 1e6 / 60.0));
+    const ImageU8 v = imgs[static_cast<size_t>(i)].view();
+    const auto t0 = Clock::now();
+    off.detect(v, a);
+    const auto t1 = Clock::now();
+    on.detect(v, ts, b);
+    const auto t2 = Clock::now();
+    if (k < 0) continue;
+    const double uo = std::chrono::duration<double, std::micro>(t1 - t0).count();
+    const double un = std::chrono::duration<double, std::micro>(t2 - t1).count();
+    t_off.push_back(uo);
+    t_on.push_back(un);
+    const int m = static_cast<int>(on.last_frame_info().mode);
+    by_mode[m].push_back(un);
+    ++mode_n[m];
+    over += un > 1.10 * uo + 300.0;
+    for (const Detection& d : a) {
+      bool f = false;
+      for (const Detection& e : b) f = f || e.id == d.id;
+      missing += !f;
+    }
+  }
+  std::printf("\n[tracking, %d thread%s]  detect() per frame (ms)\n", cfg.threads, cfg.threads == 1 ? "" : "s");
+  std::printf("  %-22s %7s %8s %8s %8s %8s %8s\n", "", "frames", "p50", "p95", "p99", "max", "mean");
+  auto row = [](const char* n, const std::vector<double>& v) {
+    std::printf("  %-22s %7d %8.3f %8.3f %8.3f %8.3f %8.3f\n", n, static_cast<int>(v.size()), pct(v, .5) / 1000,
+                pct(v, .95) / 1000, pct(v, .99) / 1000, pct(v, 1.0) / 1000, mean(v) / 1000);
+  };
+  row("tracking off", t_off);
+  row("tracking on", t_on);
+  static const char* mn[3] = {"  on: full", "  on: tracked", "  on: fallback_full"};
+  for (int m = 0; m < 3; ++m)
+    if (!by_mode[m].empty()) row(mn[m], by_mode[m]);
+  const double n = std::max<size_t>(1, t_on.size());
+  std::printf("  modes: full %.1f%%  tracked %.1f%%  fallback_full %.1f%%\n", 100 * mode_n[0] / n, 100 * mode_n[1] / n,
+              100 * mode_n[2] / n);
+  std::printf("  speed-up p50 %.2fx, mean %.2fx; frames with on > 1.1 x off + 0.3 ms: %d; tags found by off but\n"
+              "  not by on (new-tag delay / one-frame misses, see orion-eval --sequence): %d\n",
+              pct(t_off, .5) / std::max(1e-9, pct(t_on, .5)), mean(t_off) / std::max(1e-9, mean(t_on)), over, missing);
+  if (!o.json.empty()) {
+    if (FILE* f = std::fopen(o.json.c_str(), "w")) {
+      auto st = [&](const char* nm, const std::vector<double>& v, bool last) {
+        std::fprintf(f, "\"%s\": {\"n\": %d, \"p50_ms\": %.4f, \"p95_ms\": %.4f, \"p99_ms\": %.4f, \"max_ms\": %.4f}%s", nm,
+                     static_cast<int>(v.size()), pct(v, .5) / 1000, pct(v, .95) / 1000, pct(v, .99) / 1000,
+                     pct(v, 1.0) / 1000, last ? "" : ", ");
+      };
+      std::fprintf(f, "{\"simd\": \"%s\", \"threads\": %d, \"scene\": \"%s\", \"motion\": \"%s\", ",
+                   Detector::simd_backend(), cfg.threads, sp.scene.c_str(), sp.motion.c_str());
+      st("off", t_off, false);
+      st("on", t_on, false);
+      st("on_full", by_mode[0], false);
+      st("on_tracked", by_mode[1], false);
+      st("on_fallback", by_mode[2], false);
+      std::fprintf(f, "\"over_budget_frames\": %d}\n", over);
+      std::fclose(f);
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -188,6 +303,10 @@ int main(int argc, char** argv) {
     else if (a == "--no-compare") o.compare = false;
     else if (a == "--seed") o.seed = std::strtoull(next().c_str(), nullptr, 10);
     else if (a == "--set") o.sets.push_back(next());
+    else if (a == "--tracking") o.tracking = true;
+    else if (a == "--motion") o.motion = next();
+    else if (a == "--seq-frames") o.seq_frames = std::max(1, std::atoi(next().c_str()));
+    else if (a == "--t") o.tsets.push_back(next());
     else if (a == "--pin") {
       std::string s = next();
       for (size_t p = 0; p < s.size();) {
@@ -208,6 +327,18 @@ int main(int argc, char** argv) {
   if (!o.pin.empty()) pin_self(o.pin[0]);
 
   std::printf("orion-bench  simd=%s  hw threads=%u\n", Detector::simd_backend(), std::thread::hardware_concurrency());
+  if (o.tracking) {
+    DetectorConfig cfg;
+    cfg.threads = o.threads;
+    cfg.backend = DetectorBackend::Fast;
+    if (o.pin.size() > 1) cfg.cpu_affinity.assign(o.pin.begin() + 1, o.pin.end());
+    for (auto& s : o.sets)
+      if (!tools::apply_opt(cfg, s)) {
+        std::fprintf(stderr, "bad --set %s\n", s.c_str());
+        return 2;
+      }
+    return run_tracking(o, cfg);
+  }
   std::vector<Frame> frames(static_cast<size_t>(o.distinct));
   if (!o.dataset.empty()) {
     for (int i = 0; i < o.distinct; ++i) {
