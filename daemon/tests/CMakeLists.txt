@@ -29,5 +29,8 @@ if(NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(tools.hyperion-sync PROPERTIES LABELS "unit;tools" TIMEOUT 300)
     add_test(NAME daemon.faults COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/faults.py --binary $<TARGET_FILE:hyperiond>)
     set_tests_properties(daemon.faults PROPERTIES LABELS "faults;e2e;slow" TIMEOUT 3600)
+    # robotlib robot program (real WPILib 2026 + 2027 ntcore) <-> hyperiond; skipped (77) without WPILib
+    add_test(NAME daemon.robot-e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/robot_e2e/run.py --binary $<TARGET_FILE:hyperiond>)
+    set_tests_properties(daemon.robot-e2e PROPERTIES LABELS "e2e;robot" TIMEOUT 900 SKIP_RETURN_CODE 77)
   endif()
 endif()
