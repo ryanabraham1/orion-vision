@@ -52,6 +52,17 @@ type Status = {
     cpuFreqMHz: number[]; memUsedMb: number; memTotalMb: number;
     diskFreeMb: number; diskTotalMb: number; throttled: boolean;
     rssKb: number; openFds: number;              // additive: daemon process memory / descriptors
+    // additive:
+    deviceModel: string | null;    // /proc/device-tree/model, e.g. "Orange Pi 5"; null off device-tree systems
+    throttleTempC: number | null;  // lowest "passive" thermal trip point (kernel starts throttling); null if none exposed
+    criticalTempC: number | null;  // lowest "critical" trip point (kernel shuts down)
+    throttledAboveC: number;       // `throttled` = a core's max frequency is capped while cpuTempC >= this
+                                   // (throttleTempC - 5, or 80 when no passive trip is known)
+    thermalTrips: { zone: string; zoneType: string; type: "passive" | "active" | "hot" | "critical" | string;
+                    tempC: number }[];
+    network: { name: string; mac: string; operstate: "up" | "down" | "unknown" | string;
+               speedMbps: number | null;          // link speed; null for Wi-Fi / virtual / link down
+               ipv4: string[]; ipv6: string[] }[]; // CIDR notation, e.g. "10.99.99.11/24"; loopback excluded
   };
   cameras: CameraStatus[];
   recording: RecordingState;
@@ -123,6 +134,8 @@ type CameraConfig = {
 };
 
 type Camera = { id: string; status: CameraStatus; config: CameraConfig;
+                configured: boolean;   // additive: false = detected device with no saved config (config is a proposal,
+                                       // enabled: false); true = saved config (possibly enabled: false)
                 modes: VideoMode[]; controls: Control[]; device: { name: string; usbPath: string; driver: string } };
 
 type TagObservation = {
@@ -148,7 +161,9 @@ type FrameResult = {
 type Settings = {
   teamNumber: number | null;
   ntServer: string | null;                // overrides teamNumber when set
-  hostname: string;
+  hostname: string;                       // device name: NT client identity `hyperion-<hostname>` (applied
+                                          // immediately, NT reconnects). It does NOT change the OS hostname
+                                          // (Status.hostname), which needs root and is set by the OS image.
   fieldLayout: string;                    // name of the active layout
   recording: {
     autoRecordOnEnable: boolean; maxDiskUseMb: number; reserveFreeMb: number;
@@ -168,7 +183,12 @@ type Recording = {
   id: string; label: string; match: string | null; startedAt: string | null;   // ISO if wall time known
   durationS: number; sizeBytes: number; timeSynced: boolean;
   files: { camera: string; video: string; index: string; meta: string; frames: number; width: number; height: number;
-           complete: boolean; interrupted: boolean }[];   // additive: interrupted = cut by a crash / power loss
+           complete: boolean; interrupted: boolean;   // additive: interrupted = cut by a crash / power loss
+           // additive, from the sidecar / index (no sidecar fetch needed):
+           startMonoUs: number | null; startServerUs: number | null; startSynced: boolean;
+           videoStartServerUs: number | null;   // robot (log) time of video time 0, from the first TIME_SYNCED
+                                                // frame; null if no frame was synced (see tools/hyperion-sync)
+         }[];
 };
 
 type CalibrationBoard =
@@ -222,6 +242,7 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 ### Calibration
 * `POST /cameras/{id}/calibration/session` `{ board: CalibrationBoard, autoCapture?: boolean }` → `CalibrationSession` (starts or replaces the session; detection continues to run)
 * `GET /cameras/{id}/calibration/session` → `CalibrationSession` (404 if none)
+* `PUT /cameras/{id}/calibration/session` `{ autoCapture: boolean }` → `CalibrationSession` (additive: change options mid-session; captures are kept; 404 no session, 409 no longer collecting)
 * `POST /cameras/{id}/calibration/session/capture` → `CalibrationSession` (409 if the board is not visible)
 * `DELETE /cameras/{id}/calibration/session/captures/{captureId}` → `CalibrationSession`
 * `POST /cameras/{id}/calibration/session/solve` → 202; progress via `calibration` events

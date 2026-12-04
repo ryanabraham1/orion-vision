@@ -403,6 +403,16 @@ bool CalibrationService::capture() {
   return ok;
 }
 
+bool CalibrationService::set_auto_capture(bool on) {
+  {
+    std::lock_guard lk(mu_);
+    if (!session_ || state_ != State::Collecting) return false;
+    session_->set_auto_capture(on);
+  }
+  notify();
+  return true;
+}
+
 bool CalibrationService::remove_capture(int id) {
   bool ok;
   {

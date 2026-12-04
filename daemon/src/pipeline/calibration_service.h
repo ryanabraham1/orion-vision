@@ -80,6 +80,8 @@ class CalibrationService {
   /// Manual capture of the newest detection. False when the board is not visible.
   bool capture();
   bool remove_capture(int id);
+  /// Toggle automatic capture mid-session. False if no session is collecting.
+  bool set_auto_capture(bool on);
   /// Start solving on a background thread. False if not enough captures / not collecting.
   bool solve(std::string& err);
   /// Save the solved calibration and end the session.

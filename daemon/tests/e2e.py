@@ -122,6 +122,7 @@ def main():
 
         # ---- API surface ---------------------------------------------------------------------
         R.run("API: status / settings / logs", api_status_settings, d)
+        R.run("settings.hostname -> NT client identity (live)", hostname_identity, d, nt)
         R.run("API: cameras (list/get/config/controls/delete)", api_cameras, d)
         R.run("API: MJPEG stream + snapshot", api_stream, d)
         R.run("API: field layouts", api_fields, d)
@@ -243,8 +244,13 @@ def api_status_settings(d):
     for k in ("connected", "server", "teamNumber", "timeSynced", "syncSource", "rttUs", "offsetUs", "jitterUs",
               "lastSyncAgeMs", "syncSteps"):
         check(k in s["nt"], f"status.nt.{k}")
-    for k in ("cpuTempC", "cpuLoad", "cpuFreqMHz", "memUsedMb", "memTotalMb", "diskFreeMb", "diskTotalMb", "throttled"):
+    for k in ("cpuTempC", "cpuLoad", "cpuFreqMHz", "memUsedMb", "memTotalMb", "diskFreeMb", "diskTotalMb", "throttled",
+              "deviceModel", "throttleTempC", "criticalTempC", "throttledAboveC", "thermalTrips", "network"):
         check(k in s["system"], f"status.system.{k}")
+    for n in s["system"]["network"]:
+        check({"name", "mac", "operstate", "speedMbps", "ipv4", "ipv6"} <= set(n) and n["name"] != "lo", f"network {n}")
+    for t in s["system"]["thermalTrips"]:
+        check({"zone", "zoneType", "type", "tempC"} <= set(t), f"thermal trip {t}")
     cs = s["cameras"][0]
     for k in ("id", "nickname", "connected", "streaming", "error", "mode", "fps", "captureFps", "droppedFrames",
               "tagsSeen", "poseValid", "calibrated", "timestampSource", "latencyMs", "latencyP99Ms"):
@@ -261,10 +267,23 @@ def api_status_settings(d):
     return f"version {s['version']} ({s['gitSha']}), simd {s['simdBackend']}"
 
 
+def hostname_identity(d, nt):
+    """settings.hostname is the device name: it renames the NT client live; the OS hostname stays."""
+    os_host = d.status()["hostname"]
+    r = d.put("/settings", {"hostname": "e2edev"})
+    check(r.status_code == 200, r.text)
+    ids = wait_for(lambda: (lambda c: c if any(x.remote_id.startswith("hyperion-e2edev") for x in c) else None)(
+        nt.connections()), 10, 0.1, what="NT reconnect as hyperion-e2edev")
+    check(d.status()["hostname"] == os_host, "OS hostname unchanged")
+    wait_for(lambda: d.status()["nt"]["connected"], 10, what="NT connected again")
+    return f"NT identity {[x.remote_id for x in ids]}; OS hostname {os_host!r} unchanged"
+
+
 def api_cameras(d):
     cams = d.get("/cameras").json()
     ids = [c["id"] for c in cams]
     check({"cam0", "cam1"} <= set(ids), ids)
+    check(all(c["configured"] is True for c in cams if c["id"] in ("cam0", "cam1")), "configured flag")
     c = d.get("/cameras/cam0").json()
     for k in ("id", "status", "config", "modes", "controls", "device"):
         check(k in c, f"Camera.{k}")
@@ -396,6 +415,15 @@ def calibration_session(d, work):
     check(d.post("/cameras/calib/calibration/session/solve").status_code == 409, "solve with no captures -> 409")
     wait_for(lambda: len(d.get("/cameras/calib/calibration/session").json()["captures"]) >= 10, 90, 0.5,
              what="10 auto-captures")
+    # auto-capture can be switched off / on mid-session (captures are kept)
+    r = d.put("/cameras/calib/calibration/session", {"autoCapture": False})
+    check(r.status_code == 200 and r.json()["autoCapture"] is False, r.text)
+    n_off = len(r.json()["captures"])
+    time.sleep(2.0)
+    check(len(d.get("/cameras/calib/calibration/session").json()["captures"]) == n_off, "no auto-captures while off")
+    check(d.put("/cameras/calib/calibration/session", {"autoCapture": "yes"}).status_code == 400, "autoCapture type")
+    r = d.put("/cameras/calib/calibration/session", {"autoCapture": True})
+    check(r.status_code == 200 and r.json()["autoCapture"] is True and len(r.json()["captures"]) >= n_off, r.text)
     s = d.get("/cameras/calib/calibration/session").json()
     check(s["live"] is not None and s["coverage"]["cols"] == 8 and len(s["coverage"]["cells"]) == 48, "session shape")
     first = s["captures"][0]["id"]
@@ -494,6 +522,11 @@ def recording(d, nt, fidx_sub):
     check(abs(sync["offset_s"] * 1e6 - rows[0][2]) < 200 and sync["offset_spread_us"] < 500, f"hyperion-sync offset {sync}")
     METRICS["hyperion_sync"] = {"offset_minus_first_frame_us": round(sync["offset_s"] * 1e6 - rows[0][2], 1),
                                 "offset_spread_us": sync["offset_spread_us"]}
+    # the recordings list carries the same placement as the tool (first synced frame, no sidecar fetch)
+    lf = [f for f in d.get(f"/recordings/{rid}").json()["files"] if f["camera"] == "cam0"][0]
+    check(lf["startSynced"] is True and isinstance(lf["startMonoUs"], int) and isinstance(lf["startServerUs"], int), lf)
+    check(lf["videoStartServerUs"] is not None and abs(lf["videoStartServerUs"] - rows[0][2]) < 200,
+          f"videoStartServerUs {lf['videoStartServerUs']} vs first frame {rows[0][2]}")
     check(d.get("/recordings/nope").status_code == 404, "unknown recording 404")
     check(d.get(f"/recordings/{rid}/files/..%2Fconfig.json").status_code in (400, 404), "traversal")
     check(d.delete(f"/recordings/{rid}").status_code == 204, "delete")

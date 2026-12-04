@@ -109,6 +109,11 @@ bool App::start(std::string& err) {
   nt_->start();
   apply_settings();
   for (const auto& [id, cfg] : config_->cameras()) apply_camera(id);
+  {
+    SystemInfo si = sysmon_.sample(opt_.data_dir);   // so /status has system info from the start
+    std::lock_guard lk(sys_mu_);
+    last_sys_ = si;
+  }
   status_th_ = std::thread([this] { status_loop(); });
   log::info("hyperiond {} ({}) started; data dir {}; detector SIMD {}", HYPERION_VERSION, HYPERION_GIT_SHA, d,
             Detector::simd_backend());
@@ -137,6 +142,10 @@ void App::apply_settings(bool reload_layout) {
   std::string target;
   if (s.nt_server && !s.nt_server->empty()) target = *s.nt_server;
   else if (s.team_number) target = team_to_address(*s.team_number);
+  // settings.hostname is the device name: it sets the NT client identity hyperion-<name> (applied
+  // live, reconnecting). The OS hostname (status.hostname) is not changed: that needs root and
+  // belongs to the OS image.
+  nt_->set_name("hyperion-" + (s.hostname.empty() ? hostname() : s.hostname));
   if (target != nt_target_) {
     log::info("NT server: {}", target.empty() ? "(none configured)" : target);
     nt_target_ = target;
@@ -264,6 +273,8 @@ json App::camera_json(const std::string& id) {
   auto p = pipeline(id);
   json j;
   j["id"] = id;
+  // false: a detected device with no saved configuration (its config below is a proposal)
+  j["configured"] = bool(cfg);
   if (cfg) {
     j["config"] = to_json(*cfg);
   } else {
@@ -319,6 +330,13 @@ json App::status_json() {
     std::lock_guard lk(sys_mu_);
     si = last_sys_;
   }
+  json trips = json::array(), net = json::array();
+  for (const auto& t : si.trips)
+    trips.push_back({{"zone", t.zone}, {"zoneType", t.zone_type}, {"type", t.type}, {"tempC", t.temp_c}});
+  for (const auto& n : si.net)
+    net.push_back({{"name", n.name}, {"mac", n.mac}, {"operstate", n.operstate},
+                   {"speedMbps", n.speed_mbps ? json(*n.speed_mbps) : json(nullptr)},
+                   {"ipv4", n.ipv4}, {"ipv6", n.ipv6}});
   json j = {
       {"version", HYPERION_VERSION},
       {"gitSha", HYPERION_GIT_SHA},
@@ -351,7 +369,13 @@ json App::status_json() {
         {"diskTotalMb", si.disk_total_mb},
         {"throttled", si.throttled},
         {"rssKb", rss_kb()},
-        {"openFds", open_fd_count()}}},
+        {"openFds", open_fd_count()},
+        {"deviceModel", si.device_model.empty() ? json(nullptr) : json(si.device_model)},
+        {"throttleTempC", si.throttle_temp_c ? json(*si.throttle_temp_c) : json(nullptr)},
+        {"criticalTempC", si.critical_temp_c ? json(*si.critical_temp_c) : json(nullptr)},
+        {"throttledAboveC", si.throttled_above_c},
+        {"thermalTrips", trips},
+        {"network", net}}},
       {"cameras", cams},
       {"recording", api::recording_state(recorder_->state())},
   };
@@ -441,6 +465,45 @@ json App::recording_entry(const std::string& id) {
     json m = json::parse(*text, nullptr, false);
     if (m.is_discarded() || !m.is_object()) continue;
     std::string video = m.value("video", ""), index = m.value("index", "");
+    auto num_or_null = [&](const char* k) { return m.contains(k) && m[k].is_number() ? m[k] : json(nullptr); };
+    label = m.value("label", "");
+    if (m.contains("match") && m["match"].is_string()) match = m["match"];
+    synced = synced || m.value("startSynced", false);
+    if (m.contains("startWallMs") && m["startWallMs"].is_number_integer()) start_wall = m["startWallMs"].get<int64_t>();
+    // From the CSV: duration (last capture_mono - first) and the robot (log) time of video time 0,
+    // from the first TIME_SYNCED frame: capture_server_us - (capture_mono_us - startMonoUs).
+    json video_start_server = nullptr;
+    auto csv = fs::read_file(d + "/" + index, size_t(256) << 20);
+    if (csv && csv->size() > 80) {
+      auto first_nl = csv->find('\n');
+      auto second = csv->find('\n', first_nl + 1);
+      auto last_end = csv->find_last_not_of('\n');
+      auto last_start = csv->rfind('\n', last_end);
+      if (second != std::string::npos && last_start != std::string::npos && last_start > first_nl) {
+        auto field = [](const std::string& line, int k) -> int64_t {
+          size_t a = 0;
+          for (int i = 0; i < k && a != std::string::npos; ++i) a = line.find(',', a) + 1;
+          if (a == 0 || a == std::string::npos) return 0;
+          return std::atoll(line.c_str() + a);
+        };
+        int64_t t0 = field(csv->substr(first_nl + 1, second - first_nl - 1), 1);
+        int64_t t1 = field(csv->substr(last_start + 1, last_end - last_start), 1);
+        duration = std::max(duration, double(t1 - t0) / 1e6);
+        if (m.contains("startMonoUs") && m["startMonoUs"].is_number_integer()) {
+          const int64_t start_mono = m["startMonoUs"].get<int64_t>();
+          for (size_t a = first_nl + 1; a < csv->size();) {
+            size_t e = csv->find('\n', a);
+            if (e == std::string::npos) e = csv->size();
+            std::string line = csv->substr(a, e - a);
+            if (field(line, 3) == 1) {
+              video_start_server = field(line, 2) - (field(line, 1) - start_mono);
+              break;
+            }
+            a = e + 1;
+          }
+        }
+      }
+    }
     files.push_back({{"camera", m.value("camera", "")},
                      {"video", video},
                      {"index", index},
@@ -449,29 +512,11 @@ json App::recording_entry(const std::string& id) {
                      {"width", m.value("width", 0)},
                      {"height", m.value("height", 0)},
                      {"complete", m.value("complete", false)},
-                     {"interrupted", m.value("interrupted", false)}});
-    label = m.value("label", "");
-    if (m.contains("match") && m["match"].is_string()) match = m["match"];
-    synced = synced || m.value("startSynced", false);
-    if (m.contains("startWallMs") && m["startWallMs"].is_number_integer()) start_wall = m["startWallMs"].get<int64_t>();
-    // duration from the CSV: last capture_mono - first
-    auto csv = fs::read_file(d + "/" + index, size_t(256) << 20);
-    if (csv && csv->size() > 80) {
-      auto first_nl = csv->find('\n');
-      auto second = csv->find('\n', first_nl + 1);
-      auto last_end = csv->find_last_not_of('\n');
-      auto last_start = csv->rfind('\n', last_end);
-      if (second != std::string::npos && last_start != std::string::npos && last_start > first_nl) {
-        auto field = [](const std::string& line) -> int64_t {
-          auto a = line.find(',');
-          auto b = line.find(',', a + 1);
-          return a == std::string::npos ? 0 : std::atoll(line.substr(a + 1, b - a - 1).c_str());
-        };
-        int64_t t0 = field(csv->substr(first_nl + 1, second - first_nl - 1));
-        int64_t t1 = field(csv->substr(last_start + 1, last_end - last_start));
-        duration = std::max(duration, double(t1 - t0) / 1e6);
-      }
-    }
+                     {"interrupted", m.value("interrupted", false)},
+                     {"startMonoUs", num_or_null("startMonoUs")},
+                     {"startServerUs", num_or_null("startServerUs")},
+                     {"startSynced", m.value("startSynced", false)},
+                     {"videoStartServerUs", video_start_server}});
   }
   std::string started = "";
   if (start_wall && *start_wall > 1'600'000'000'000ll) {

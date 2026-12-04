@@ -98,6 +98,8 @@ class Session {
   const Board& board() const { return board_; }
   cv::Size image_size() const { return size_; }
   bool auto_capture() const { return auto_; }
+  /// Turns automatic capture on or off mid-session (captures so far are kept).
+  void set_auto_capture(bool on) { auto_ = on; }
   /// Minimum corners for a usable view.
   int min_corners() const;
 

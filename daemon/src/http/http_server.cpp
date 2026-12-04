@@ -634,6 +634,20 @@ void HttpServer::routes() {
     send_json(res, session_json(*p));
   });
 
+  // Change session options mid-session (currently autoCapture).
+  s.Put(R"(/api/v1/cameras/([^/]+)/calibration/session)", [&, session_pipe, session_json](const Request& req, Response& res) {
+    auto p = session_pipe(req, res);
+    if (!p) return;
+    json body;
+    if (!parse_object_body(req, res, body)) return;
+    if (!p->calibration().active()) return send_error(res, 404, "not_found", "no calibration session");
+    if (!body.contains("autoCapture") || !body["autoCapture"].is_boolean())
+      return send_error(res, 400, "invalid", "autoCapture (boolean) is required");
+    if (!p->calibration().set_auto_capture(body["autoCapture"].get<bool>()))
+      return send_error(res, 409, "not_collecting", "the session is no longer collecting captures");
+    send_json(res, session_json(*p));
+  });
+
   s.Post(R"(/api/v1/cameras/([^/]+)/calibration/session/capture)", [&, session_pipe, session_json](const Request& req, Response& res) {
     auto p = session_pipe(req, res);
     if (!p) return;

@@ -68,6 +68,8 @@ class Nt4Client {
 
   /// Server host ("10.TE.AM.2", "robot.local", "127.0.0.1", "host:port"). "" = idle.
   void set_server(const std::string& host_port);
+  /// Changes the client identity (`/nt/<name>`); reconnects if it differs.
+  void set_name(const std::string& client_name);
   void start();
   void stop();
 

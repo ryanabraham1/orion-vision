@@ -61,6 +61,14 @@ void Nt4Client::set_server(const std::string& host_port) {
   }
 }
 
+void Nt4Client::set_name(const std::string& client_name) {
+  std::lock_guard lk(mu_);
+  if (client_name != name_) {
+    name_ = client_name;
+    ++server_gen_;   // the session loop reconnects under the new identity
+  }
+}
+
 void Nt4Client::start() {
   stop_ = false;
   th_ = std::thread([this] { run(); });
@@ -280,7 +288,11 @@ void Nt4Client::handle_binary(const uint8_t* p, size_t n) {
 
 void Nt4Client::session(const std::string& host, int port) {
   std::string chosen, err;
-  const std::string path = "/nt/" + name_;
+  std::string path;
+  {
+    std::lock_guard lk(mu_);
+    path = "/nt/" + name_;
+  }
   if (!ws_.connect(host, port, path, {"v4.1.networktables.first.wpi.edu", "networktables.first.wpi.edu"}, 2000,
                    chosen, err)) {
     std::lock_guard lk(mu_);
