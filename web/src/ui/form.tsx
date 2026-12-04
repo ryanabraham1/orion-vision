@@ -1,0 +1,175 @@
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { fmtNum } from '../lib/format';
+
+// ---- form validity: Save is disabled while any field holds text that is not a valid value ----
+
+type Validity = { set: (key: string, invalid: boolean) => void; count: number };
+const VCtx = createContext<Validity | null>(null);
+
+export function FormScope({ children, onInvalidCount }: { children: ReactNode; onInvalidCount?: (n: number) => void }) {
+  const [bad, setBad] = useState<ReadonlySet<string>>(new Set());
+  const set = useCallback((key: string, invalid: boolean) => {
+    setBad((prev) => {
+      if (prev.has(key) === invalid) return prev;
+      const next = new Set(prev);
+      if (invalid) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const count = bad.size;
+  useEffect(() => onInvalidCount?.(count), [count, onInvalidCount]);
+  const value = useMemo(() => ({ set, count }), [set, count]);
+  return <VCtx.Provider value={value}>{children}</VCtx.Provider>;
+}
+
+function useReportValidity(invalid: boolean) {
+  const key = useId();
+  const ctx = useContext(VCtx);
+  const set = ctx?.set;
+  useEffect(() => {
+    set?.(key, invalid);
+    return () => set?.(key, false);
+  }, [set, key, invalid]);
+}
+
+// ---- number input ----
+
+function show(v: number, decimals?: number): string {
+  if (!Number.isFinite(v)) return '';
+  return decimals != null ? String(Number(v.toFixed(decimals))) : String(Number(v.toPrecision(10)));
+}
+
+export type NumInputProps = {
+  id: string;
+  value: number;
+  onChange: (n: number) => void;
+  min?: number;
+  max?: number;
+  step?: number | 'any';
+  decimals?: number;
+  integer?: boolean;
+  disabled?: boolean;
+  compact?: boolean;
+  'aria-describedby'?: string;
+  'aria-label'?: string;
+  onInvalidText?: (msg: string | undefined) => void;
+};
+
+export function validateNumber(text: string, o: { min?: number; max?: number; integer?: boolean }): { n?: number; error?: string } {
+  const t = text.trim().replace('−', '-').replace(',', '.');
+  if (t === '' || !/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t)) return { error: 'Enter a number' };
+  const n = Number(t);
+  if (!Number.isFinite(n)) return { error: 'Enter a number' };
+  if (o.integer && !Number.isInteger(n)) return { error: 'Enter a whole number' };
+  if (o.min != null && n < o.min) return { error: `At least ${fmtNum(o.min, o.integer ? 0 : 3).replace(/\.?0+$/, '')}` };
+  if (o.max != null && n > o.max) return { error: `At most ${fmtNum(o.max, o.integer ? 0 : 3).replace(/\.?0+$/, '')}` };
+  return { n };
+}
+
+/** Text-backed number input: keeps what the user typed, only commits valid values, flags invalid ones. */
+export function NumInput({ id, value, onChange, min, max, step = 'any', decimals, integer, disabled, compact, onInvalidText, ...aria }: NumInputProps) {
+  const [text, setText] = useState(() => show(value, decimals));
+  const [error, setError] = useState<string | undefined>(undefined);
+  const committed = useRef(value);
+  if (committed.current !== value) {
+    // changed from outside (discard, reload): follow it unless the text already means that value
+    committed.current = value;
+    const parsed = validateNumber(text, { min, max, integer });
+    if (parsed.n !== value) {
+      setText(show(value, decimals));
+      setError(undefined);
+    }
+  }
+  useReportValidity(!!error);
+  useEffect(() => onInvalidText?.(error), [error, onInvalidText]);
+  return (
+    <input
+      id={id}
+      className={`input mono ${compact ? 'compact' : ''}`}
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      spellCheck={false}
+      value={text}
+      disabled={disabled}
+      aria-invalid={error ? true : undefined}
+      data-step={step}
+      title={error}
+      {...aria}
+      onChange={(e) => {
+        const t = e.target.value;
+        setText(t);
+        const r = validateNumber(t, { min, max, integer });
+        setError(r.error);
+        if (r.n !== undefined) {
+          committed.current = r.n;
+          onChange(r.n);
+        }
+      }}
+      onBlur={() => {
+        if (!error) setText(show(committed.current, decimals));
+      }}
+    />
+  );
+}
+
+// ---- rows in the "key … value" card style ----
+
+export function RowField({ label, children, error, hint }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode }) {
+  const id = useId();
+  const eid = `${id}-e`;
+  return (
+    <div className="kv edit">
+      <label htmlFor={id}>{label}</label>
+      <span>{children({ id, describedBy: error ? eid : undefined })}</span>
+      {hint && !error && <span className="row-note muted">{hint}</span>}
+      {error && (
+        <span id={eid} className="row-note field-error">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function RowNum({ label, hint, ...p }: { label: ReactNode; hint?: ReactNode } & Omit<NumInputProps, 'id' | 'onInvalidText' | 'compact'>) {
+  const [err, setErr] = useState<string | undefined>(undefined);
+  return (
+    <RowField label={label} hint={hint} error={err}>
+      {({ id, describedBy }) => <NumInput id={id} compact aria-describedby={describedBy} onInvalidText={setErr} {...p} />}
+    </RowField>
+  );
+}
+
+export function RowSelect({ label, value, onChange, options, disabled }: { label: ReactNode; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; disabled?: boolean }) {
+  return (
+    <RowField label={label}>
+      {({ id }) => (
+        <select id={id} className="select compact" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      )}
+    </RowField>
+  );
+}
+
+export function RowCheck({ label, checked, onChange, disabled }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return (
+    <RowField label={label}>
+      {({ id }) => <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />}
+    </RowField>
+  );
+}
+
+export function RowText({ label, value, onChange, placeholder, error, hint }: { label: ReactNode; value: string; onChange: (v: string) => void; placeholder?: string; error?: string; hint?: ReactNode }) {
+  return (
+    <RowField label={label} error={error} hint={hint}>
+      {({ id, describedBy }) => <input id={id} className="input mono compact" style={{ width: 160 }} value={value} placeholder={placeholder} aria-invalid={error ? true : undefined} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)} />}
+    </RowField>
+  );
+}

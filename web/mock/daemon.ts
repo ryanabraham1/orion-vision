@@ -1,0 +1,748 @@
+// In-memory fake of the hyperiond HTTP API v1 (docs/API.md). Used by `npm run dev:mock`, the
+// screenshot script and the Vitest suites. Pure: no sockets, no timers; the caller drives time.
+
+import type {
+  Calibration,
+  CalibrationBoard,
+  CalibrationSession,
+  Camera,
+  CameraConfig,
+  Control,
+  FieldLayout,
+  FrameResult,
+  LogLevel,
+  LogLine,
+  Recording,
+  RecordingMeta,
+  RecordingState,
+  ServerEvent,
+  Settings,
+  Status,
+  VideoMode,
+} from '../src/api/types';
+import { LOOP_FRAMES, SRC_H, SRC_W, boardCorners, sceneTags } from './scene';
+
+export type MockRequest = { method: string; path: string; query: URLSearchParams; body?: unknown; rawBody?: Uint8Array };
+export type MockResponse = {
+  status: number;
+  json?: unknown;
+  /** Non-JSON payload (svg, jpeg, zip …). */
+  raw?: { type: string; data: string | Uint8Array; filename?: string };
+};
+
+export type MockOptions = {
+  /** Allow POST /system/reboot (the real daemon needs root). */
+  root?: boolean;
+  /** Camera ids that start streaming. Default: both configured cameras. */
+  seed?: 'full' | 'empty' | 'calibrated';
+};
+
+const MODES: VideoMode[] = [
+  { width: 1600, height: 1200, fps: 60, format: 'MJPG' },
+  { width: 1600, height: 1304, fps: 60, format: 'MJPG' },
+  { width: 1600, height: 1200, fps: 30, format: 'YUYV' },
+  { width: 1280, height: 800, fps: 120, format: 'MJPG' },
+];
+
+function defaultConfig(nick: string, source: string, enabled: boolean): CameraConfig {
+  return {
+    nickname: nick,
+    enabled,
+    source,
+    mode: MODES[0]!,
+    controls: {},
+    robotToCamera: { x: 0.3, y: 0.1, z: 0.5, rollDeg: 0, pitchDeg: -20, yawDeg: 0 },
+    sensorLatencyMs: 0.7,
+    transferTimeMs: 15,
+    cpuAffinity: [],
+    detector: {
+      family: 'tag36h11',
+      threads: 2,
+      quadDecimate: 1,
+      quadSigma: 0,
+      refineEdges: true,
+      subpixelRefine: true,
+      decodeSharpening: 0.25,
+      maxHamming: 1,
+      minDecisionMargin: 30,
+      minTagSidePx: 12,
+      allowedIds: [],
+    },
+    pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6 },
+    stream: { maxFps: 30, scale: 2, quality: 70, overlay: false },
+  };
+}
+
+function defaultControls(): Control[] {
+  return [
+    { id: 'auto_exposure', name: 'Automatic exposure', type: 'bool', min: 0, max: 1, step: 1, default: 0, value: 0, inactive: false },
+    { id: 'exposure_time_absolute', name: 'Exposure', type: 'int', min: 100, max: 33000, step: 100, default: 8000, value: 800, inactive: false, unit: 'us' },
+    { id: 'gain', name: 'Gain', type: 'int', min: 0, max: 4, step: 1, default: 2, value: 2, inactive: false },
+    {
+      id: 'power_line_frequency',
+      name: 'Power line frequency',
+      type: 'menu',
+      min: 0,
+      max: 2,
+      step: 1,
+      default: 2,
+      value: 2,
+      inactive: false,
+      menu: [
+        { value: 0, label: 'Disabled' },
+        { value: 1, label: '50 Hz' },
+        { value: 2, label: '60 Hz' },
+      ],
+    },
+  ];
+}
+
+type Cam = {
+  id: string;
+  config: CameraConfig;
+  controls: Control[];
+  device: Camera['device'];
+  streaming: boolean;
+  dropped: number;
+  calibrations: Calibration[];
+  phase: number;
+  session: CalibrationSession | null;
+  /** Internal: when a solve finishes. */
+  solveAt: number | null;
+  tagOffset: number;
+};
+
+type FieldStore = FieldLayout & { raw?: unknown };
+
+const err = (status: number, code: string, message: string): MockResponse => ({ status, json: { error: { code, message } } });
+const ok = (json: unknown, status = 200): MockResponse => ({ status, json });
+
+function fieldTags(n: number): FieldLayout['tags'] {
+  const tags: FieldLayout['tags'] = [];
+  for (let i = 1; i <= n; i++) tags.push({ id: i, pose: { x: 1 + (i % 8) * 2, y: i <= n / 2 ? 0.1 : 8.1, z: 1.2, rollDeg: 0, pitchDeg: 0, yawDeg: i <= n / 2 ? 90 : -90 } });
+  return tags;
+}
+
+export function boardKey(b: CalibrationBoard): string {
+  return b.type === 'charuco' ? `charuco ${b.squaresX}x${b.squaresY}` : `chessboard ${b.innerCornersX}x${b.innerCornersY}`;
+}
+
+export class MockDaemon {
+  now = 0;
+  cams: Cam[] = [];
+  settings: Settings;
+  fields: FieldStore[];
+  recordings: Recording[];
+  recording: RecordingState = { active: false, label: null, startedAtUs: null, durationS: 0, trigger: null, files: [] };
+  logs: LogLine[] = [];
+  root: boolean;
+  /** When set, the "daemon" is down until this time (ms). */
+  downUntil = 0;
+  restarts = 0;
+  /** Requests received, for assertions. */
+  calls: { method: string; path: string; body?: unknown }[] = [];
+  /** Inject failures: path substring -> response (first match, consumed when `once`). */
+  faults: { match: string; method?: string; res: MockResponse; once?: boolean }[] = [];
+  private lastStatus = -1e9;
+  private lastFrame = -1e9;
+  private frameSeq = 0;
+  private recMs = 0;
+  private cpu = [22, 18, 31, 12, 64, 58, 66, 55];
+  private events: ServerEvent[] = [];
+  private seq = 1;
+
+  constructor(opts: MockOptions = {}) {
+    this.root = opts.root ?? false;
+    const empty = opts.seed === 'empty';
+    const front: Cam = {
+      id: 'usb-0:1.2',
+      config: defaultConfig('front', 'v4l2:platform-xhci-hcd.0-usb-0:1.2:1.0-video-index0', true),
+      controls: defaultControls(),
+      device: { name: 'ThriftyCam', usbPath: 'platform-xhci-hcd.0-usb-0:1.2:1.0-video-index0', driver: 'uvcvideo' },
+      streaming: true,
+      dropped: 0,
+      calibrations: [],
+      phase: 0,
+      session: null,
+      solveAt: null,
+      tagOffset: 0,
+    };
+    const rear: Cam = {
+      ...front,
+      id: 'usb-0:1.3',
+      config: defaultConfig('rear', 'v4l2:platform-xhci-hcd.0-usb-0:1.3:1.0-video-index0', true),
+      controls: defaultControls(),
+      device: { name: 'ThriftyCam', usbPath: 'platform-xhci-hcd.0-usb-0:1.3:1.0-video-index0', driver: 'uvcvideo' },
+      dropped: 2,
+      phase: 40,
+      tagOffset: 4,
+      calibrations: [],
+    };
+    const fresh: Cam = {
+      ...front,
+      id: 'usb-0:1.4',
+      config: { ...defaultConfig('cam2', 'v4l2:platform-xhci-hcd.0-usb-0:1.4:1.0-video-index0', false) },
+      controls: [],
+      device: { name: 'ThriftyCam', usbPath: 'platform-xhci-hcd.0-usb-0:1.4:1.0-video-index0', driver: 'uvcvideo' },
+      streaming: false,
+      calibrations: [],
+      tagOffset: 0,
+    };
+    const cal = (cam: string, w: number, h: number, rms: number): Calibration => ({
+      camera: cam,
+      width: w,
+      height: h,
+      createdAt: '2026-11-21T18:04:11Z',
+      cameraMatrix: [1210.4, 0, w / 2 + 3.1, 0, 1208.9, h / 2 - 2.4, 0, 0, 1],
+      distCoeffs: [-0.28, 0.09, 0, 0, -0.01],
+      rmsErrorPx: rms,
+      perViewErrorsPx: [0.21, 0.18, 0.25, 0.3, 0.22],
+      numViews: 24,
+      fovDeg: { horizontal: 66.2, vertical: 52.1, diagonal: 78.4 },
+      board: { type: 'charuco', squaresX: 8, squaresY: 11, squareLengthMm: 20, markerLengthMm: 15, dictionary: 'DICT_5X5_100', legacyPattern: false },
+      source: 'hyperion',
+    });
+    if (opts.seed !== 'empty') {
+      front.calibrations = [cal(front.id, 1600, 1200, 0.24), cal(front.id, 1280, 800, 0.41)];
+      rear.calibrations = opts.seed === 'calibrated' ? [cal(rear.id, 1600, 1200, 0.33)] : [];
+    }
+    this.cams = empty ? [fresh] : [front, rear, fresh];
+    this.settings = {
+      teamNumber: 3256,
+      ntServer: null,
+      hostname: 'hyperion-1',
+      fieldLayout: '2026-welded',
+      recording: { autoRecordOnEnable: true, maxDiskUseMb: 20000, reserveFreeMb: 2000, rawJpegQuality: 85, cameras: [] },
+    };
+    this.fields = [
+      { name: '2026-welded', builtin: true, fieldLengthM: 16.54, fieldWidthM: 8.21, tags: fieldTags(22) },
+      { name: '2025-welded', builtin: true, fieldLengthM: 17.55, fieldWidthM: 8.05, tags: fieldTags(22) },
+      { name: '2024-crescendo', builtin: true, fieldLengthM: 16.54, fieldWidthM: 8.21, tags: fieldTags(16) },
+    ];
+    const rec = (id: string, label: string, match: string | null, durationS: number, mb: number, synced: boolean, cams: string[]): Recording => ({
+      id,
+      label,
+      match,
+      startedAt: '2026-11-22T15:30:00Z',
+      durationS,
+      sizeBytes: mb * 1_000_000,
+      timeSynced: synced,
+      files: cams.map((c, i) => ({ camera: c, video: `${id}-${c}.mkv`, index: `${id}-${c}.frames.csv`, meta: `${id}-${c}.json`, frames: Math.round(durationS * 59.9) - i * 30, width: 1600, height: 1200, complete: true })),
+    });
+    const both = [front.id, rear.id];
+    this.recordings = empty
+      ? []
+      : [
+          rec('20261122-153000', 'qm41', 'qm41', 150, 612, true, both),
+          rec('20261122-141500', 'qm37', 'qm37', 151, 608, true, both),
+          rec('20261122-130200', 'qm33', 'qm33', 150, 597, true, both),
+          rec('20261121-171000', 'practice-3', null, 252, 502, true, [front.id]),
+          rec('20261121-160500', 'pit-test', null, 65, 263, false, both),
+          rec('20261121-151200', 'qm29', 'qm29', 150, 601, true, both),
+        ];
+    this.log('info', 'hyperiond 0.9.2 starting (mock)');
+    this.log('info', 'NT4 connected to 10.32.56.2');
+    this.log('info', 'time sync: UDP server, offset +1284019337 us');
+    this.log('warn', 'camera usb-0:1.3: 2 frames dropped (USB bandwidth)');
+  }
+
+  // ---------- helpers ----------
+  private log(level: LogLevel, msg: string) {
+    const l: LogLine = { tsMs: Date.now() - 1000 * (60 - (this.logs.length % 60)), level, msg, seq: this.seq++ };
+    this.logs.push(l);
+    this.events.push({ event: 'log', data: l });
+    if (this.logs.length > 1000) this.logs.shift();
+  }
+
+  get down(): boolean {
+    return this.now < this.downUntil;
+  }
+
+  private cam(id: string): Cam | undefined {
+    return this.cams.find((c) => c.id === id);
+  }
+
+  private currentCal(c: Cam): Calibration | undefined {
+    const m = c.config.mode;
+    return c.calibrations.find((x) => x.width === m.width && x.height === m.height);
+  }
+
+  private camStatus(c: Cam): Camera['status'] {
+    const live = c.streaming && c.config.enabled;
+    const jitter = (k: number) => Math.sin(this.now / 700 + c.phase + k) * 0.15;
+    const tags = live ? sceneTags((Math.floor(this.now / 66) + c.phase) % LOOP_FRAMES, c.tagOffset).length : 0;
+    return {
+      id: c.id,
+      nickname: c.config.nickname,
+      connected: true,
+      streaming: live,
+      error: null,
+      mode: live ? c.config.mode : null,
+      fps: live ? 60 - Math.abs(jitter(1)) * 0.5 : 0,
+      captureFps: live ? 60 : 0,
+      droppedFrames: live ? c.dropped : 0,
+      tagsSeen: tags,
+      poseValid: live && tags > 0 && !!this.currentCal(c),
+      calibrated: !!this.currentCal(c),
+      timestampSource: 'kernel',
+      latencyMs: live ? { exposure: 0.4, transfer: 15.5 + jitter(2), decode: 2.9 + jitter(3), detect: 2.4 + jitter(4), pose: 0.15, publish: 0.05, total: 21.4 + jitter(5) } : { exposure: 0, transfer: 0, decode: 0, detect: 0, pose: 0, publish: 0, total: 0 },
+      latencyP99Ms: live ? 23.8 : 0,
+      warnings: [],
+      counters: { framesCaptured: Math.floor(this.now / 16), framesProcessed: Math.floor(this.now / 16), corruptFrames: 0, badTimestamps: 0, reconnects: 0, stalls: 0, published: Math.floor(this.now / 16) },
+      decoder: 'libjpeg-turbo',
+    };
+  }
+
+  private cameraJson(c: Cam): Camera {
+    return { id: c.id, status: this.camStatus(c), config: c.config, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
+  }
+
+  statusJson(): Status {
+    const used = this.recording.active ? 1 : 0;
+    return {
+      version: '0.9.2',
+      gitSha: '3f9c1a7d2e',
+      hostname: this.settings.hostname,
+      uptimeS: this.now / 1000 + 5025,
+      simdBackend: 'neon',
+      nt: {
+        connected: true,
+        server: this.settings.ntServer ?? (this.settings.teamNumber ? `10.${Math.floor(this.settings.teamNumber / 100)}.${this.settings.teamNumber % 100}.2` : ''),
+        teamNumber: this.settings.teamNumber,
+        timeSynced: true,
+        syncSource: 'udp',
+        rttUs: 312,
+        offsetUs: 1284019337,
+        jitterUs: 38,
+        lastSyncAgeMs: 400,
+        syncSteps: 0,
+        protocol: 'NT4',
+        lastError: null,
+        connects: 1,
+        malformed: 0,
+        udpAlive: true,
+      },
+      system: {
+        cpuTempC: 61,
+        cpuLoad: this.cpu.map((p, i) => Math.max(0.02, Math.min(0.98, (p + Math.sin(this.now / 1500 + i) * 6) / 100))),
+        cpuFreqMHz: [1800, 1800, 1800, 1800, 2400, 2400, 2400, 2400],
+        memUsedMb: 412 + used * 30,
+        memTotalMb: 7860,
+        diskFreeMb: 48200 - Math.round(this.recMs / 1000) * 4,
+        diskTotalMb: 118000,
+        throttled: false,
+        rssKb: 210000,
+        openFds: 48,
+      },
+      cameras: this.cams.map((c) => this.camStatus(c)),
+      recording: this.recordingState(),
+    };
+  }
+
+  private recordingState(): RecordingState {
+    const r = this.recording;
+    return r.active ? { ...r, durationS: Math.round(this.recMs / 100) / 10, files: r.files.map((f) => ({ ...f, frames: Math.round((this.recMs / 1000) * 59.9), bytes: Math.round((this.recMs / 1000) * 4_000_000) })) } : r;
+  }
+
+  frameFor(c: Cam, loopIndex: number): FrameResult {
+    const tags = sceneTags(loopIndex, c.tagOffset);
+    const calibrated = !!this.currentCal(c);
+    const session = c.session;
+    return {
+      camera: c.id,
+      frameSeq: this.frameSeq++,
+      captureTimeUs: Math.round(this.now * 1000),
+      width: c.config.mode.width,
+      height: c.config.mode.height,
+      tags: tags.map((t) => ({
+        id: t.id,
+        hamming: 0,
+        decisionMargin: 82,
+        corners: t.corners.map((p) => [p[0] * (c.config.mode.width / SRC_W), p[1] * (c.config.mode.height / SRC_H)] as [number, number]),
+        center: [t.corners.reduce((a, p) => a + p[0], 0) / 4, t.corners.reduce((a, p) => a + p[1], 0) / 4],
+        distanceM: calibrated ? t.distanceM : null,
+        ambiguity: calibrated ? 0.05 : null,
+        cameraToTag: null,
+        usedInPose: calibrated,
+        inLayout: true,
+      })),
+      robotPose: calibrated && tags.length > 0 && !session ? { x: 5.214 + Math.sin(this.now / 3000) * 0.4, y: 3.087 + Math.cos(this.now / 4000) * 0.3, z: 0, rollDeg: 0, pitchDeg: 0, yawDeg: -24.3 + Math.sin(this.now / 2500) * 6, reprojErrorPx: 0.21, tagsUsed: tags.length, multiTag: tags.length > 1 } : null,
+      timingsUs: { decode: 2900, detect: 2400, pose: 150, total: 5500 },
+      timeSynced: true,
+    };
+  }
+
+  // ---------- time ----------
+
+  /** Advance the simulation to `nowMs` and return the events to broadcast. */
+  tick(nowMs: number): ServerEvent[] {
+    const dt = Math.max(0, nowMs - this.now);
+    this.now = nowMs;
+    const out: ServerEvent[] = this.events.splice(0);
+    if (this.recording.active) this.recMs += dt;
+    for (const c of this.cams) {
+      if (c.session) this.tickSession(c, dt, out);
+    }
+    if (nowMs - this.lastStatus >= 250) {
+      this.lastStatus = nowMs;
+      out.push({ event: 'status', data: this.statusJson() });
+    }
+    if (nowMs - this.lastFrame >= 33) {
+      this.lastFrame = nowMs;
+      for (const c of this.cams) {
+        if (!c.streaming || !c.config.enabled) continue;
+        out.push({ event: 'frame', data: this.frameFor(c, (Math.floor(nowMs / 66) + c.phase) % LOOP_FRAMES) });
+      }
+    }
+    return out;
+  }
+
+  private tickSession(c: Cam, dt: number, out: ServerEvent[]) {
+    const s = c.session!;
+    if (s.state === 'solving' && c.solveAt !== null && this.now >= c.solveAt) {
+      c.solveAt = null;
+      const used = s.captures.filter((x) => !x.rejected);
+      s.state = 'solved';
+      s.result = {
+        camera: c.id,
+        width: s.mode.width,
+        height: s.mode.height,
+        createdAt: new Date().toISOString(),
+        cameraMatrix: [1212.6, 0, s.mode.width / 2 + 2.2, 0, 1210.1, s.mode.height / 2 - 1.7, 0, 0, 1],
+        distCoeffs: [-0.281, 0.092, 0.0001, -0.0002, -0.012],
+        rmsErrorPx: 0.27,
+        perViewErrorsPx: used.map((u, i) => u.reprojErrorPx ?? 0.2 + (i % 5) * 0.03),
+        numViews: used.length,
+        fovDeg: { horizontal: 66.0, vertical: 51.9, diagonal: 78.1 },
+        board: s.board,
+        source: 'hyperion',
+      };
+      out.push({ event: 'calibration', data: structuredClone(s) });
+      return;
+    }
+    if (s.state !== 'collecting') return;
+    const i = (Math.floor(this.now / 66) + c.phase) % LOOP_FRAMES;
+    const found = i % 120 < 100;
+    const steady = found && i % 20 > 6;
+    s.live = { boardFound: found, corners: found ? boardCorners(i) : [], steady, novelty: steady ? 0.6 : 0.1 };
+    if (s.autoCapture && steady && this.now - this.lastAutoCapture >= 1800 && s.captures.length < 25) {
+      this.lastAutoCapture = this.now;
+      this.addCapture(s, i);
+    }
+    this.lastSessionEvent += dt;
+    if (this.lastSessionEvent >= 100) {
+      this.lastSessionEvent = 0;
+      out.push({ event: 'calibration', data: structuredClone(s) });
+    }
+  }
+  private lastAutoCapture = 0;
+  private lastSessionEvent = 0;
+
+  private addCapture(s: CalibrationSession, i: number) {
+    const id = (s.captures.at(-1)?.id ?? 0) + 1;
+    const blurred = id === 4;
+    s.captures.push({ id, corners: 70, reprojErrorPx: blurred ? 1.94 : 0.15 + ((id * 7) % 13) / 100, rejected: blurred });
+    const cells = s.coverage.cells;
+    const t = (i / LOOP_FRAMES) * 2 * Math.PI;
+    for (let k = 0; k < 14; k++) {
+      const cx = Math.min(s.coverage.cols - 1, Math.max(0, Math.floor(((0.5 + 0.3 * Math.sin(t + k + id)) * s.coverage.cols))));
+      const cy = Math.min(s.coverage.rows - 1, Math.max(0, Math.floor(((0.5 + 0.3 * Math.cos(t * 2 + k * 2 + id * 3)) * s.coverage.rows))));
+      const idx = cy * s.coverage.cols + cx;
+      cells[idx] = Math.min(1, (cells[idx] ?? 0) + 0.25);
+    }
+  }
+
+  // ---------- HTTP ----------
+
+  handle(req: MockRequest): MockResponse {
+    this.calls.push({ method: req.method, path: req.path, body: req.body });
+    if (this.down) return err(503, 'down', 'the daemon is restarting');
+    const fi = this.faults.findIndex((f) => req.path.includes(f.match) && (!f.method || f.method === req.method));
+    if (fi >= 0) {
+      const f = this.faults[fi]!;
+      if (f.once) this.faults.splice(fi, 1);
+      return f.res;
+    }
+    const m = req.method;
+    const p = req.path.replace(/^\/api\/v1/, '');
+    const q = req.query;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    let r: RegExpMatchArray | null;
+
+    if (m === 'GET' && p === '/status') return ok(this.statusJson());
+    if (m === 'GET' && p === '/settings') return ok(this.settings);
+    if (m === 'PUT' && p === '/settings') return this.putSettings(body);
+    if (m === 'GET' && p === '/logs') return ok({ lines: this.logs.slice(-Number(q.get('limit') ?? 500)) });
+    if (m === 'POST' && p === '/system/restart') {
+      this.restarts++;
+      this.downUntil = this.now + 3000;
+      return ok({ restarting: true }, 202);
+    }
+    if (m === 'POST' && p === '/system/reboot') {
+      if (!this.root) return err(403, 'forbidden', 'reboot not permitted: hyperiond is not running as root');
+      this.downUntil = this.now + 8000;
+      return ok({ rebooting: true }, 202);
+    }
+    if (m === 'GET' && p === '/system/export') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: 'hyperion-config.zip' } };
+    if (m === 'POST' && p === '/system/import') return req.rawBody && req.rawBody.length > 0 ? ok({ imported: true, calibrations: 2, fields: 0 }) : err(400, 'bad_zip', 'not a valid zip: empty body');
+
+    if (m === 'GET' && p === '/cameras') return ok(this.cams.map((c) => this.cameraJson(c)));
+    if ((r = p.match(/^\/cameras\/([^/]+)$/))) {
+      const c = this.cam(decodeURIComponent(r[1]!));
+      if (m === 'GET') return c ? ok(this.cameraJson(c)) : err(404, 'not_found', 'unknown camera');
+      if (m === 'DELETE') {
+        if (!c) return err(404, 'not_found', 'unknown camera');
+        c.config.enabled = false;
+        c.streaming = false;
+        return { status: 204 };
+      }
+    }
+    if ((r = p.match(/^\/cameras\/([^/]+)\/config$/)) && m === 'PUT') return this.putConfig(decodeURIComponent(r[1]!), body);
+    if ((r = p.match(/^\/cameras\/([^/]+)\/controls$/)) && m === 'PUT') {
+      const c = this.cam(decodeURIComponent(r[1]!));
+      if (!c || !c.config.enabled) return err(404, 'not_found', 'unknown or unconfigured camera');
+      for (const [k, v] of Object.entries(body)) {
+        const ctl = c.controls.find((x) => x.id === k);
+        if (!ctl) return err(400, 'invalid', `unknown control ${k}`);
+        if (typeof v !== 'number') return err(400, 'invalid', `control ${k} must be a number`);
+        if (v < ctl.min || v > ctl.max) return err(400, 'out_of_range', `control ${k} must be in [${ctl.min}, ${ctl.max}]`);
+        ctl.value = v;
+        c.config.controls[k] = v;
+        if (k === 'auto_exposure') for (const x of c.controls) if (x.id === 'exposure_time_absolute') x.inactive = v !== 0;
+      }
+      return ok(c.controls);
+    }
+    if ((r = p.match(/^\/cameras\/([^/]+)\/(stream\.mjpg|snapshot\.jpg)$/))) return err(501, 'mock', 'binary routes are served by the mock HTTP server');
+
+    if ((r = p.match(/^\/cameras\/([^/]+)\/calibration\/session(?:\/(capture|solve|accept|captures\/(\d+)))?$/))) return this.calibrationRoute(decodeURIComponent(r[1]!), m, r[2], r[3], body);
+    if ((r = p.match(/^\/cameras\/([^/]+)\/calibrations(?:\/(\d+)x(\d+))?$/))) {
+      const c = this.cam(decodeURIComponent(r[1]!));
+      if (!c) return err(404, 'not_found', 'unknown camera');
+      if (m === 'GET') return ok(c.calibrations);
+      if (m === 'PUT') {
+        const cal = body as unknown as Calibration;
+        if (typeof cal.width !== 'number' || typeof cal.height !== 'number' || !Array.isArray(cal.cameraMatrix)) return err(400, 'invalid', 'not a calibration file');
+        const full: Calibration = { ...cal, camera: c.id, source: 'import', createdAt: cal.createdAt ?? new Date().toISOString() };
+        c.calibrations = [...c.calibrations.filter((x) => !(x.width === full.width && x.height === full.height)), full];
+        return ok(full);
+      }
+      if (m === 'DELETE') {
+        const before = c.calibrations.length;
+        c.calibrations = c.calibrations.filter((x) => !(x.width === Number(r![2]) && x.height === Number(r![3])));
+        return c.calibrations.length < before ? { status: 204 } : err(404, 'not_found', 'no calibration for that resolution');
+      }
+    }
+    if (m === 'GET' && p === '/calibration/board.svg') {
+      const type = q.get('type') ?? 'charuco';
+      const cols = Number(q.get('squaresX') ?? q.get('innerCornersX') ?? 8) + (type === 'chessboard' ? 1 : 0);
+      const rows = Number(q.get('squaresY') ?? q.get('innerCornersY') ?? 11) + (type === 'chessboard' ? 1 : 0);
+      if (!(cols >= 2 && rows >= 2 && cols < 60 && rows < 60)) return err(400, 'invalid', 'bad board size');
+      let cells = '';
+      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if ((x + y) % 2 === 0) cells += `<rect x="${x * 10}" y="${y * 10}" width="10" height="10" fill="#000"/>`;
+      return { status: 200, raw: { type: 'image/svg+xml', data: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cols * 10} ${rows * 10}"><rect width="100%" height="100%" fill="#fff"/>${cells}</svg>` } };
+    }
+
+    if (m === 'GET' && p === '/fields') return ok(this.fields.map((f) => (q.get('full') === '1' ? f : { ...f, tags: [] })));
+    if ((r = p.match(/^\/fields\/([^/]+)$/))) {
+      const name = decodeURIComponent(r[1]!);
+      const f = this.fields.find((x) => x.name === name);
+      if (m === 'GET') return f ? ok(f) : err(404, 'not_found', 'unknown field layout');
+      if (m === 'PUT') {
+        if (f?.builtin) return err(403, 'forbidden', 'cannot overwrite a builtin layout');
+        const b = body as { tags?: { ID: number; pose: { translation: { x: number; y: number; z: number } } }[]; field?: { length: number; width: number } };
+        if (!Array.isArray(b.tags) || !b.field) return err(400, 'invalid', 'not an AprilTagFieldLayout: missing tags or field');
+        const layout: FieldStore = { name, builtin: false, fieldLengthM: b.field.length, fieldWidthM: b.field.width, tags: b.tags.map((t) => ({ id: t.ID, pose: { x: t.pose.translation.x, y: t.pose.translation.y, z: t.pose.translation.z, rollDeg: 0, pitchDeg: 0, yawDeg: 0 } })) };
+        this.fields = [...this.fields.filter((x) => x.name !== name), layout];
+        return ok(layout);
+      }
+      if (m === 'DELETE') {
+        if (!f) return err(404, 'not_found', 'unknown field layout');
+        if (f.builtin) return err(403, 'forbidden', 'builtin layouts cannot be deleted');
+        if (this.settings.fieldLayout === name) return err(409, 'in_use', 'layout is the active field layout');
+        this.fields = this.fields.filter((x) => x.name !== name);
+        return { status: 204 };
+      }
+    }
+
+    if (m === 'GET' && p === '/recording') return ok(this.recordingState());
+    if (m === 'POST' && p === '/recording/start') {
+      if (this.recording.active) return err(409, 'already_recording', 'a recording is already running');
+      const label = body.label;
+      if (label !== undefined && (typeof label !== 'string' || label.length > 64)) return err(400, 'invalid', 'label must be a string of at most 64 characters');
+      const ids = Array.isArray(body.cameras) && body.cameras.length ? (body.cameras as string[]) : this.cams.filter((c) => c.config.enabled && c.streaming).map((c) => c.id);
+      for (const id of ids) if (!this.cam(id)) return err(404, 'cannot_record', `unknown camera ${id}`);
+      if (ids.length === 0) return err(409, 'cannot_record', 'no camera is streaming');
+      this.recMs = 0;
+      this.recording = { active: true, label: (label as string | undefined) || null, startedAtUs: Math.round(this.now * 1000), durationS: 0, trigger: 'manual', id: `rec-${this.recordings.length + 1}`, files: ids.map((c) => ({ camera: c, file: `${c}.mkv`, frames: 0, droppedFrames: 0, bytes: 0 })) };
+      this.log('info', `recording started (${ids.join(', ')})`);
+      const st = this.recordingState();
+      this.events.push({ event: 'recording', data: st });
+      return ok(st);
+    }
+    if (m === 'POST' && p === '/recording/stop') {
+      if (this.recording.active) {
+        const st = this.recordingState();
+        this.recordings.unshift({
+          id: `20261203-${String(this.recordings.length).padStart(6, '0')}`,
+          label: st.label ?? '',
+          match: null,
+          startedAt: new Date().toISOString(),
+          durationS: st.durationS,
+          sizeBytes: Math.round(st.durationS * 4_000_000 * st.files.length),
+          timeSynced: true,
+          files: st.files.map((f) => ({ camera: f.camera, video: `${f.camera}.mkv`, index: `${f.camera}.frames.csv`, meta: `${f.camera}.json`, frames: f.frames, width: 1600, height: 1200, complete: true })),
+        });
+        this.recording = { active: false, label: null, startedAtUs: null, durationS: st.durationS, trigger: null, files: [] };
+        this.log('info', `recording stopped after ${st.durationS.toFixed(1)} s`);
+        this.events.push({ event: 'recording', data: this.recording });
+      }
+      return ok(this.recording);
+    }
+    if (m === 'GET' && p === '/recordings') return ok(this.recordings);
+    if ((r = p.match(/^\/recordings\/([^/]+)$/))) {
+      const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
+      if (m === 'GET') return rec ? ok(rec) : err(404, 'not_found', 'unknown recording');
+      if (m === 'DELETE') {
+        if (!rec) return err(404, 'not_found', 'unknown recording');
+        this.recordings = this.recordings.filter((x) => x !== rec);
+        return { status: 204 };
+      }
+    }
+    if ((r = p.match(/^\/recordings\/([^/]+)\/files\/([^/]+)$/)) && m === 'GET') {
+      const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
+      const file = decodeURIComponent(r[2]!);
+      const f = rec?.files.find((x) => x.meta === file || x.video === file || x.index === file);
+      if (!rec || !f) return err(404, 'not_found', 'no such file');
+      if (file === f.meta) {
+        const meta: RecordingMeta = { camera: f.camera, frames: f.frames, droppedFrames: 0, startServerUs: 31_184_000 + rec.files.indexOf(f) * 1200, startSynced: rec.timeSynced, trigger: 'auto', complete: true };
+        return ok(meta);
+      }
+      return { status: 200, raw: { type: file.endsWith('.mkv') ? 'video/x-matroska' : 'text/csv', data: 'mock' } };
+    }
+    if ((r = p.match(/^\/recordings\/([^/]+)\/download$/)) && m === 'GET') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: `${r[1]}.zip` } };
+
+    return err(404, 'not_found', 'no such API endpoint');
+  }
+
+  private putSettings(patch: Record<string, unknown>): MockResponse {
+    const next: Settings = { ...this.settings, recording: { ...this.settings.recording } };
+    if ('teamNumber' in patch) {
+      const t = patch.teamNumber;
+      if (t !== null && (typeof t !== 'number' || !Number.isInteger(t) || t < 1 || t > 25599)) return err(400, 'invalid', 'teamNumber: must be in [1, 25599]');
+      next.teamNumber = t as number | null;
+    }
+    if ('ntServer' in patch) {
+      const s = patch.ntServer;
+      if (s !== null && (typeof s !== 'string' || !/^[A-Za-z0-9.:_-]*$/.test(s))) return err(400, 'invalid', 'ntServer: must be a host name, IPv4 address or host:port');
+      next.ntServer = s ? (s as string) : null;
+    }
+    if ('hostname' in patch) {
+      const h = patch.hostname;
+      if (typeof h !== 'string' || !/^[A-Za-z0-9-]{1,63}$/.test(h)) return err(400, 'invalid', 'hostname: must match [a-zA-Z0-9-]+');
+      next.hostname = h;
+    }
+    if ('fieldLayout' in patch) {
+      if (typeof patch.fieldLayout !== 'string' || !this.fields.some((f) => f.name === patch.fieldLayout)) return err(400, 'invalid', `unknown field layout ${String(patch.fieldLayout)}`);
+      next.fieldLayout = patch.fieldLayout;
+    }
+    if (patch.recording && typeof patch.recording === 'object') {
+      const r = patch.recording as Record<string, unknown>;
+      if ('maxDiskUseMb' in r && (typeof r.maxDiskUseMb !== 'number' || r.maxDiskUseMb < 10)) return err(400, 'invalid', 'recording.maxDiskUseMb: must be in [10, 1e8]');
+      Object.assign(next.recording, r);
+    }
+    this.settings = next;
+    this.log('info', 'settings saved');
+    return ok(next);
+  }
+
+  private putConfig(id: string, patch: Record<string, unknown>): MockResponse {
+    const c = this.cam(id);
+    if (!c) return err(404, 'not_found', 'unknown camera');
+    const merged = structuredClone(c.config) as unknown as Record<string, unknown>;
+    const merge = (t: Record<string, unknown>, p: Record<string, unknown>) => {
+      for (const [k, v] of Object.entries(p)) {
+        if (v && typeof v === 'object' && !Array.isArray(v) && t[k] && typeof t[k] === 'object') merge(t[k] as Record<string, unknown>, v as Record<string, unknown>);
+        else t[k] = v;
+      }
+    };
+    merge(merged, patch);
+    const next = merged as unknown as CameraConfig;
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(next.nickname)) return err(400, 'invalid', 'nickname: must match [a-zA-Z0-9_-]{1,32}');
+    for (const o of this.cams) if (o !== c && o.config.enabled && o.config.nickname === next.nickname) return err(409, 'conflict', `nickname '${next.nickname}' is already used by camera ${o.id}`);
+    if (next.detector.quadDecimate < 1 || next.detector.quadDecimate > 8) return err(400, 'invalid', 'detector.quadDecimate: must be in [1, 8]');
+    if (next.pose.tagSizeM < 0.01 || next.pose.tagSizeM > 2) return err(400, 'invalid', 'pose.tagSizeM: must be in [0.01, 2]');
+    const wasEnabled = c.config.enabled;
+    c.config = next;
+    if (next.enabled && !wasEnabled) {
+      c.streaming = true;
+      c.controls = defaultControls();
+    }
+    this.log('info', `camera ${id} configuration saved`);
+    return ok(this.cameraJson(c));
+  }
+
+  private calibrationRoute(id: string, m: string, action: string | undefined, captureId: string | undefined, body: Record<string, unknown>): MockResponse {
+    const c = this.cam(id);
+    if (!c) return err(404, 'not_found', 'unknown camera');
+    const s = c.session;
+    if (m === 'POST' && !action) {
+      const board = body.board as CalibrationBoard | undefined;
+      if (!board || (board.type !== 'charuco' && board.type !== 'chessboard')) return err(400, 'invalid', 'board is required');
+      if (board.type === 'charuco' && board.markerLengthMm >= board.squareLengthMm) return err(400, 'invalid', 'markerLengthMm must be smaller than squareLengthMm');
+      if (!c.streaming) return err(409, 'not_streaming', 'camera is not streaming');
+      c.session = {
+        camera: c.id,
+        active: true,
+        board,
+        mode: c.config.mode,
+        state: 'collecting',
+        autoCapture: body.autoCapture !== false,
+        captures: [],
+        coverage: { cols: 8, rows: 6, cells: new Array<number>(48).fill(0) },
+        live: null,
+        result: null,
+        error: null,
+      };
+      this.lastAutoCapture = this.now;
+      return ok(c.session);
+    }
+    if (!s) return err(404, 'not_found', 'no calibration session');
+    if (m === 'GET' && !action) return ok(s);
+    if (m === 'DELETE' && !action) {
+      c.session = null;
+      return { status: 204 };
+    }
+    if (m === 'POST' && action === 'capture') {
+      if (!s.live?.boardFound) return err(409, 'board_not_visible', 'the board is not visible');
+      this.addCapture(s, (Math.floor(this.now / 66) + c.phase) % LOOP_FRAMES);
+      return ok(s);
+    }
+    if (m === 'DELETE' && captureId) {
+      const n = s.captures.length;
+      s.captures = s.captures.filter((x) => x.id !== Number(captureId));
+      return s.captures.length < n ? ok(s) : err(404, 'not_found', 'unknown capture');
+    }
+    if (m === 'POST' && action === 'solve') {
+      const usable = s.captures.filter((x) => !x.rejected).length;
+      if (usable < 5) return err(409, 'cannot_solve', `need at least 5 usable views (have ${usable})`);
+      s.state = 'solving';
+      c.solveAt = this.now + 1500;
+      this.events.push({ event: 'calibration', data: structuredClone(s) });
+      return ok({ solving: true }, 202);
+    }
+    if (m === 'POST' && action === 'accept') {
+      if (s.state !== 'solved' || !s.result) return err(409, 'cannot_accept', 'no solved calibration to accept');
+      const cal = s.result;
+      c.calibrations = [...c.calibrations.filter((x) => !(x.width === cal.width && x.height === cal.height)), cal];
+      c.session = null;
+      this.events.push({ event: 'calibration', data: { ...s, active: false } });
+      return ok(cal);
+    }
+    return err(404, 'not_found', 'no such API endpoint');
+  }
+
+  /** Test helper: advance time and run a solve to completion. */
+  settle(ms = 2000) {
+    return this.tick(this.now + ms);
+  }
+}

@@ -1,0 +1,416 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, errorMessage, urls } from '../api/client';
+import type { Recording, RecordingMeta, Settings } from '../api/types';
+import { fmtBytes, fmtDate, fmtDuration, fmtMb, fmtNum, groupDigits } from '../lib/format';
+import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
+import { useLive } from '../state/context';
+import { triggerText, useRecording } from '../state/recording';
+import { NumInput } from '../ui/form';
+import { IconDownload, IconPlay, IconTrash } from '../ui/icons';
+import { ConfirmDialog } from '../ui/Modal';
+import { Button, Card, CheckRow, ErrorNotice, InlineError, Kv, Loading, PageHead, Status, TextField } from '../ui/primitives';
+import { useToast } from '../ui/Toasts';
+
+function useCameraNames(): (id: string) => string {
+  const cams = useLive((s) => s.status?.cameras);
+  return (id) => cams?.find((c) => c.id === id)?.nickname || id;
+}
+
+function recordingTitle(r: Recording): string {
+  return r.match || r.label || r.id;
+}
+
+// ---------- selected recording ----------
+
+function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => string }) {
+  const [fileIdx, setFileIdx] = useState(0);
+  const [showVideo, setShowVideo] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const file = rec.files[Math.min(fileIdx, rec.files.length - 1)];
+  const meta = useAsync<RecordingMeta | undefined>((signal) => (file ? api.recordingMeta(rec.id, file.meta, { signal }) : Promise.resolve(undefined)), `meta:${rec.id}:${file?.meta ?? ''}`);
+  const offsetS = meta.data?.startSynced && meta.data.startServerUs != null ? meta.data.startServerUs / 1e6 : null;
+  const offsetText = offsetS == null ? null : `${fmtNum(offsetS, 3)} s`;
+  const copy = async () => {
+    if (!offsetText) return;
+    try {
+      await navigator.clipboard.writeText(fmtNum(offsetS, 3));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <>
+      <Card stack>
+        <div className="card-head">
+          <h2>
+            {recordingTitle(rec)}
+            {file ? ` · ${camName(file.camera)}` : ''}
+          </h2>
+          {file && (
+            <span className="small muted">
+              {file.width} × {file.height} · {groupDigits(file.frames)} frames
+            </span>
+          )}
+        </div>
+        {rec.files.length > 1 && (
+          <div role="group" aria-label="Camera" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {rec.files.map((f, i) => (
+              <button
+                key={f.video}
+                type="button"
+                className="btn small"
+                aria-pressed={i === fileIdx}
+                style={i === fileIdx ? { borderColor: 'var(--text)' } : undefined}
+                onClick={() => {
+                  setFileIdx(i);
+                  setShowVideo(false);
+                  setVideoFailed(false);
+                }}
+              >
+                {camName(f.camera)}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="player">
+          {showVideo && file && !videoFailed ? (
+            // Recordings have no audio and no captions to show.
+            // eslint-disable-next-line jsx-a11y/media-has-caption
+            <video key={file.video} controls autoPlay preload="metadata" src={urls.recordingFile(rec.id, file.video)} onError={() => setVideoFailed(true)} aria-label={`Recorded video, ${camName(file.camera)}`} />
+          ) : (
+            <div className="msg" style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 16, textAlign: 'center', fontSize: 13 }}>
+              {videoFailed ? (
+                <>
+                  <strong>This browser cannot play the video</strong>
+                  <span>Recordings are Motion JPEG in Matroska. Download them and open with VLC or AdvantageScope.</span>
+                </>
+              ) : (
+                <>
+                  <span>Recorded video</span>
+                  <button type="button" className="btn small" onClick={() => setShowVideo(true)} disabled={!file}>
+                    <IconPlay /> Load video
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="small muted" style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 20px' }}>
+          <span>
+            Started <span className="mono" style={{ color: 'var(--text)' }}>{rec.startedAt ? fmtDate(rec.startedAt) : 'time unknown'}</span>
+          </span>
+          <span>
+            Length <span className="mono" style={{ color: 'var(--text)' }}>{fmtDuration(rec.durationS)}</span>
+          </span>
+          {file?.interrupted && <span className="warn">Interrupted</span>}
+        </div>
+      </Card>
+      <Card title="Sync with robot log" stack>
+        <div className="small muted">Every frame is stamped with robot time. In AdvantageScope, add the video and enter this offset.</div>
+        {meta.loading && !meta.data ? (
+          <Loading label="Reading timestamps…" />
+        ) : meta.error ? (
+          <ErrorNotice error={meta.error} title="Cannot read the timestamps" onRetry={meta.reload} />
+        ) : offsetText ? (
+          <div className="offset-box">
+            <span className="num" aria-label={`Offset ${offsetText}`}>
+              {offsetText}
+            </span>
+            <Button onClick={copy} aria-live="polite">
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+          </div>
+        ) : (
+          <Status tone="warn">No robot clock while recording. Timestamps are local only.</Status>
+        )}
+        <a className="btn" href={urls.recordingDownload(rec.id)} download>
+          Download video and timestamps
+        </a>
+      </Card>
+    </>
+  );
+}
+
+// ---------- recording settings ----------
+
+function RecordingSettings({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  const notify = useToast();
+  const base = settings.recording;
+  const [draft, setDraft] = useState(base);
+  const [prev, setPrev] = useState(base);
+  if (prev !== base) {
+    setPrev(base);
+    setDraft(base);
+  }
+  const dirty = JSON.stringify(draft) !== JSON.stringify(base);
+  const [save, state] = useAction(async () => {
+    const s = await api.saveSettings({ recording: draft });
+    onSaved(s);
+    notify('success', 'Recording settings saved');
+  });
+  return (
+    <Card title="Recording settings">
+      <CheckRow label="Record whenever the robot is enabled" checked={draft.autoRecordOnEnable} onChange={(v) => setDraft({ ...draft, autoRecordOnEnable: v })} />
+      <div className="kv edit">
+        <label htmlFor="max-disk">Storage limit (GB)</label>
+        <span>
+          <NumInput id="max-disk" compact value={draft.maxDiskUseMb / 1000} min={0.01} max={100000} decimals={1} onChange={(v) => setDraft({ ...draft, maxDiskUseMb: Math.round(v * 1000) })} />
+        </span>
+      </div>
+      <div className="kv edit">
+        <label htmlFor="reserve">Keep free (GB)</label>
+        <span>
+          <NumInput id="reserve" compact value={draft.reserveFreeMb / 1000} min={0} max={100000} decimals={1} onChange={(v) => setDraft({ ...draft, reserveFreeMb: Math.round(v * 1000) })} />
+        </span>
+      </div>
+      <div className="kv edit">
+        <label htmlFor="jq">JPEG quality (non-MJPEG cameras)</label>
+        <span>
+          <NumInput id="jq" compact integer value={draft.rawJpegQuality} min={10} max={100} onChange={(v) => setDraft({ ...draft, rawJpegQuality: v })} />
+        </span>
+      </div>
+      <Kv k="When full" ui>
+        Delete oldest first
+      </Kv>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', paddingTop: 12 }}>
+        <Button onClick={() => save()} busy={state.pending} disabled={!dirty}>
+          Save recording settings
+        </Button>
+        {dirty && <Button onClick={() => setDraft(base)}>Discard</Button>}
+      </div>
+      <InlineError error={state.error} />
+    </Card>
+  );
+}
+
+// ---------- page ----------
+
+export default function Recordings() {
+  useDocumentTitle('Recordings');
+  const notify = useToast();
+  const camName = useCameraNames();
+  const { rec, elapsed, start, stop, pending, error } = useRecording();
+  const status = useLive((s) => s.status);
+  const list = useAsync((signal) => api.recordings({ signal }), 'recordings');
+  const settings = useAsync((signal) => api.settings({ signal }), 'settings:rec');
+  const [label, setLabel] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [del, setDel] = useState<Recording | null>(null);
+  const [delError, setDelError] = useState<string | undefined>(undefined);
+  const [deleting, setDeleting] = useState(false);
+
+  // Refresh the list when a recording finishes (and when one starts so the entry shows up).
+  const active = !!rec?.active;
+  const wasActive = useRef(active);
+  const { reload } = list;
+  useEffect(() => {
+    if (wasActive.current !== active) {
+      wasActive.current = active;
+      const t = setTimeout(reload, 600);
+      return () => clearTimeout(t);
+    }
+  }, [active, reload]);
+
+  const recordings = list.data;
+  const selected = useMemo(() => recordings?.find((r) => r.id === selectedId) ?? recordings?.[0], [recordings, selectedId]);
+  const totalBytes = recordings?.reduce((a, r) => a + r.sizeBytes, 0) ?? 0;
+  const limitMb = settings.data?.recording.maxDiskUseMb;
+
+  const cameraList = status?.cameras ?? [];
+  const toggleRecording = async () => {
+    if (active) {
+      const r = await stop();
+      if (r) notify('success', 'Recording stopped');
+    } else {
+      const r = await start(label.trim() || undefined, picked.length ? picked : undefined);
+      if (r) {
+        notify('success', 'Recording started');
+        setLabel('');
+      }
+    }
+  };
+
+  const doDelete = async () => {
+    if (!del) return;
+    setDeleting(true);
+    try {
+      await api.deleteRecording(del.id);
+      notify('success', `Deleted ${recordingTitle(del)}`);
+      setDel(null);
+      setDelError(undefined);
+      reload();
+    } catch (e) {
+      setDelError(errorMessage(e));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <>
+      <PageHead title="Recordings" sub="Match video with robot timestamps">
+        <Button variant="primary" busy={pending} onClick={toggleRecording} disabled={!status}>
+          {active ? 'Stop recording' : 'Start recording'}
+        </Button>
+      </PageHead>
+
+      {error && (
+        <div style={{ marginBottom: 16 }}>
+          <InlineError error={error} />
+        </div>
+      )}
+
+      {active && rec ? (
+        <section className="card rec-banner" aria-label="Recording in progress">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span aria-hidden="true" className="rec-dot live" />
+            <span style={{ fontWeight: 500 }}>Recording{rec.label ? ` ${rec.label}` : ''}</span>
+            <span className="mono timer" role="timer" aria-label={`Recording time ${fmtDuration(elapsed)}`}>
+              {fmtDuration(elapsed, true)}
+            </span>
+          </div>
+          <div className="small muted" style={{ flex: '1 1 320px' }}>
+            {[triggerText(rec.trigger), rec.files.map((f) => camName(f.camera)).join(' and '), `${rec.files.reduce((a, f) => a + f.droppedFrames, 0)} frames dropped`].filter(Boolean).join(' · ')}
+          </div>
+          {rec.error && <div className="field-error" role="alert">{rec.error}</div>}
+        </section>
+      ) : (
+        <section className="card rec-banner" aria-label="Recording options">
+          <div style={{ flex: '1 1 220px', maxWidth: 320 }}>
+            <TextField label="Label (optional)" placeholder="e.g. qm42" maxLength={64} value={label} onChange={(e) => setLabel(e.target.value)} />
+          </div>
+          {cameraList.length > 1 && (
+            <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+              <legend className="field-label" style={{ padding: 0, marginBottom: 6 }}>
+                Cameras
+              </legend>
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                {cameraList.map((c) => (
+                  <label key={c.id} className="check left">
+                    <input type="checkbox" checked={picked.length === 0 || picked.includes(c.id)} onChange={(e) => setPicked(toggle(picked, cameraList.map((x) => x.id), c.id, e.target.checked))} />
+                    {c.nickname || c.id}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
+          <div className="small muted" style={{ flex: '1 1 240px' }}>
+            Records every camera by default. The robot can also start and stop recording itself.
+          </div>
+        </section>
+      )}
+
+      <div className="cols">
+        <div className="stack-24" style={{ flex: '3 1 520px' }}>
+          <Card>
+            <div className="card-head">
+              <h2>Saved recordings</h2>
+              <span className="small muted">
+                {recordings ? `${recordings.length} ${recordings.length === 1 ? 'recording' : 'recordings'} · ${fmtBytes(totalBytes)}${limitMb ? ` of ${fmtMb(limitMb)} limit` : ''}` : ''}
+              </span>
+            </div>
+            {limitMb ? (
+              <div className="bar" role="meter" aria-label="Storage used by recordings" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((totalBytes / (limitMb * 1e6)) * 100))} style={{ marginBottom: 12 }}>
+                <div style={{ width: `${Math.min(100, (totalBytes / (limitMb * 1e6)) * 100)}%`, background: totalBytes > limitMb * 1e6 * 0.9 ? 'var(--warn)' : 'var(--text)' }} />
+              </div>
+            ) : null}
+            {list.error && !recordings ? (
+              <ErrorNotice error={list.error} title="Cannot load recordings" onRetry={list.reload} />
+            ) : !recordings ? (
+              <Loading label="Loading recordings…" />
+            ) : recordings.length === 0 ? (
+              <div className="empty">No recordings yet. Press Start recording, or enable automatic recording below.</div>
+            ) : (
+              <div className="table-wrap">
+                <table className="t">
+                  <thead>
+                    <tr>
+                      <th scope="col">Match</th>
+                      <th scope="col">Length</th>
+                      <th scope="col">Cameras</th>
+                      <th scope="col">Size</th>
+                      <th scope="col">Log sync</th>
+                      <th scope="col">
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recordings.map((r) => (
+                      <tr key={r.id} data-selected={selected?.id === r.id ? 'true' : undefined} style={selected?.id === r.id ? { background: 'var(--fill)' } : undefined}>
+                        <td>
+                          <button type="button" className="link" aria-current={selected?.id === r.id ? 'true' : undefined} onClick={() => setSelectedId(r.id)}>
+                            {recordingTitle(r)}
+                          </button>
+                        </td>
+                        <td className="mono">{fmtDuration(r.durationS)}</td>
+                        <td>{r.files.map((f) => camName(f.camera)).join(', ') || '—'}</td>
+                        <td className="mono">{fmtBytes(r.sizeBytes)}</td>
+                        <td>
+                          {r.timeSynced ? <Status tone="ok">Synced</Status> : <Status tone="warn">No robot clock</Status>}
+                        </td>
+                        <td className="actions">
+                          <a className="icon-btn" href={urls.recordingDownload(r.id)} download aria-label={`Download ${recordingTitle(r)}`}>
+                            <IconDownload />
+                          </a>
+                          <button type="button" className="icon-btn" aria-label={`Delete ${recordingTitle(r)}`} onClick={() => setDel(r)}>
+                            <IconTrash />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+          {settings.data ? (
+            <RecordingSettings settings={settings.data} onSaved={(s) => settings.setData(s)} />
+          ) : settings.error ? (
+            <ErrorNotice error={settings.error} title="Cannot load recording settings" onRetry={settings.reload} />
+          ) : (
+            <Card title="Recording settings">
+              <Loading />
+            </Card>
+          )}
+        </div>
+        <aside className="stack-24" style={{ flex: '2 1 340px' }}>
+          {selected ? (
+            <Detail key={selected.id} rec={selected} camName={camName} />
+          ) : (
+            <Card title="Recording">
+              <div className="small muted">Select a recording to see its video and the offset for your robot log.</div>
+            </Card>
+          )}
+        </aside>
+      </div>
+
+      {del && (
+        <ConfirmDialog
+          title={`Delete ${recordingTitle(del)}?`}
+          body={`The video and timestamps (${fmtBytes(del.sizeBytes)}) are removed from the coprocessor. This cannot be undone.`}
+          confirmLabel="Delete recording"
+          destructive
+          busy={deleting}
+          error={delError}
+          onCancel={() => {
+            setDel(null);
+            setDelError(undefined);
+          }}
+          onConfirm={doDelete}
+        />
+      )}
+    </>
+  );
+}
+
+/** "All cameras" is an empty selection; unticking one materialises the explicit list. */
+function toggle(picked: string[], all: string[], id: string, on: boolean): string[] {
+  const cur = picked.length === 0 ? all : picked;
+  const next = on ? [...new Set([...cur, id])] : cur.filter((x) => x !== id);
+  return next.length === all.length ? [] : next;
+}

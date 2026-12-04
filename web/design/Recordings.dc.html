@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recordings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#FAFAFA}
+a{color:inherit;text-decoration:none}
+nav a:hover{background:#F3F3F3}
+button,input,select{font-family:inherit}
+input[type=range]{accent-color:#171717;width:100%;height:44px;margin:0}
+input[type=checkbox]{accent-color:#171717;width:18px;height:18px;margin:0}
+:focus-visible{outline:2px solid #171717;outline-offset:2px}
+</style>
+</helmet>
+<div style="min-height:1040px;display:flex;flex-wrap:wrap;background:#FAFAFA;color:#171717;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:20px">
+<aside style="flex:1 1 232px;background:#FFFFFF;border-right:1px solid #E8E8E8;padding:24px 16px;display:flex;flex-direction:column;gap:32px">
+<div style="display:flex;align-items:center;gap:10px;padding:0 10px;min-height:32px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20"><rect x="1" y="1" width="18" height="18" rx="4" fill="#171717"/><rect x="6" y="6" width="3.5" height="3.5" fill="#FFFFFF"/><rect x="10.5" y="10.5" width="3.5" height="3.5" fill="#FFFFFF"/></svg><span style="font-size:15px;font-weight:600;letter-spacing:-0.01em">Hyperion</span></div>
+<nav aria-label="Main" style="display:flex;flex-direction:column;gap:2px"><a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:8px;font-size:14px;line-height:20px;color:#6B6B6B"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Overview</a><a href="Cameras.dc.html" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:8px;font-size:14px;line-height:20px;color:#6B6B6B"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="4" width="13" height="9" rx="2"/><circle cx="8" cy="8.5" r="2.5"/></svg>Cameras</a><a href="Calibration.dc.html" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:8px;font-size:14px;line-height:20px;color:#6B6B6B"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V3a1 1 0 011-1h3M10 2h3a1 1 0 011 1v3M14 10v3a1 1 0 01-1 1h-3M6 14H3a1 1 0 01-1-1v-3"/><path d="M8 6v4M6 8h4"/></svg>Calibration</a><a href="Recordings.dc.html" aria-current="page" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:8px;font-size:14px;line-height:20px;color:#171717;background:#F3F3F3;font-weight:500"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>Recordings</a><a href="Settings.dc.html" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 10px;border-radius:8px;font-size:14px;line-height:20px;color:#6B6B6B"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h8M13 5h1M2 11h1M6 11h8"/><circle cx="11.5" cy="5" r="1.5"/><circle cx="4.5" cy="11" r="1.5"/></svg>Settings</a></nav>
+<div style="margin-top:auto;display:flex;flex-direction:column;gap:12px;padding:0 10px;font-size:13px;line-height:18px">
+<div><div style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;background:#15803D;flex:none"></span><span>Robot connected</span></div><div style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:#6B6B6B;padding-left:16px">10.32.56.2</div></div>
+<div><div style="display:flex;align-items:center;gap:8px"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;background:#15803D;flex:none"></span><span>Clock synced</span></div><div style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:#6B6B6B;padding-left:16px">±38 µs</div></div>
+<div style="color:#6B6B6B">Version 0.9.2</div>
+</div></aside>
+<main style="flex:999 1 560px;min-width:0;padding:40px clamp(16px,3vw,40px) 48px">
+<div style="max-width:1100px;margin:0 auto">
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;margin-bottom:32px;min-height:56px">
+<div><h1 style="margin:0;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-0.015em">Recordings</h1><div style="font-size:14px;line-height:20px;color:#6B6B6B">Match video with robot timestamps</div></div>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:8px;font-size:14px;line-height:20px;font-weight:500;cursor:pointer;text-decoration:none;white-space:nowrap;background:#171717;color:#FFFFFF;border:1px solid #171717">Stop recording</button></div></header>
+<section style="background:#FFFFFF;border:1px solid #E8E8E8;border-radius:10px;padding:20px;padding:16px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:24px">
+<div style="display:flex;align-items:center;gap:10px"><span aria-hidden="true" style="width:10px;height:10px;border-radius:50%;background:#E5484D;flex:none"></span><span style="font-weight:500">Recording qm42</span><span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;font-size:20px;line-height:28px;font-weight:500">01:12.4</span></div>
+<div style="font-size:13px;line-height:20px;color:#6B6B6B;flex:1 1 320px">Started automatically when the robot was enabled · Front and Rear · 0 frames dropped</div>
+</section>
+<div style="display:flex;flex-wrap:wrap;gap:24px 32px;align-items:flex-start">
+<div style="flex:3 1 520px;min-width:0;display:flex;flex-direction:column;gap:24px">
+<section style="background:#FFFFFF;border:1px solid #E8E8E8;border-radius:10px;padding:20px">
+<div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px;margin-bottom:12px"><h2 style="margin:0;font-size:14px;line-height:20px;font-weight:600;color:#171717">Saved recordings</h2><span style="font-size:13px;line-height:20px;color:#6B6B6B">6 recordings · 3.1 GB of 20 GB limit</span></div>
+<div style="overflow-x:auto">
+<table style="width:100%;min-width:540px;border-collapse:collapse;font-size:13px">
+<thead><tr><th style="text-align:left;font-weight:500;font-size:12px;color:#6B6B6B;padding:0 8px;height:40px;border-bottom:1px solid #E8E8E8;white-space:nowrap">Match</th><th style="text-align:left;font-weight:500;font-size:12px;color:#6B6B6B;padding:0 8px;height:40px;border-bottom:1px solid #E8E8E8;white-space:nowrap">Length</th><th style="text-align:left;font-weight:500;font-size:12px;color:#6B6B6B;padding:0 8px;height:40px;border-bottom:1px solid #E8E8E8;white-space:nowrap">Cameras</th><th style="text-align:left;font-weight:500;font-size:12px;color:#6B6B6B;padding:0 8px;height:40px;border-bottom:1px solid #E8E8E8;white-space:nowrap">Size</th><th style="text-align:left;font-weight:500;font-size:12px;color:#6B6B6B;padding:0 8px;height:40px;border-bottom:1px solid #E8E8E8;white-space:nowrap">Log sync</th><th style="text-align:left;font-weight:500;font-size:12px;color:#6B6B6B;padding:0 8px;height:40px;border-bottom:1px solid #E8E8E8;white-space:nowrap"><span style="position:absolute;width:1px;height:1px;overflow:hidden">Actions</span></th></tr></thead>
+<tbody>
+<sc-for list="{{ rows }}" as="r" hint-placeholder-count="6">
+<tr style="height:52px;background:{{ r.bg }}"><td style="padding:0 8px;border-bottom:1px solid #E8E8E8;white-space:nowrap"><button type="button" style="min-height:44px;padding:0;border:0;background:none;color:#171717;font-size:13px;font-weight:500;cursor:pointer;font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums">{{ r.match }}</button></td><td style="padding:0 8px;border-bottom:1px solid #E8E8E8;white-space:nowrap;font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums">{{ r.len }}</td><td style="padding:0 8px;border-bottom:1px solid #E8E8E8;white-space:nowrap">{{ r.cams }}</td><td style="padding:0 8px;border-bottom:1px solid #E8E8E8;white-space:nowrap;font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums">{{ r.size }}</td><td style="padding:0 8px;border-bottom:1px solid #E8E8E8;white-space:nowrap"><span style="display:inline-flex;align-items:center;gap:6px;color:{{ r.fg }}"><span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;background:{{ r.fg }}"></span>{{ r.sync }}</span></td><td style="padding:0 8px;border-bottom:1px solid #E8E8E8;white-space:nowrap;text-align:right"><button type="button" aria-label="Download {{ r.match }}" style="width:44px;height:44px;border:0;background:none;color:#6B6B6B;cursor:pointer;display:inline-flex;align-items:center;justify-content:center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 2v10M5 8l4 4 4-4M3 15h12"/></svg></button><button type="button" aria-label="Delete {{ r.match }}" style="width:44px;height:44px;border:0;background:none;color:#6B6B6B;cursor:pointer;display:inline-flex;align-items:center;justify-content:center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5h12M7 5V3h4v2M5 5l1 10h6l1-10"/></svg></button></td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</section>
+<section style="background:#FFFFFF;border:1px solid #E8E8E8;border-radius:10px;padding:20px">
+<h2 style="margin:0;font-size:14px;line-height:20px;font-weight:600;color:#171717;margin-bottom:8px">Recording settings</h2>
+<label style="display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;font-size:14px;cursor:pointer"><span>Record whenever the robot is enabled</span><input type="checkbox" checked></label>
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 16px;min-height:36px;border-top:1px solid #E8E8E8;font-size:13px;line-height:20px"><span style="color:#6B6B6B">Storage limit</span><span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;">20 GB</span></div><div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 16px;min-height:36px;border-top:1px solid #E8E8E8;font-size:13px;line-height:20px"><span style="color:#6B6B6B">When full</span><span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;font-family:Inter,system-ui,sans-serif">Delete oldest first</span></div>
+</section>
+</div>
+<aside style="flex:2 1 340px;min-width:0;display:flex;flex-direction:column;gap:24px">
+<section style="background:#FFFFFF;border:1px solid #E8E8E8;border-radius:10px;padding:20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px"><h2 style="margin:0;font-size:14px;line-height:20px;font-weight:600;color:#171717">qm41 · Front</h2><span style="font-size:13px;line-height:20px;color:#6B6B6B">1600 × 1200 · 9 012 frames</span></div>
+<div style="position:relative;height:230px;background:#1F1F1F;border-radius:8px"><div style="position:absolute;left:12px;top:12px;font-size:13px;color:#B5B5B5">Recorded video</div><div style="position:absolute;left:12px;bottom:12px;padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.55);color:#FFFFFF;font-size:12px;font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums">Log time 84.317 s · frame 3 204</div></div>
+<div style="display:flex;align-items:center;gap:8px"><button type="button" aria-label="Play" style="width:44px;height:44px;border-radius:8px;border:1px solid #D4D4D4;background:#FFFFFF;color:#171717;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1l10 6-10 6z"/></svg></button><div role="img" aria-label="Playback position 35 percent" style="flex:1;height:4px;border-radius:2px;background:#F3F3F3"><div style="width:35%;height:4px;border-radius:2px;background:#171717"></div></div><span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;font-size:12px;color:#6B6B6B">0:53 / 2:30</span></div>
+<div style="display:flex;flex-wrap:wrap;gap:4px 20px;font-size:13px;color:#6B6B6B"><span>Autonomous <span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:#171717">0:00</span></span><span>Teleop <span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:#171717">0:17</span></span><span>Tags in view <span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:#171717">2</span></span></div>
+</section>
+<section style="background:#FFFFFF;border:1px solid #E8E8E8;border-radius:10px;padding:20px;display:flex;flex-direction:column;gap:12px">
+<h2 style="margin:0;font-size:14px;line-height:20px;font-weight:600;color:#171717">Sync with robot log</h2>
+<div style="font-size:13px;line-height:20px;color:#6B6B6B">Every frame is stamped with robot time. In AdvantageScope, add the video and enter this offset.</div>
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 0 0 14px;border:1px solid #E8E8E8;border-radius:8px;background:#F3F3F3"><span style="font-family:'Geist Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;font-size:24px;line-height:32px;font-weight:500">31.184 s</span><button type="button" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:8px;font-size:14px;line-height:20px;font-weight:500;cursor:pointer;text-decoration:none;white-space:nowrap;background:#FFFFFF;color:#171717;border:1px solid #D4D4D4">Copy</button></div>
+<button type="button" style="display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:8px;font-size:14px;line-height:20px;font-weight:500;cursor:pointer;text-decoration:none;white-space:nowrap;background:#FFFFFF;color:#171717;border:1px solid #D4D4D4">Download video and timestamps</button>
+</section>
+</aside>
+</div>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+const row = (match, len, cams, size, synced, sel) => ({ match, len, cams, size, sync: synced ? 'Synced' : 'No robot clock', fg: synced ? '#15803D' : '#B45309', bg: sel ? '#F3F3F3' : 'transparent' });
+return {
+rows: [
+row('qm41', '2:30', 'Front, Rear', '612 MB', 1, 1), row('qm37', '2:31', 'Front, Rear', '608 MB', 1), row('qm33', '2:30', 'Front, Rear', '597 MB', 1),
+row('practice-3', '4:12', 'Front', '502 MB', 1), row('pit-test', '1:05', 'Front, Rear', '263 MB', 0), row('qm29', '2:30', 'Front, Rear', '601 MB', 1)
+]
+};
+}
+}
+</script>
+</body>
+</html>

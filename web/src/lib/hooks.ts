@@ -1,0 +1,116 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { isAbort } from '../api/client';
+
+export type AsyncState<T> = {
+  data: T | undefined;
+  error: Error | undefined;
+  loading: boolean;
+  reload: () => void;
+  setData: (v: T | undefined | ((prev: T | undefined) => T | undefined)) => void;
+};
+
+/**
+ * Loads data when `key` changes (or reload() is called). Keeps the previous data while
+ * reloading so the UI does not flash; the request is aborted when the key changes/unmounts.
+ */
+export function useAsync<T>(fn: (signal: AbortSignal) => Promise<T>, key: string): AsyncState<T> {
+  const fnRef = useRef(fn);
+  useEffect(() => {
+    fnRef.current = fn;
+  });
+  const [data, setData] = useState<T | undefined>(undefined);
+  const [error, setError] = useState<Error | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const [nonce, setNonce] = useState(0);
+  const [loadedKey, setLoadedKey] = useState(key);
+  if (loadedKey !== key) {
+    // key changed: drop stale data from another subject (e.g. another camera)
+    setLoadedKey(key);
+    setData(undefined);
+    setError(undefined);
+    setLoading(true);
+  }
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    setLoading(true);
+    fnRef.current(ctl.signal).then(
+      (v) => {
+        if (ctl.signal.aborted) return;
+        setData(v);
+        setError(undefined);
+        setLoading(false);
+      },
+      (e: unknown) => {
+        if (ctl.signal.aborted || isAbort(e)) return;
+        setError(e instanceof Error ? e : new Error(String(e)));
+        setLoading(false);
+      },
+    );
+    return () => ctl.abort();
+  }, [key, nonce]);
+
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  return { data, error, loading, reload, setData };
+}
+
+export type ActionState = { pending: boolean; error: Error | undefined; clear: () => void };
+
+/** Wraps a mutation: tracks pending/error, never rejects (errors land in `error`). */
+export function useAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>): [(...args: A) => Promise<R | undefined>, ActionState] {
+  const fnRef = useRef(fn);
+  useEffect(() => {
+    fnRef.current = fn;
+  });
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<Error | undefined>(undefined);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const run = useCallback(async (...args: A) => {
+    setPending(true);
+    setError(undefined);
+    try {
+      const r = await fnRef.current(...args);
+      return r;
+    } catch (e) {
+      if (alive.current) setError(e instanceof Error ? e : new Error(String(e)));
+      return undefined;
+    } finally {
+      if (alive.current) setPending(false);
+    }
+  }, []);
+  const clear = useCallback(() => setError(undefined), []);
+  return [run, { pending, error, clear }];
+}
+
+/** Ticking clock for "x s ago" style displays. */
+export function useNow(intervalMs = 1000, enabled = true): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    const t = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs, enabled]);
+  return now;
+}
+
+export function useDocumentVisible(): boolean {
+  const [v, setV] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const f = () => setV(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', f);
+    return () => document.removeEventListener('visibilitychange', f);
+  }, []);
+  return v;
+}
+
+export function useDocumentTitle(title: string) {
+  useEffect(() => {
+    document.title = title ? `${title} · Hyperion` : 'Hyperion Vision';
+  }, [title]);
+}

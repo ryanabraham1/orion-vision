@@ -1,0 +1,318 @@
+// Types mirroring docs/API.md (HTTP API v1). Fields the daemon sends that the doc does not
+// mention are marked "daemon extra" and optional so a stricter/older daemon still type-checks.
+
+export type ApiErrorBody = { error: { code: string; message: string } };
+
+export type VideoMode = {
+  width: number;
+  height: number;
+  fps: number;
+  format: 'MJPG' | 'YUYV' | 'GREY' | 'NV12' | 'UYVY' | (string & {});
+};
+
+export type Transform3d = { x: number; y: number; z: number; rollDeg: number; pitchDeg: number; yawDeg: number };
+
+export type LatencyMs = {
+  exposure: number;
+  transfer: number;
+  decode: number;
+  detect: number;
+  pose: number;
+  publish: number;
+  total: number;
+};
+
+export type CameraStatus = {
+  id: string;
+  nickname: string;
+  connected: boolean;
+  streaming: boolean;
+  error: string | null;
+  mode: VideoMode | null;
+  fps: number;
+  captureFps: number;
+  droppedFrames: number;
+  tagsSeen: number;
+  poseValid: boolean;
+  calibrated: boolean;
+  timestampSource: 'kernel' | 'dequeue';
+  latencyMs: LatencyMs;
+  latencyP99Ms: number;
+  // daemon extras
+  timestampDetail?: string;
+  warnings?: string[];
+  counters?: {
+    framesCaptured: number;
+    framesProcessed: number;
+    corruptFrames: number;
+    badTimestamps: number;
+    reconnects: number;
+    stalls: number;
+    published: number;
+  };
+  decoder?: string;
+};
+
+export type Control = {
+  id: string;
+  name: string;
+  type: 'int' | 'bool' | 'menu';
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  value: number;
+  menu?: { value: number; label: string }[];
+  inactive: boolean;
+  unit?: string; // daemon extra
+};
+
+export type DetectorConfig = {
+  family: 'tag36h11' | 'tag16h5' | 'tag25h9';
+  threads: number;
+  quadDecimate: number;
+  quadSigma: number;
+  refineEdges: boolean;
+  subpixelRefine: boolean;
+  decodeSharpening: number;
+  maxHamming: number;
+  minDecisionMargin: number;
+  minTagSidePx: number;
+  allowedIds: number[];
+};
+
+export type PoseConfig = {
+  tagSizeM: number;
+  multiTag: boolean;
+  headingConstrained: 'off' | 'auto' | 'always';
+  maxAmbiguity: number;
+  maxTagDistanceM: number;
+};
+
+export type StreamConfig = { maxFps: number; scale: number; quality: number; overlay: boolean };
+
+export type CameraConfig = {
+  nickname: string;
+  enabled: boolean;
+  source: string;
+  mode: VideoMode;
+  controls: Record<string, number>;
+  robotToCamera: Transform3d;
+  sensorLatencyMs: number;
+  cpuAffinity: number[];
+  detector: DetectorConfig;
+  pose: PoseConfig;
+  stream: StreamConfig;
+  transferTimeMs?: number; // daemon extra
+  lastDevice?: { name: string; usbPath: string }; // daemon extra
+};
+
+export type Camera = {
+  id: string;
+  status: CameraStatus;
+  config: CameraConfig;
+  modes: VideoMode[];
+  controls: Control[];
+  device: { name: string; usbPath: string; driver: string };
+};
+
+export type TagObservation = {
+  id: number;
+  hamming: number;
+  decisionMargin: number;
+  corners: [number, number][];
+  center: [number, number];
+  distanceM: number | null;
+  ambiguity: number | null;
+  cameraToTag: Transform3d | null;
+  usedInPose?: boolean; // daemon extra
+  inLayout?: boolean; // daemon extra
+};
+
+export type RobotPose = Transform3d & {
+  reprojErrorPx: number;
+  tagsUsed: number;
+  multiTag: boolean;
+  headingConstrained?: boolean; // daemon extra
+  ambiguity?: number; // daemon extra
+  stdDevs?: [number, number, number]; // daemon extra
+};
+
+export type FrameResult = {
+  camera: string;
+  frameSeq: number;
+  captureTimeUs: number;
+  width: number;
+  height: number;
+  tags: TagObservation[];
+  robotPose: RobotPose | null;
+  timingsUs: { decode: number; detect: number; pose: number; total: number };
+  captureServerTimeUs?: number; // daemon extra
+  timeSynced?: boolean; // daemon extra
+};
+
+export type RecordingState = {
+  active: boolean;
+  label: string | null;
+  startedAtUs: number | null;
+  durationS: number;
+  trigger: 'manual' | 'nt' | 'auto' | null;
+  files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number }[];
+  error?: string | null; // daemon extra
+  id?: string | null; // daemon extra
+};
+
+export type NtStatus = {
+  connected: boolean;
+  server: string;
+  teamNumber: number | null;
+  timeSynced: boolean;
+  syncSource: 'udp' | 'nt' | null;
+  rttUs: number;
+  offsetUs: number;
+  jitterUs: number;
+  lastSyncAgeMs: number;
+  syncSteps: number;
+  protocol?: string; // daemon extra
+  lastError?: string | null; // daemon extra
+  connects?: number; // daemon extra
+  malformed?: number; // daemon extra
+  udpAlive?: boolean; // daemon extra
+};
+
+export type SystemStatus = {
+  cpuTempC: number | null;
+  cpuLoad: number[];
+  cpuFreqMHz: number[];
+  memUsedMb: number;
+  memTotalMb: number;
+  diskFreeMb: number;
+  diskTotalMb: number;
+  throttled: boolean;
+  rssKb?: number; // daemon extra
+  openFds?: number; // daemon extra
+};
+
+export type Status = {
+  version: string;
+  gitSha: string;
+  hostname: string;
+  uptimeS: number;
+  simdBackend: string;
+  nt: NtStatus;
+  system: SystemStatus;
+  cameras: CameraStatus[];
+  recording: RecordingState;
+};
+
+export type Settings = {
+  teamNumber: number | null;
+  ntServer: string | null;
+  hostname: string;
+  fieldLayout: string;
+  recording: {
+    autoRecordOnEnable: boolean;
+    maxDiskUseMb: number;
+    reserveFreeMb: number;
+    rawJpegQuality: number;
+    cameras: string[];
+  };
+};
+
+export type Recording = {
+  id: string;
+  label: string;
+  match: string | null;
+  startedAt: string | null;
+  durationS: number;
+  sizeBytes: number;
+  timeSynced: boolean;
+  files: {
+    camera: string;
+    video: string;
+    index: string;
+    meta: string;
+    frames: number;
+    width: number;
+    height: number;
+    complete?: boolean; // daemon extra
+    interrupted?: boolean; // daemon extra
+  }[];
+};
+
+/** Fields of the sidecar `<name>.json` the dashboard reads (daemon: recorder.cpp write_meta). */
+export type RecordingMeta = {
+  camera: string;
+  nickname?: string;
+  frames: number;
+  droppedFrames?: number;
+  startServerUs?: number | null;
+  startSynced?: boolean;
+  trigger?: string;
+  complete?: boolean;
+};
+
+export type CalibrationBoard =
+  | {
+      type: 'charuco';
+      squaresX: number;
+      squaresY: number;
+      squareLengthMm: number;
+      markerLengthMm: number;
+      dictionary: 'DICT_4X4_50' | 'DICT_5X5_100' | 'DICT_5X5_1000' | 'DICT_6X6_250' | (string & {});
+      legacyPattern: boolean;
+    }
+  | { type: 'chessboard'; innerCornersX: number; innerCornersY: number; squareLengthMm: number };
+
+export type CalibrationState = 'collecting' | 'solving' | 'solved' | 'failed';
+
+export type CalibrationSession = {
+  camera: string;
+  active: boolean;
+  board: CalibrationBoard;
+  mode: VideoMode;
+  state: CalibrationState;
+  autoCapture: boolean;
+  captures: { id: number; corners: number; reprojErrorPx: number | null; rejected: boolean }[];
+  coverage: { cols: number; rows: number; cells: number[] };
+  live: { boardFound: boolean; corners: [number, number][]; steady: boolean; novelty: number } | null;
+  result: Calibration | null;
+  error: string | null;
+};
+
+export type Calibration = {
+  camera: string;
+  width: number;
+  height: number;
+  createdAt: string | null;
+  cameraMatrix: number[];
+  distCoeffs: number[];
+  rmsErrorPx: number;
+  perViewErrorsPx: number[];
+  numViews: number;
+  fovDeg: { horizontal: number; vertical: number; diagonal: number };
+  board: CalibrationBoard | null;
+  source: 'hyperion' | 'import';
+};
+
+export type FieldLayout = {
+  name: string;
+  builtin: boolean;
+  fieldLengthM: number;
+  fieldWidthM: number;
+  tags: { id: number; pose: Transform3d }[];
+};
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogLine = { tsMs: number; level: LogLevel; msg: string; seq?: number };
+
+/** Events delivered over GET /api/v1/events. */
+export type ServerEvent =
+  | { event: 'status'; data: Status }
+  | { event: 'frame'; data: FrameResult }
+  | { event: 'calibration'; data: CalibrationSession }
+  | { event: 'recording'; data: RecordingState }
+  | { event: 'log'; data: LogLine };
+
+/** Deep partial for PUT /cameras/{id}/config (server deep-merges). */
+export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? (T[K] extends unknown[] ? T[K] : DeepPartial<T[K]>) : T[K] };
