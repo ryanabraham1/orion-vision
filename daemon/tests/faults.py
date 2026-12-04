@@ -68,6 +68,7 @@ class Rig:
             check(r.status_code == 200, r.text)
         self.nicks = {}
         self.subs = {}
+        self.keep_alive = []                # NT publishers closed only at the end (see nt_malformed)
         for cam, nick, fmt, query, r2c in cams:
             self.add_cam(cam, nick, fmt, query, r2c)
         for cam in self.nicks:
@@ -112,6 +113,8 @@ class Rig:
             if self.udp:
                 self.udp.close()
             if self.nt:
+                for p in self.keep_alive:
+                    p.close()
                 self.nt.close()
         return rc
 
@@ -532,11 +535,23 @@ def nt_latency(rig):
 def nt_clock_step(rig):
     d = rig.d
     out = []
-    steps0 = d.status()["nt"]["syncSteps"]
+    # Start from a quiet, UDP-synced state: an earlier scenario (NT latency) may still have the NT
+    # filter re-stepping, which would also bump syncSteps.
+    rig.wait_synced("udp", 15)
+    quiet = {"steps": d.status()["nt"]["syncSteps"], "since": time.time()}
+
+    def settled():
+        n = d.status()["nt"]["syncSteps"]
+        if n != quiet["steps"]:
+            quiet.update(steps=n, since=time.time())
+        return time.time() - quiet["since"] > 2.0
+    wait_for(settled, 30, 0.1, what="time sync settled")
+    off0 = d.status()["nt"]["offsetUs"]
     # 1. forward step, same epoch (no restart signalled): needs 3 consistent samples
     rig.shift += 2_000_000
     t0 = time.time()
-    wait_for(lambda: d.status()["nt"]["syncSteps"] > steps0, 15, 0.05, what="forward step detected")
+    wait_for(lambda: abs(d.status()["nt"]["offsetUs"] - off0 - 2_000_000) < 5_000, 15, 0.05,
+             what="forward step detected (offset +2 s)")
     out.append(f"+2 s step (same epoch) detected in {time.time() - t0:.2f}s")
     rig.wait_synced("udp", 10)
     time.sleep(0.5)
@@ -612,8 +627,10 @@ def nt_malformed(rig):
         st = audit(rig, "cam0", rig.collect("cam0", 1.5), min_obs=60)
     finally:
         d.put("/cameras/cam0/config", {"pose": {"headingConstrained": "auto"}})
-        for p in pubs:
-            p.close()
+        # Not closed here: closing a server-local publisher makes ntcore's server (2026.2.2 and
+        # 2027-alpha-6, C++ and pyntcore alike) ignore topics that clients publish afterwards, so the
+        # daemon's cameras added later would never appear. They are closed with the rig.
+        rig.keep_alive.extend(pubs)
     # d) UDP time server replies with garbage: ignored (falls back to NT sync), then recovers
     rig.udp.malformed = True
     try:
@@ -740,6 +757,7 @@ def pose_heading(rig):
         while not stop.is_set():
             m = mono_us()
             pub.set([yaw_at(m) + bias[0], 0.0], int(m + off))
+            inst.flush()      # ntcore's server otherwise sends to clients only every 100 ms
             time.sleep(0.005)
     th = threading.Thread(target=run, daemon=True)
     th.start()
@@ -750,7 +768,7 @@ def pose_heading(rig):
         obs = rig.collect("cam0", 2.0)
         st = audit(rig, "cam0", obs, min_obs=90)
         hc = sum(1 for _, o in obs if o.flags & 8)
-        check(hc > 0.5 * len(obs), f"only {hc}/{len(obs)} heading-constrained")
+        check(hc > 0.9 * len(obs), f"only {hc}/{len(obs)} heading-constrained")
         out.append(f"true gyro heading: {hc}/{len(obs)} heading-constrained, {fmt_st(st)}")
         bias[0] = math.radians(90)
         time.sleep(1.0)
@@ -761,7 +779,7 @@ def pose_heading(rig):
     finally:
         stop.set()
         th.join()
-        pub.close()
+        rig.keep_alive.append(pub)   # see nt_malformed: closing would hide later client topics
         d.put("/cameras/cam0/config", {"pose": {"headingConstrained": "auto"}})
     return "; ".join(out)
 

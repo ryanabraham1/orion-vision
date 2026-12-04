@@ -244,18 +244,28 @@ def run_generation(gen, binary, keep, R):
             good = analyse(robot.collect(2.0), truth, off)
             check(good["hc"] > 0.5 * good["n"], f"only {good['hc']}/{good['n']} heading-constrained")
             check(good["valid"] > 0.8 * good["n"] and good["pos_med_m"] < 0.03, f"true gyro: {fmt(good)}")
+            # ntcore's server sends a local publisher's values to clients every 100 ms unless robot
+            # code flushes; frames captured > 50 ms after the newest heading sample get no heading.
+            robot.send("flush", 1)
+            time.sleep(0.5)
+            flushed = analyse(robot.collect(2.0), truth, off)
+            check(flushed["hc"] > 0.95 * flushed["n"] and flushed["pos_med_m"] < 0.03,
+                  f"heading flushed every sample: {fmt(flushed)}")
             bias[0] = math.radians(90)
             time.sleep(1.0)
             bad = analyse(robot.collect(2.0), truth, off)
             check(bad["valid"] < good["valid"] or bad.get("yaw_med_deg", 0) > 1,
                   f"a gyro 90° off must change the solution: {fmt(bad)}")
             bias[0] = 0.0
-            metrics["heading"] = {"true": good, "off90": bad}
-            return (f"true gyro: {good['hc']}/{good['n']} heading-constrained, pose err med {good['pos_med_m']} m, "
-                    f"yaw err med {good['yaw_med_deg']}°; gyro 90° off: {bad['valid']}/{bad['n']} valid, "
+            # Robot code keeps publishing (and flushing) every loop from here on. (Stopping the
+            # flushes would expose an ntcore 2026.2.2 server quirk: the next periodic update to
+            # clients is then delayed by seconds; 2027-alpha-6 does not do this.)
+            metrics["heading"] = {"true": good, "trueFlushed": flushed, "off90": bad}
+            return (f"true gyro: {good['hc']}/{good['n']} heading-constrained (NT default 100 ms batching), "
+                    f"{flushed['hc']}/{flushed['n']} with Flush() after SetHeading; pose err med {flushed['pos_med_m']} m, "
+                    f"yaw err med {flushed['yaw_med_deg']}°; gyro 90° off: {bad['valid']}/{bad['n']} valid, "
                     f"{bad['hc']} heading-constrained")
         R.run(f"robot-e2e.wpilib{gen}.heading", heading)
-        stop_heading.set()
         d.put("/cameras/cam0/config", {"pose": {"headingConstrained": "auto"}})
 
         # ---- 4. enabled + match -> auto-record

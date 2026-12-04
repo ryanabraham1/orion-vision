@@ -562,6 +562,7 @@ void App::status_loop() {
         stop_recording("nt");
       }
     }
+    if (enabled != last_enabled_) log::info("robot {}", enabled ? "enabled" : "disabled");
     if (s.recording.auto_record_on_enable && enabled != last_enabled_) {
       std::string err;
       if (enabled && !recorder_->active()) {

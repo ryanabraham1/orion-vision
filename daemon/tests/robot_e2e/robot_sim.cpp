@@ -9,6 +9,8 @@
 //
 // stdin, one command per line (driven by run.py):
 //   heading <yaw rad> <yaw rate rad/s>   SetHeading(), stamped ntc::Now() like a real robot loop
+//   flush 0|1                            also NetworkTableInstance::Flush() after each SetHeading
+//                                        (ntcore's server otherwise sends to clients every 100 ms)
 //   enabled 0|1                          SetEnabled()
 //   match <name>                         SetMatch()
 //   r2c x y z qw qx qy qz                HyperionCamera::SetRobotToCamera()
@@ -107,6 +109,7 @@ int main(int argc, char** argv) {
          (HYPERION_WPILIB_2027 ? "2027" : "2026") + "}");
 
     std::atomic<bool> stop{false};
+    int flushHeading = 0;
     std::mutex mu;  // robot code is single-threaded; the stdin reader takes this lock
     std::thread loop{[&] {
       auto next = std::chrono::steady_clock::now();
@@ -141,6 +144,9 @@ int main(int argc, char** argv) {
         double yaw = 0, rate = 0;
         in >> yaw >> rate;
         robot.SetHeading(geo::Rotation2d{un::radian_t{yaw}}, un::radians_per_second_t{rate});
+        if (flushHeading) inst.Flush();
+      } else if (cmd == "flush") {
+        in >> flushHeading;
       } else if (cmd == "enabled") {
         int e = 0;
         in >> e;
