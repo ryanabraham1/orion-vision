@@ -13,7 +13,7 @@
 #include <cstring>
 #include <filesystem>
 
-namespace hyperion::fs {
+namespace orion::fs {
 
 static std::string dirname_of(const std::string& p) {
   auto pos = p.find_last_of('/');
@@ -171,4 +171,4 @@ void cleanup_temp_files(const std::string& dir) {
     if (n.find(".tmp.") != std::string::npos) ::unlink((dir + "/" + n).c_str());
 }
 
-}  // namespace hyperion::fs
+}  // namespace orion::fs

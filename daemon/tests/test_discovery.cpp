@@ -13,8 +13,8 @@
 #include "nt/discovery.h"
 #include "nt/websocket.h"
 
-using namespace hyperion;
-using namespace hyperion::discovery;
+using namespace orion;
+using namespace orion::discovery;
 
 TEST_CASE("discovery: team number -> 10.TE.AM.2") {
   CHECK(team_to_address(5) == "10.0.5.2");

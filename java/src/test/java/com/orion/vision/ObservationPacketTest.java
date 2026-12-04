@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -109,7 +109,7 @@ class ObservationPacketTest {
   void convertsToWpilibTypes() {
     int flags = ObservationPacket.FLAG_TIME_SYNCED | ObservationPacket.FLAG_POSE_VALID;
     ObservationPacket p = ObservationPacket.decode(build(1, flags));
-    HyperionObservation o = HyperionObservation.from("front", p, 5);
+    OrionObservation o = OrionObservation.from("front", p, 5);
     assertEquals(123456.789012, o.timestampSeconds(), 1e-9);
     assertEquals(0.0095, o.latencySeconds(), 1e-9);
     assertEquals(1.5, o.robotPose().getX(), 1e-12);
@@ -117,7 +117,7 @@ class ObservationPacketTest {
     assertEquals(0.5, o.robotPose2d().getRotation().getRadians(), 1e-9);
     assertEquals(0.6, o.altRobotPose2d().getRotation().getRadians(), 1e-6);
     assertEquals(0.03, o.stdDevs().get(1, 0), 1e-6);
-    HyperionTag tag = o.tags().get(0);
+    OrionTag tag = o.tags().get(0);
     assertEquals(7, tag.id());
     assertTrue(tag.usedInPose());
     assertTrue(tag.inFieldLayout());
@@ -125,8 +125,8 @@ class ObservationPacketTest {
     assertEquals(Math.sqrt(4 + 0.25 + 0.0625), tag.distanceMeters(), 1e-6);
     assertEquals(107.0, tag.corners()[3].getY(), 1e-6);
 
-    HyperionObservation none =
-        HyperionObservation.from("front", ObservationPacket.decode(build(0, 0)), 5);
+    OrionObservation none =
+        OrionObservation.from("front", ObservationPacket.decode(build(0, 0)), 5);
     assertNull(none.robotPose());
     assertNull(none.robotPose2d());
     assertFalse(none.hasTags());

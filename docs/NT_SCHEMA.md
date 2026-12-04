@@ -1,10 +1,10 @@
-# Hyperion Vision — NetworkTables schema (v1)
+# Orion Vision — NetworkTables schema (v1)
 
-The daemon is an NT4 **client** (identity `hyperion-<hostname>`). Server: an explicit host, or
+The daemon is an NT4 **client** (identity `orion-<hostname>`). Server: an explicit host, or
 WPILib's `SetServerTeam` candidate list for the team number (`10.TE.AM.2`, `172.22.11.2`,
 `roboRIO-TEAM-FRC.local` / `.lan` / `.frc-field.local`, `172.26.0.1`, `172.27.0.1`, `172.30.0.1`,
 `robot.local`; see `docs/API.md` Settings), all tried on every reconnect, port 5810. All topics live
-under `/hyperion/`.
+under `/orion/`.
 `<cam>` is the camera's configured nickname (`[a-zA-Z0-9_-]+`).
 
 All timestamps on published values are **capture time in the server time base** (microseconds),
@@ -12,7 +12,7 @@ not publish time. All multi-byte binary fields are little-endian. Units: metres,
 
 ## Coprocessor → robot
 
-### `/hyperion/<cam>/observation` — type `raw`, type string `hyperion.obs.v1`
+### `/orion/<cam>/observation` — type `raw`, type string `orion.obs.v1`
 
 One value per processed frame (also when zero tags are seen, so the robot can tell the camera is
 alive). `sendAll = true`, `keepDuplicates = true`, `periodic = 0.005`, and the client flushes right after
@@ -74,30 +74,30 @@ length does not match or whose version is unknown.
 
 | Topic | Type | Notes |
 |---|---|---|
-| `/hyperion/<cam>/pose` | `struct:Pose3d` (publish the `/.schema/struct:Pose3d` etc. schemas) | field→robot, only when valid; shows directly in AdvantageScope |
-| `/hyperion/<cam>/tag_ids` | `int[]` | |
-| `/hyperion/<cam>/tag_poses` | `struct:Pose3d[]` | field poses of seen tags from the layout, for AdvantageScope |
-| `/hyperion/<cam>/fps` | `double` | 5 Hz |
-| `/hyperion/<cam>/latency_ms` | `double` | capture → publish, 5 Hz |
-| `/hyperion/<cam>/connected` | `boolean` | |
-| `/hyperion/<cam>/recording/frame_index` | `int` | every recorded frame, capture-timestamped |
-| `/hyperion/<cam>/recording/file` | `string` | basename of the current recording, `""` when idle |
-| `/hyperion/status/version` | `string` | |
-| `/hyperion/status/time_sync_rtt_us` | `int` | |
-| `/hyperion/status/cpu_temp_c` | `double` | |
-| `/hyperion/status/heartbeat` | `int` | increments at 1 Hz |
+| `/orion/<cam>/pose` | `struct:Pose3d` (publish the `/.schema/struct:Pose3d` etc. schemas) | field→robot, only when valid; shows directly in AdvantageScope |
+| `/orion/<cam>/tag_ids` | `int[]` | |
+| `/orion/<cam>/tag_poses` | `struct:Pose3d[]` | field poses of seen tags from the layout, for AdvantageScope |
+| `/orion/<cam>/fps` | `double` | 5 Hz |
+| `/orion/<cam>/latency_ms` | `double` | capture → publish, 5 Hz |
+| `/orion/<cam>/connected` | `boolean` | |
+| `/orion/<cam>/recording/frame_index` | `int` | every recorded frame, capture-timestamped |
+| `/orion/<cam>/recording/file` | `string` | basename of the current recording, `""` when idle |
+| `/orion/status/version` | `string` | |
+| `/orion/status/time_sync_rtt_us` | `int` | |
+| `/orion/status/cpu_temp_c` | `double` | |
+| `/orion/status/heartbeat` | `int` | increments at 1 Hz |
 
-## Robot → coprocessor (published by `hyperionlib`)
+## Robot → coprocessor (published by `orionlib`)
 
 | Topic | Type | Notes |
 |---|---|---|
-| `/hyperion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
-| `/hyperion/robot/enabled` | `boolean` | drives auto-record |
-| `/hyperion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown |
-| `/hyperion/robot/alliance` | `string` | `red` / `blue` / `` |
-| `/hyperion/control/record` | `boolean` | manual record request |
-| `/hyperion/<cam>/robot_to_camera` | `double[7]` `{x,y,z,qw,qx,qy,qz}` | optional override of the dashboard-configured transform (lets code be the source of truth) |
-| `/hyperion/control/allowed_tag_ids` | `int[]` | optional tag filter; empty = all |
+| `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
+| `/orion/robot/enabled` | `boolean` | drives auto-record |
+| `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown |
+| `/orion/robot/alliance` | `string` | `red` / `blue` / `` |
+| `/orion/control/record` | `boolean` | manual record request |
+| `/orion/<cam>/robot_to_camera` | `double[7]` `{x,y,z,qw,qx,qy,qz}` | optional override of the dashboard-configured transform (lets code be the source of truth) |
+| `/orion/control/allowed_tag_ids` | `int[]` | optional tag filter; empty = all |
 
 ## Time sync
 
@@ -106,10 +106,10 @@ Standard NT4: binary frame `[-1, 0, <type int>, <client local time µs>]` → se
 On the roboRIO the NT server time **is** FPGA time, so `capture_time_us / 1e6` is directly
 comparable with `Timer.getFPGATimestamp()`.
 
-## Preferred time sync: Hyperion UDP time server (`hyperionlib`)
+## Preferred time sync: Orion UDP time server (`orionlib`)
 
 NT's own ping shares a TCP/WebSocket queue with all other NT traffic, which inflates and skews
-round-trip times. `hyperionlib` therefore runs a tiny UDP responder on the robot, **port 5809**,
+round-trip times. `orionlib` therefore runs a tiny UDP responder on the robot, **port 5809**,
 on its own thread, sent to the host the NT session is connected to (while NT is down: every
 candidate, keeping the first that answers). The daemon uses it whenever it answers and falls back to NT4 time sync
 otherwise (`Status.nt.syncSource` = `"udp"` or `"nt"`). The same min-RTT filter applies to both.
@@ -118,14 +118,14 @@ All fields little-endian.
 
 ```
 Ping  (client → robot, 16 bytes)
-  u8[4] magic        = "HYTS"
+  u8[4] magic        = "ORTS"
   u8    version      = 1
   u8    type         = 1
   u16   reserved     = 0
   i64   client_time_us        client monotonic clock at send
 
 Pong  (robot → client, 32 bytes)
-  u8[4] magic        = "HYTS"
+  u8[4] magic        = "ORTS"
   u8    version      = 1
   u8    type         = 2
   u16   reserved     = 0

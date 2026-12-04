@@ -12,7 +12,7 @@
 #include "pose/field_layout.h"
 #include "pose/geometry.h"
 
-namespace hyperion {
+namespace orion {
 
 constexpr int kMaxTags = 64;
 
@@ -81,4 +81,4 @@ class PoseSolver {
 /// Robot->camera Pose3 from the dashboard's Transform3d (WPILib convention, degrees).
 Pose3 pose_from_transform_cfg(double x, double y, double z, double roll_deg, double pitch_deg, double yaw_deg);
 
-}  // namespace hyperion
+}  // namespace orion

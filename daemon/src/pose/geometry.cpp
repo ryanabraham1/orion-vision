@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace hyperion {
+namespace orion {
 
 // Camera: wpi.x = cv.z (forward), wpi.y = -cv.x (left), wpi.z = -cv.y (up).
 const Mat3 kCvToWpiCam = Mat3::from_rows({0, 0, 1}, {-1, 0, 0}, {0, -1, 0});
@@ -144,4 +144,4 @@ double rotation_angle_between(const Mat3& a, const Mat3& b) {
   return std::acos(c);
 }
 
-}  // namespace hyperion
+}  // namespace orion

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 struct NetInterface {
   std::string name, mac, operstate;        // operstate: "up" | "down" | "unknown" …
@@ -56,4 +56,4 @@ std::string hostname();
 long rss_kb();
 int open_fd_count();
 
-}  // namespace hyperion
+}  // namespace orion

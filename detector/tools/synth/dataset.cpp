@@ -5,10 +5,10 @@
 #include <cstdio>
 #include <cstring>
 
-#include "hyperion/tag_family.h"
+#include "orion/tag_family.h"
 #include "prng.h"
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 const char* scenario_name(Scenario s) {
   static const char* n[] = {"clean", "noise", "defocus", "motion", "low_exposure",
@@ -469,4 +469,4 @@ bool read_gt(const char* path, Frame& f) {
   return true;
 }
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 class RollingStat {
  public:
@@ -49,4 +49,4 @@ class RateMeter {
   std::atomic<uint64_t> n_{0};
 };
 
-}  // namespace hyperion
+}  // namespace orion

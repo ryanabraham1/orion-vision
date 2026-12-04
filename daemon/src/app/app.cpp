@@ -12,10 +12,10 @@
 #include "core/log.h"
 #include "core/threads.h"
 #include "core/time.h"
-#include "hyperion/detector.h"
-#include "hyperion_version.h"
+#include "orion/detector.h"
+#include "orion_version.h"
 
-namespace hyperion {
+namespace orion {
 
 // ---- event bus -----------------------------------------------------------------------------------
 
@@ -86,10 +86,10 @@ bool App::start(std::string& err) {
   recorder_->recover();
 
   Settings s = config_->settings();
-  std::string name = "hyperion-" + (s.hostname.empty() ? hostname() : s.hostname);
+  std::string name = "orion-" + (s.hostname.empty() ? hostname() : s.hostname);
   nt_ = std::make_unique<Nt4Client>(clock_, name);
-  hnt_ = std::make_unique<HyperionNt>(*nt_, clock_);
-  hnt_->setup(HYPERION_VERSION);
+  hnt_ = std::make_unique<OrionNt>(*nt_, clock_);
+  hnt_->setup(ORION_VERSION);
   udp_ = std::make_unique<UdpTimeClient>(clock_);
   // UDP time sync follows the host the NT session is connected to.
   nt_->on_link([this](const std::string& addr) { udp_->set_preferred(addr); });
@@ -103,7 +103,7 @@ bool App::start(std::string& err) {
     last_sys_ = si;
   }
   status_th_ = std::thread([this] { status_loop(); });
-  log::info("hyperiond {} ({}) started; data dir {}; detector SIMD {}", HYPERION_VERSION, HYPERION_GIT_SHA, d,
+  log::info("oriond {} ({}) started; data dir {}; detector SIMD {}", ORION_VERSION, ORION_GIT_SHA, d,
             Detector::simd_backend());
   return true;
 }
@@ -156,10 +156,10 @@ void App::apply_settings(bool reload_layout) {
       mode = "team-test";
     }
   }
-  // settings.hostname is the device name: it sets the NT client identity hyperion-<name> (applied
+  // settings.hostname is the device name: it sets the NT client identity orion-<name> (applied
   // live, reconnecting). The OS hostname (status.hostname) is not changed: that needs root and
   // belongs to the OS image.
-  nt_->set_name("hyperion-" + (s.hostname.empty() ? hostname() : s.hostname));
+  nt_->set_name("orion-" + (s.hostname.empty() ? hostname() : s.hostname));
   std::string target_key = mode;
   for (const auto& t : targets) target_key += " " + t.str();
   if (target_key != nt_target_) {
@@ -174,7 +174,7 @@ void App::apply_settings(bool reload_layout) {
     nt_->set_targets(targets, mode);
     // Test-only override of the UDP time-server port (the spec port is 5809).
     int udp_port = 5809;
-    if (const char* e = std::getenv("HYPERION_TIMESYNC_PORT")) udp_port = std::clamp(std::atoi(e), 1, 65535);
+    if (const char* e = std::getenv("ORION_TIMESYNC_PORT")) udp_port = std::clamp(std::atoi(e), 1, 65535);
     std::vector<std::string> hosts;
     for (const auto& t : targets) hosts.push_back(t.host);
     udp_->set_hosts(hosts, udp_port);
@@ -374,8 +374,8 @@ json App::status_json() {
                    {"speedMbps", n.speed_mbps ? json(*n.speed_mbps) : json(nullptr)},
                    {"ipv4", n.ipv4}, {"ipv6", n.ipv6}});
   json j = {
-      {"version", HYPERION_VERSION},
-      {"gitSha", HYPERION_GIT_SHA},
+      {"version", ORION_VERSION},
+      {"gitSha", ORION_GIT_SHA},
       {"hostname", hostname()},
       {"uptimeS", double(mono_us() - started_us_) / 1e6},
       {"simdBackend", Detector::simd_backend()},
@@ -675,4 +675,4 @@ void App::status_loop() {
   }
 }
 
-}  // namespace hyperion
+}  // namespace orion

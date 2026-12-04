@@ -1,20 +1,20 @@
 # Third-party code in `detector/`
 
-The detector library (`libhyperion_detect`) links no third-party library other than the
+The detector library (`liborion_detect`) links no third-party library other than the
 vendored AprilTag sources below and the C/C++ runtime + pthreads. It does **not** depend on
 OpenCV. No GPL / LGPL code is included or linked.
 
 | Component | Where | Version | Licence | Used by |
 |---|---|---|---|---|
 | AprilTag 3 (AprilRobotics/apriltag) | `third_party/apriltag/` | v3.4.5, commit `94be783968e5091bcc9972c72c84fd63efce2935` | BSD 2-Clause (`third_party/apriltag/LICENSE.md`) | Reference backend (built unmodified); tag-family code tables used by both backends |
-| libjpeg-turbo | not vendored; found via CMake (`.deps/host`, `.deps/arm64`) | as installed | IJG + BSD-3-Clause + zlib | **Test/eval tools only** (`hyperion_synth`: JPEG degradation of synthetic frames). Optional; never linked into the library |
+| libjpeg-turbo | not vendored; found via CMake (`.deps/host`, `.deps/arm64`) | as installed | IJG + BSD-3-Clause + zlib | **Test/eval tools only** (`orion_synth`: JPEG degradation of synthetic frames). Optional; never linked into the library |
 
 ## AprilTag
 
 `third_party/apriltag/VERSION` lists the subset kept (core detector, tag36h11 / tag16h5 /
 tag25h9, `common/`). The files are byte-identical to upstream; nothing is patched. For
 platform-independent results, the reference-backend target force-includes our own header
-`src/portable_libm/upstream_libm.h` (`-include`, C sources of `hyperion_apriltag_upstream` only),
+`src/portable_libm/upstream_libm.h` (`-include`, C sources of `orion_apriltag_upstream` only),
 which redirects `atan2f / sinf / cosf / atan2 / sin / cos / exp` to `src/detmath.h` via macros;
 the upstream files themselves are unchanged (verify with a diff against the commit above). The fast
 backend (`src/fast/`) is our own code. Where it re-implements upstream algorithms

@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion::fs {
+namespace orion::fs {
 
 /// Write `data` to `path` atomically: temp file in the same dir + fsync + rename + dir fsync.
 /// On any failure the previous file is untouched and `err` says why.
@@ -33,4 +33,4 @@ bool safe_component(const std::string& name);
 /// Remove temp files (`*.tmp.*`) left behind by an interrupted atomic_write in `dir`.
 void cleanup_temp_files(const std::string& dir);
 
-}  // namespace hyperion::fs
+}  // namespace orion::fs

@@ -9,11 +9,11 @@
 #include "core/fs.h"
 #include "pipeline/calibration_service.h"
 
-using namespace hyperion;
+using namespace orion;
 
 namespace {
 std::string tmpdir(const char* tag) {
-  std::string d = std::filesystem::temp_directory_path().string() + "/hyperion-test-" + tag + "-" + std::to_string(getpid());
+  std::string d = std::filesystem::temp_directory_path().string() + "/orion-test-" + tag + "-" + std::to_string(getpid());
   fs::remove_tree(d);
   fs::mkdirs(d);
   return d;
@@ -140,7 +140,7 @@ TEST_CASE("calibration import: native, PhotonVision and calibdb formats; invalid
   Calibration c = parse_calibration_upload(native, "cam0");
   CHECK(c.width == 1600);
   CHECK(c.K[0] == 1150);
-  CHECK(c.source == "hyperion");
+  CHECK(c.source == "orion");
   json j = calibration_to_json(c);
   CHECK(j["fovDeg"]["horizontal"].get<double>() == doctest::Approx(2 * std::atan(800.0 / 1150) * 180 / M_PI));
 

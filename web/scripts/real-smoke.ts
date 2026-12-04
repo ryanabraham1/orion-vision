@@ -1,11 +1,11 @@
-// Smoke test of the built dashboard against a REAL hyperiond (synthetic cameras), not the mock.
-//   HYPERION_URL=http://127.0.0.1:5872 tsx scripts/real-smoke.ts [outdir]
+// Smoke test of the built dashboard against a REAL oriond (synthetic cameras), not the mock.
+//   ORION_URL=http://127.0.0.1:5872 tsx scripts/real-smoke.ts [outdir]
 // Drives the UI through Chromium and reports console/page errors and failed requests.
 import { chromium } from 'playwright-core';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const BASE = process.env.HYPERION_URL ?? 'http://127.0.0.1:5800';
+const BASE = process.env.ORION_URL ?? 'http://127.0.0.1:5800';
 const OUT = resolve(process.argv[2] ?? 'screenshots/real');
 mkdirSync(OUT, { recursive: true });
 const chrome = process.env.CHROME_PATH ?? (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined);

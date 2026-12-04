@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -12,17 +12,17 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import org.junit.jupiter.api.Test;
 
-class HyperionTimeServerTest {
+class OrionTimeServerTest {
   @Test
   void answersPingsAndIgnoresGarbage() throws Exception {
-    HyperionTimeServer server = new HyperionTimeServer(0, () -> 987_654_321L);
+    OrionTimeServer server = new OrionTimeServer(0, () -> 987_654_321L);
     try (DatagramSocket client = new DatagramSocket()) {
       client.setSoTimeout(500);
       InetAddress lo = InetAddress.getLoopbackAddress();
 
       byte[] ping = new byte[16];
       ByteBuffer.wrap(ping).order(ByteOrder.LITTLE_ENDIAN)
-          .put(HyperionTimeServer.MAGIC).put((byte) 1).put((byte) 1).putShort((short) 0)
+          .put(OrionTimeServer.MAGIC).put((byte) 1).put((byte) 1).putShort((short) 0)
           .putLong(42_000_000_123L);
       client.send(new DatagramPacket(ping, ping.length, lo, server.port()));
 
@@ -33,7 +33,7 @@ class HyperionTimeServerTest {
       ByteBuffer b = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
       byte[] magic = new byte[4];
       b.get(magic);
-      assertArrayEquals(HyperionTimeServer.MAGIC, magic);
+      assertArrayEquals(OrionTimeServer.MAGIC, magic);
       assertEquals(1, b.get());
       assertEquals(2, b.get());
       b.getShort();

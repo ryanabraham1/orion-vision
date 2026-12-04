@@ -1,4 +1,4 @@
-"""Shared helpers for the hyperiond end-to-end and fault-injection suites.
+"""Shared helpers for the oriond end-to-end and fault-injection suites.
 
 Everything here drives the real binary: a Daemon process, a pyntcore NT4 server playing the
 robot, a UDP time responder implementing docs/NT_SCHEMA.md "Preferred time sync", a TCP proxy
@@ -56,7 +56,7 @@ def wait_for(fn, timeout=10.0, interval=0.05, what="condition"):
 class Daemon:
     def __init__(self, binary, data_dir=None, port=None, fault=False, env=None, log_level="info", extra=()):
         self.binary = binary
-        self.data_dir = data_dir or tempfile.mkdtemp(prefix="hyperion-e2e-")
+        self.data_dir = data_dir or tempfile.mkdtemp(prefix="orion-e2e-")
         self.port = port or free_port()
         self.fault_injection = fault
         self.env = dict(os.environ, **(env or {}))
@@ -219,7 +219,7 @@ class Sse:
 
 # ---------------------------------------------------------------------------------------------
 class UdpTimeServer:
-    """Python twin of robotlib HyperionTimeServer (docs/NT_SCHEMA.md "Preferred time sync")."""
+    """Python twin of robotlib OrionTimeServer (docs/NT_SCHEMA.md "Preferred time sync")."""
 
     def __init__(self, clock_us, port=0, epoch=None, host="127.0.0.1"):
         self.clock_us = clock_us
@@ -246,16 +246,16 @@ class UdpTimeServer:
             except OSError:
                 break
             now = self.clock_us()
-            if len(data) != 16 or data[:4] != b"HYTS" or data[4] != 1 or data[5] != 1:
+            if len(data) != 16 or data[:4] != b"ORTS" or data[4] != 1 or data[5] != 1:
                 continue
             self.pings += 1
             if self.drop:
                 continue
             client_t = struct.unpack_from("<q", data, 8)[0]
             if self.malformed:
-                out = b"HYTS" + bytes([1, 2, 0, 0]) + os.urandom(24)
+                out = b"ORTS" + bytes([1, 2, 0, 0]) + os.urandom(24)
             else:
-                out = b"HYTS" + bytes([1, 2, 0, 0]) + struct.pack("<qqII", client_t, now, self.epoch, 0)
+                out = b"ORTS" + bytes([1, 2, 0, 0]) + struct.pack("<qqII", client_t, now, self.epoch, 0)
             if self.delay_s:
                 threading.Timer(self.delay_s, lambda o=out, a=addr: self._send(o, a)).start()
             else:
@@ -304,7 +304,7 @@ class NtServer:
     def connections(self):
         return self.inst.getConnections()
 
-    def raw_sub(self, topic, typestr="hyperion.obs.v1"):
+    def raw_sub(self, topic, typestr="orion.obs.v1"):
         t = self.inst.getRawTopic(topic)
         sub = t.subscribe(typestr, b"", self.ntcore.PubSubOptions(sendAll=True, keepDuplicates=True, pollStorage=2000))
         self._subs[f"{topic}#{len(self._subs)}"] = sub

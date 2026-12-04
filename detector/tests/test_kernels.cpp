@@ -7,7 +7,7 @@
 #include "check.h"
 #include "fast/kernels.h"
 
-using namespace hyperion::detail;
+using namespace orion::detail;
 
 static void check_set(const Kernels& k, const Kernels& ref, std::mt19937_64& rng) {
   std::printf("checking %s against %s\n", k.name, ref.name);
@@ -78,7 +78,7 @@ int main() {
   }
   std::printf("best kernels: %s, %d SIMD set(s) checked\n", best_kernels().name, checked);
 #if defined(__aarch64__) || defined(__x86_64__)
-#ifndef HYPERION_DETECTOR_FORCE_SCALAR
+#ifndef ORION_DETECTOR_FORCE_SCALAR
   CHECK_MSG(checked == 1, "expected a SIMD kernel set on this architecture");
 #endif
 #endif

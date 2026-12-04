@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hyperiond fault-injection suite.
+"""oriond fault-injection suite.
 
 Drives the real binary started with --enable-fault-injection (test-only FaultSource wrapper around
 every camera source, storage hooks, /api/v1/debug/fault) against a pyntcore NT4 server, the Python
@@ -8,7 +8,7 @@ UDP time responder and a TCP proxy for network faults. Every scenario prints PAS
 Groups: camera, NT, storage, power loss (kill -9), load (CPU hog, slow / many clients, soak),
 API abuse, pose sanity.
 
-    .deps/py/venv/bin/python daemon/tests/faults.py --binary build/daemon-host/daemon/hyperiond
+    .deps/py/venv/bin/python daemon/tests/faults.py --binary build/daemon-host/daemon/oriond
     ... --only nt.          run the scenarios whose name contains "nt."
     ... --soak-seconds 60   shorter soak (default 600 = the required 10 minutes)
 """
@@ -59,7 +59,7 @@ class Rig:
         self.proxy = TcpProxy(self.nt.port) if (proxy and nt) else None
         data = os.path.join(work, name)
         os.makedirs(data, exist_ok=True)
-        self.d = Daemon(binary, data, fault=fault, env={"HYPERION_TIMESYNC_PORT": str(self.udp_port)})
+        self.d = Daemon(binary, data, fault=fault, env={"ORION_TIMESYNC_PORT": str(self.udp_port)})
         self.d.start()
         if nt_port is None and self.nt:
             nt_port = self.proxy.port if self.proxy else self.nt.port
@@ -80,11 +80,11 @@ class Rig:
             self.d.calibrate_from_truth(cam)
         self.nicks[cam] = nick
         if self.nt:
-            self.subs[cam] = self.nt.raw_sub(f"/hyperion/{nick}/observation")
+            self.subs[cam] = self.nt.raw_sub(f"/orion/{nick}/observation")
 
     def resubscribe(self):
         for cam, nick in self.nicks.items():
-            self.subs[cam] = self.nt.raw_sub(f"/hyperion/{nick}/observation")
+            self.subs[cam] = self.nt.raw_sub(f"/orion/{nick}/observation")
 
     def collect(self, cam, seconds):
         sub = self.subs[cam]
@@ -394,7 +394,7 @@ def cam_identity(rig):
     d = rig.d
     cfg = d.get("/cameras/cam0").json()["config"]
     name0 = cfg["lastDevice"]["name"]
-    check(name0.startswith("Hyperion synthetic"), f"first-seen identity was recorded ({cfg['lastDevice']})")
+    check(name0.startswith("Orion synthetic"), f"first-seen identity was recorded ({cfg['lastDevice']})")
 
     def reconnect():
         d.fault(camera="cam0", unplugged=True)
@@ -444,7 +444,7 @@ def nt_absent(binary, work):
         t0 = time.time()
         rig.wait_synced("nt", 20)
         t_conn = time.time() - t0
-        rig.subs["cam0"] = nt.raw_sub("/hyperion/front/observation")
+        rig.subs["cam0"] = nt.raw_sub("/orion/front/observation")
         rig.nicks["cam0"] = "front"
         time.sleep(1.0)
         st = audit(rig, "cam0", rig.collect("cam0", 2.0), min_obs=90)
@@ -468,7 +468,7 @@ class DiscoveryRig:
         self.udp_port = free_port(socket.SOCK_DGRAM)
         data = os.path.join(work, name)
         os.makedirs(data, exist_ok=True)
-        self.d = Daemon(binary, data, fault=True, env={"HYPERION_TIMESYNC_PORT": str(self.udp_port)})
+        self.d = Daemon(binary, data, fault=True, env={"ORION_TIMESYNC_PORT": str(self.udp_port)})
         self.d.start()
         self.nt = {}      # host -> NtServer
         self.udp = {}     # host -> UdpTimeServer
@@ -828,10 +828,10 @@ def nt_malformed(rig):
     out.append("framing garbage: reconnected")
     # c) wrong types / sizes / NaN on robot -> coprocessor topics
     inst, opts = rig.nt.inst, rig.nt.ntcore.PubSubOptions(sendAll=True)
-    pubs = [inst.getStringTopic("/hyperion/robot/enabled").publish(opts),
-            inst.getDoubleTopic("/hyperion/robot/match").publish(opts),
-            inst.getStringTopic("/hyperion/control/allowed_tag_ids").publish(opts),
-            inst.getDoubleArrayTopic("/hyperion/robot/heading").publish(opts)]
+    pubs = [inst.getStringTopic("/orion/robot/enabled").publish(opts),
+            inst.getDoubleTopic("/orion/robot/match").publish(opts),
+            inst.getStringTopic("/orion/control/allowed_tag_ids").publish(opts),
+            inst.getDoubleArrayTopic("/orion/robot/heading").publish(opts)]
     pubs[0].set("yes")
     pubs[1].set(42.0)
     pubs[2].set("1,2,3")
@@ -961,7 +961,7 @@ def pose_heading(rig):
     d = rig.d
     truth = d.truth("cam0")
     inst = rig.nt.inst
-    pub = inst.getDoubleArrayTopic("/hyperion/robot/heading").publish(rig.nt.ntcore.PubSubOptions(sendAll=True))
+    pub = inst.getDoubleArrayTopic("/orion/robot/heading").publish(rig.nt.ntcore.PubSubOptions(sendAll=True))
     bias = [0.0]
     stop = threading.Event()
     off = rig.nt.offset_from_mono()
@@ -1233,7 +1233,7 @@ def kill_during_config_save(binary, work, iterations=12):
     data = os.path.join(work, "kill-config")
     os.makedirs(data)
     d = Daemon(binary, data)
-    written = {"hyperion"}
+    written = {"orion"}
     rnd = random.Random(7)
     for it in range(iterations):
         d.start()
@@ -1661,13 +1661,13 @@ def api_abuse(binary, work):
 # =============================================================================================
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", default=os.path.join(os.path.dirname(__file__), "../../build/daemon-host/daemon/hyperiond"))
+    ap.add_argument("--binary", default=os.path.join(os.path.dirname(__file__), "../../build/daemon-host/daemon/oriond"))
     ap.add_argument("--soak-seconds", type=int, default=600)
     ap.add_argument("--only", default="", help="comma-separated substrings of scenario names to run")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
     binary = os.path.abspath(args.binary)
-    work = tempfile.mkdtemp(prefix="hyperion-faults-")
+    work = tempfile.mkdtemp(prefix="orion-faults-")
     only = [x for x in args.only.split(",") if x]
 
     def want(name):

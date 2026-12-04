@@ -5,7 +5,7 @@
 #include <cmath>
 #include <format>
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -294,4 +294,4 @@ void deep_merge(json& target, const json& patch) {
   }
 }
 
-}  // namespace hyperion
+}  // namespace orion

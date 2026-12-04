@@ -10,7 +10,7 @@
 #include "config/types.h"
 #include "pose/geometry.h"
 
-namespace hyperion {
+namespace orion {
 
 struct FieldTag {
   int id;
@@ -56,4 +56,4 @@ class FieldLayoutStore {
   std::map<std::string, FieldLayout> layouts_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

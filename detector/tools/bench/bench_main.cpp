@@ -1,4 +1,4 @@
-// hyperion-bench: detector latency benchmark (ships in the Pi package).
+// orion-bench: detector latency benchmark (ships in the Pi package).
 //
 // Renders (or loads) a set of frames, runs detect() repeatedly and prints per-stage latency
 // percentiles, throughput, and — unless --no-compare — the same for the reference backend with an
@@ -21,10 +21,10 @@
 #include "../eval/config_opts.h"
 #include "dataset.h"
 #include "eval.h"
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
-using namespace hyperion;
-using namespace hyperion::synth;
+using namespace orion;
+using namespace orion::synth;
 
 namespace {
 
@@ -46,12 +46,12 @@ struct Opts {
 
 void usage() {
   std::printf(
-      "hyperion-bench — AprilTag detector benchmark\n\n"
+      "orion-bench — AprilTag detector benchmark\n\n"
       "  --threads N          worker threads inside one detect() call (default 1)\n"
       "  --backend B          fast | reference (default fast)\n"
       "  --width W --height H frame size (default 1600x1200; ThriftyCam native is 1600x1304)\n"
       "  --scene S            typical | clutter | far | empty (default typical)\n"
-      "  --dataset DIR        use frames from a hyperion-dataset directory instead of --scene\n"
+      "  --dataset DIR        use frames from a orion-dataset directory instead of --scene\n"
       "  --frames N           timed detect() calls (default 300), cycling over --distinct frames\n"
       "  --distinct N         distinct frames rendered (default 24)\n"
       "  --warmup N           untimed calls first (default 20)\n"
@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
   }
   if (!o.pin.empty()) pin_self(o.pin[0]);
 
-  std::printf("hyperion-bench  simd=%s  hw threads=%u\n", Detector::simd_backend(), std::thread::hardware_concurrency());
+  std::printf("orion-bench  simd=%s  hw threads=%u\n", Detector::simd_backend(), std::thread::hardware_concurrency());
   std::vector<Frame> frames(static_cast<size_t>(o.distinct));
   if (!o.dataset.empty()) {
     for (int i = 0; i < o.distinct; ++i) {

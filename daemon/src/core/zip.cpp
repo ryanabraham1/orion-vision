@@ -4,7 +4,7 @@
 
 #include "miniz.h"
 
-namespace hyperion::zip {
+namespace orion::zip {
 
 bool write(const std::vector<Entry>& entries, std::string& out, int level, std::string* err) {
   mz_zip_archive z;
@@ -78,4 +78,4 @@ bool read(const std::string& archive, std::map<std::string, std::string>& out, s
   return ok;
 }
 
-}  // namespace hyperion::zip
+}  // namespace orion::zip

@@ -11,7 +11,7 @@ namespace httplib {
 class Server;
 }
 
-namespace hyperion {
+namespace orion {
 
 class App;
 
@@ -36,4 +36,4 @@ class HttpServer {
   std::mutex rmw_;   // serialises read-modify-write config updates (concurrent PUTs)
 };
 
-}  // namespace hyperion
+}  // namespace orion

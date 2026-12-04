@@ -6,7 +6,7 @@
 #include "decode/jpeg.h"
 #include "decode/yuv.h"
 
-using namespace hyperion;
+using namespace orion;
 
 TEST_CASE("yuyv/uyvy -> gray (SIMD path matches scalar reference)") {
   for (int w : {2, 14, 16, 30, 32, 66, 1600}) {

@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace hyperion {
+namespace orion {
 
 CameraModel CameraModel::from(const std::vector<double>& K, const std::vector<double>& dist, int w, int h) {
   CameraModel m;
@@ -56,4 +56,4 @@ void CameraModel::undistort_normalized(double u, double v, double& xn, double& y
   yn = y;
 }
 
-}  // namespace hyperion
+}  // namespace orion

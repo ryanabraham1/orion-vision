@@ -9,7 +9,7 @@
 #include <cerrno>
 #include <cstring>
 
-namespace hyperion::v4l2 {
+namespace orion::v4l2 {
 
 static std::string errstr(const char* what) { return std::string(what) + ": " + std::strerror(errno); }
 
@@ -287,4 +287,4 @@ int Device::wait(int timeout_ms) {
   return 1;
 }
 
-}  // namespace hyperion::v4l2
+}  // namespace orion::v4l2

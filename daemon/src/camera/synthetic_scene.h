@@ -6,12 +6,12 @@
 #include <string>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 #include "pose/camera_model.h"
 #include "pose/field_layout.h"
 #include "pose/geometry.h"
 
-namespace hyperion {
+namespace orion {
 
 struct SceneParams {
   std::string scene = "field";    // field | static | far | empty
@@ -42,4 +42,4 @@ std::vector<uint8_t> make_background(int width, int height, uint32_t seed);
 void render_single_tag(int id, double tag_size, const CameraModel& cam, const Pose3& cam_T_tag,
                        std::vector<uint8_t>& out, int supersample = 4);
 
-}  // namespace hyperion
+}  // namespace orion

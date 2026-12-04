@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 
-namespace hyperion {
+namespace orion {
 
 int64_t TimeSyncFilter::min_rtt_us() const {
   int64_t m = INT64_MAX;
@@ -151,4 +151,4 @@ TimeSyncFilter::Result TimeSyncFilter::add(const SyncSample& s) {
   return Result::Accepted;
 }
 
-}  // namespace hyperion
+}  // namespace orion

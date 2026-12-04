@@ -4,7 +4,7 @@
 #include "core/log.h"
 
 int main(int argc, char** argv) {
-  hyperion::log::set_level(hyperion::LogLevel::Error);
+  orion::log::set_level(orion::LogLevel::Error);
   doctest::Context ctx;
   ctx.applyCommandLine(argc, argv);
   return ctx.run();

@@ -5,10 +5,10 @@
 #include <random>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 #include "synth.h"
 
-namespace hyperion::test {
+namespace orion::test {
 
 struct Scene {
   synth::Gray8 img;
@@ -71,4 +71,4 @@ inline void match(const std::vector<Detection>& dets, const std::vector<synth::T
   }
 }
 
-}  // namespace hyperion::test
+}  // namespace orion::test

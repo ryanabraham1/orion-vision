@@ -6,11 +6,11 @@
 #include <memory>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 #include "fast/kernels.h"
 #include "tag_family_internal.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 /// Gray image view used internally (no ownership).
 struct Img {
@@ -191,4 +191,4 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
 /// Additional sub-pixel corner refinement on a decoded detection (OpenCV convention in and out).
 void subpixel_refine_detection(const Img& full, const FamilyInfo& fam, Detection& det);
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

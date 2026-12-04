@@ -10,11 +10,11 @@
 #include "decode/jpeg.h"
 #include "record/mkv_writer.h"
 
-using namespace hyperion;
+using namespace orion;
 
 namespace {
 std::string tmpdir(const char* tag) {
-  std::string d = std::filesystem::temp_directory_path().string() + "/hyperion-rec-" + tag + "-" + std::to_string(getpid());
+  std::string d = std::filesystem::temp_directory_path().string() + "/orion-rec-" + tag + "-" + std::to_string(getpid());
   fs::remove_tree(d);
   fs::mkdirs(d);
   return d;

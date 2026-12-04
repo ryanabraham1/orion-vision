@@ -1,6 +1,6 @@
-# Hyperion Vision — HTTP API (v1)
+# Orion Vision — HTTP API (v1)
 
-Contract between `hyperiond` and the dashboard. Base path `/api/v1`. JSON everywhere
+Contract between `oriond` and the dashboard. Base path `/api/v1`. JSON everywhere
 (`application/json`, UTF-8, camelCase keys). Default port **5800**. No authentication (robot
 network only). Errors: non-2xx with `{"error": {"code": "string", "message": "human text"}}`.
 Anything not under `/api/` serves the embedded dashboard (SPA fallback to `index.html` for paths
@@ -187,7 +187,7 @@ type Settings = {
                                           // decimal ("10.02.54.2" -> "10.2.54.2", never octal) and a
                                           // default ":5810" is dropped. Malformed values (bad octet or
                                           // port, invalid host name characters, unbracketed IPv6) -> 400.
-  hostname: string;                       // device name: NT client identity `hyperion-<hostname>` (applied
+  hostname: string;                       // device name: NT client identity `orion-<hostname>` (applied
                                           // immediately, NT reconnects). It does NOT change the OS hostname
                                           // (Status.hostname), which needs root and is set by the OS image.
   fieldLayout: string;                    // name of the active layout
@@ -213,7 +213,7 @@ type Recording = {
            // additive, from the sidecar / index (no sidecar fetch needed):
            startMonoUs: number | null; startServerUs: number | null; startSynced: boolean;
            videoStartServerUs: number | null;   // robot (log) time of video time 0, from the first TIME_SYNCED
-                                                // frame; null if no frame was synced (see tools/hyperion-sync)
+                                                // frame; null if no frame was synced (see tools/orion-sync)
          }[];
 };
 
@@ -238,7 +238,7 @@ type Calibration = {
   distCoeffs: number[];        // 5, 8 or 14 (OpenCV order)
   rmsErrorPx: number; perViewErrorsPx: number[]; numViews: number;
   fovDeg: { horizontal: number; vertical: number; diagonal: number };
-  board: CalibrationBoard | null; source: "hyperion" | "import";
+  board: CalibrationBoard | null; source: "orion" | "import";
 };
 
 type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; fieldWidthM: number;

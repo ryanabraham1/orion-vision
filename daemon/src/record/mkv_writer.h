@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 class MkvWriter {
  public:
@@ -48,4 +48,4 @@ class MkvWriter {
   std::vector<uint8_t> hdr_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

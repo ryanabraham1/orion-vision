@@ -339,7 +339,7 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
   const base = `http://127.0.0.1:${mock.port}`;
   const ctx = await browser.newContext({ viewport: { width, height: width < 768 ? 800 : 900 }, colorScheme: theme, hasTouch: width < 768 });
   await ctx.addInitScript('window.__name = (f) => f;'); // tsx's keepNames helper, needed inside page.evaluate
-  await ctx.addInitScript((t) => localStorage.setItem('hyperion.theme', t), theme);
+  await ctx.addInitScript((t) => localStorage.setItem('orion.theme', t), theme);
   const page = await ctx.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -677,7 +677,7 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
   const base = `http://127.0.0.1:${mock.port}`;
   const ctx = await browser.newContext({ viewport: { width, height: width < 768 ? 800 : 900 }, colorScheme: theme, hasTouch: width < 768 });
   await ctx.addInitScript('window.__name = (f) => f;');
-  await ctx.addInitScript((t) => localStorage.setItem('hyperion.theme', t), theme);
+  await ctx.addInitScript((t) => localStorage.setItem('orion.theme', t), theme);
   const page = await ctx.newPage();
   const p: Pg = { page, ctx, mock, base, width, label: '' };
   const phone = width < 900;
@@ -866,7 +866,7 @@ async function main() {
       const mock = await startMockServer({ port: 0, staticDir: DIST, root: true });
       const tctx = await browser.newContext({ colorScheme: theme });
       await tctx.addInitScript('window.__name = (f) => f;');
-      await tctx.addInitScript((t) => localStorage.setItem('hyperion.theme', t), theme);
+      await tctx.addInitScript((t) => localStorage.setItem('orion.theme', t), theme);
       const tp = await tctx.newPage();
       await tp.goto(`http://127.0.0.1:${mock.port}/#/`);
       await tp.waitForSelector('.cam-card');

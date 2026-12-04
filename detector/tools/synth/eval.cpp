@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 namespace {
 bool inside(const double q[4][2], double x, double y) {
@@ -103,4 +103,4 @@ double percentile(std::vector<double> e, double p) {
   return e[k];
 }
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

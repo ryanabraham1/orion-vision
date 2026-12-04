@@ -130,7 +130,7 @@ function LogViewer() {
   }, [shown, follow]);
   const [download, dl] = useAction(async () => {
     const r = await api.logs(2000);
-    saveText(r.lines, 'hyperion-logs.txt');
+    saveText(r.lines, 'orion-logs.txt');
   });
   return (
     <Card title="Logs" stack live>
@@ -410,7 +410,7 @@ export default function SettingsPage() {
                   <div className="t">Export settings</div>
                   <div className="small muted">Save all settings, camera setups and calibrations to a file.</div>
                 </div>
-                <LinkButton href={urls.exportConfig()} download="hyperion-config.zip" needsDaemon>
+                <LinkButton href={urls.exportConfig()} download="orion-config.zip" needsDaemon>
                   Export
                 </LinkButton>
               </div>

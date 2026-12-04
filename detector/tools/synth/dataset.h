@@ -7,7 +7,7 @@
 
 #include "synth.h"
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 enum class Scenario : int {
   Clean = 0,
@@ -52,4 +52,4 @@ bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, in
 bool write_gt(const char* path, const Frame& f);
 bool read_gt(const char* path, Frame& f);
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

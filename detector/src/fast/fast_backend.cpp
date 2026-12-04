@@ -25,7 +25,7 @@
 #include "fast/pipeline.h"
 #include "fast/thread_pool.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 namespace {
 
@@ -459,4 +459,4 @@ class FastBackend final : public Backend {
 
 std::unique_ptr<Backend> make_fast_backend() { return std::make_unique<FastBackend>(); }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

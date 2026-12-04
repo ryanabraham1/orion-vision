@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace hyperion::msgpack {
+namespace orion::msgpack {
 
 /// Appends to a caller-owned buffer (capacity reused; no allocation once warm).
 class Writer {
@@ -62,4 +62,4 @@ class Reader {
   bool ok_ = true;
 };
 
-}  // namespace hyperion::msgpack
+}  // namespace orion::msgpack

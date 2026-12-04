@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Robot end-to-end test: hyperiond against a real robot program built on robotlib + WPILib.
+"""Robot end-to-end test: oriond against a real robot program built on robotlib + WPILib.
 
-robot_sim (C++, robotlib's HyperionRobotState + HyperionCamera, real ntcore) is the NT server and
-the UDP time server, as robot code on a roboRIO / SystemCore is. hyperiond runs a synthetic camera
+robot_sim (C++, robotlib's OrionRobotState + OrionCamera, real ntcore) is the NT server and
+the UDP time server, as robot code on a roboRIO / SystemCore is. oriond runs a synthetic camera
 with known ground truth. Built and run once per WPILib generation (2026.2.2 and 2027 alpha).
 
-Checks, all on what robot code receives through HyperionCamera::ReadAll():
+Checks, all on what robot code receives through OrionCamera::ReadAll():
   * observations arrive, valid, accepted by the default filter, time-synced via UDP
     (status syncSource == "udp"), capture timestamps in robot time within tolerance of the truth;
   * robot_to_camera: the daemon's dashboard transform is deliberately wrong (camera rendered with
@@ -16,7 +16,7 @@ Checks, all on what robot code receives through HyperionCamera::ReadAll():
     SetMatch(), and stops it on SetEnabled(false);
   * robotlib's counters: pings answered, no malformed packets.
 
-    .deps/py/venv/bin/python daemon/tests/robot_e2e/run.py --binary build/daemon-host/daemon/hyperiond
+    .deps/py/venv/bin/python daemon/tests/robot_e2e/run.py --binary build/daemon-host/daemon/oriond
     ... --gen 2027                 one generation only (default: 2026 and 2027)
 Exit 77 (ctest skip) if no WPILib is downloaded.
 """
@@ -155,9 +155,9 @@ def run_generation(gen, binary, keep, R):
     if b.returncode != 0:
         R.add(f"robot-e2e.wpilib{gen}", "fail", "build failed:\n" + b.stderr[-3000:])
         return False
-    work = tempfile.mkdtemp(prefix=f"hyperion-robot-e2e-{gen}-")
+    work = tempfile.mkdtemp(prefix=f"orion-robot-e2e-{gen}-")
     robot = Robot(exe, free_port())
-    d = Daemon(binary, os.path.join(work, "data"), env={"HYPERION_TIMESYNC_PORT": str(robot.hello["udpPort"])})
+    d = Daemon(binary, os.path.join(work, "data"), env={"ORION_TIMESYNC_PORT": str(robot.hello["udpPort"])})
     os.makedirs(d.data_dir, exist_ok=True)
     metrics = {}
     stop_heading = threading.Event()

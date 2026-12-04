@@ -28,7 +28,7 @@ extern "C" {
 #include "tag36h11.h"
 }
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 // See header comment; verified by test_convention (undecimated + refine_edges, and decimated).
 double upstream_offset(const DetectorConfig& cfg);
@@ -187,4 +187,4 @@ class ReferenceBackend final : public Backend {
 
 std::unique_ptr<Backend> make_reference_backend() { return std::make_unique<ReferenceBackend>(); }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace hyperion::api {
+namespace orion::api {
 
 json error_body(const std::string& code, const std::string& message) {
   return {{"error", {{"code", code}, {"message", message}}}};
@@ -141,4 +141,4 @@ void sanitize_numbers(json& j) {
   }
 }
 
-}  // namespace hyperion::api
+}  // namespace orion::api

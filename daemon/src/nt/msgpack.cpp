@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace hyperion::msgpack {
+namespace orion::msgpack {
 
 void Writer::be16(uint16_t v) {
   o_.push_back(uint8_t(v >> 8));
@@ -243,4 +243,4 @@ bool Reader::skip() {
   return true;
 }
 
-}  // namespace hyperion::msgpack
+}  // namespace orion::msgpack

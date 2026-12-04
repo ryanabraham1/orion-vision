@@ -14,7 +14,7 @@
 #include "core/log.h"
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -321,4 +321,4 @@ class V4l2Source final : public FrameSource {
 
 std::unique_ptr<FrameSource> make_v4l2_source(const std::string& path) { return std::make_unique<V4l2Source>(path); }
 
-}  // namespace hyperion
+}  // namespace orion

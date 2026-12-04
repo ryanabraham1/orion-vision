@@ -5,18 +5,18 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace hyperion::test {
+namespace orion::test {
 inline int& failures() {
   static int f = 0;
   return f;
 }
-}  // namespace hyperion::test
+}  // namespace orion::test
 
 #define CHECK(cond)                                                              \
   do {                                                                           \
     if (!(cond)) {                                                               \
       std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
-      ++hyperion::test::failures();                                              \
+      ++orion::test::failures();                                              \
     }                                                                            \
   } while (0)
 
@@ -26,7 +26,7 @@ inline int& failures() {
       std::fprintf(stderr, "%s:%d: CHECK failed: %s: ", __FILE__, __LINE__, #cond); \
       std::fprintf(stderr, __VA_ARGS__);                                         \
       std::fprintf(stderr, "\n");                                                \
-      ++hyperion::test::failures();                                              \
+      ++orion::test::failures();                                              \
     }                                                                            \
   } while (0)
 
@@ -36,8 +36,8 @@ inline int& failures() {
 
 #define TEST_MAIN_END()                                                          \
   do {                                                                           \
-    if (hyperion::test::failures()) {                                            \
-      std::fprintf(stderr, "%d check(s) FAILED\n", hyperion::test::failures());  \
+    if (orion::test::failures()) {                                            \
+      std::fprintf(stderr, "%d check(s) FAILED\n", orion::test::failures());  \
       return 1;                                                                  \
     }                                                                            \
     std::printf("OK\n");                                                         \

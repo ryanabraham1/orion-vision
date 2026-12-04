@@ -112,7 +112,7 @@ export function useDocumentVisible(): boolean {
 
 export function useDocumentTitle(title: string) {
   useEffect(() => {
-    document.title = title ? `${title} · Hyperion` : 'Hyperion Vision';
+    document.title = title ? `${title} · Orion` : 'Orion Vision';
   }, [title]);
 }
 

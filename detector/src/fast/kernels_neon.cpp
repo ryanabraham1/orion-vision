@@ -6,7 +6,7 @@
 
 #include "fast/kernels.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 namespace {
 
@@ -100,4 +100,4 @@ const Kernels* neon_kernels() {
   return &k;
 }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

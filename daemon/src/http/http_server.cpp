@@ -31,7 +31,7 @@
 #include "miniz.h"
 #include "pipeline/preview.h"
 
-namespace hyperion {
+namespace orion {
 
 using httplib::DataSink;
 using httplib::Request;
@@ -229,7 +229,7 @@ bool HttpServer::start(const std::string& bind, int port, std::string& err) {
   svr_->set_write_timeout(5, 0);
   svr_->set_keep_alive_max_count(1000);
   svr_->set_tcp_nodelay(true);
-  // httplib's default sets SO_REUSEPORT, which lets a second hyperiond silently share the port
+  // httplib's default sets SO_REUSEPORT, which lets a second oriond silently share the port
   // (and the kernel load-balances requests between them). Only SO_REUSEADDR + close-on-exec.
   svr_->set_socket_options([](socket_t sock) {
     int one = 1;
@@ -315,7 +315,7 @@ void HttpServer::routes() {
 
   s.Post("/api/v1/system/reboot", [&](const Request&, Response& res) {
     if (::geteuid() != 0)
-      return send_error(res, 403, "forbidden", "reboot not permitted: hyperiond is not running as root");
+      return send_error(res, 403, "forbidden", "reboot not permitted: oriond is not running as root");
     log::warn("reboot requested via API");
     send_json(res, {{"rebooting", true}}, 202);
     std::thread([] {
@@ -338,7 +338,7 @@ void HttpServer::routes() {
         if (auto l = app.layouts().get(name)) entries.push_back({"fields/" + name + ".json", field_layout_to_wpilib_json(*l).dump(2), ""});
     std::string out, err;
     if (!zip::write(entries, out, 6, &err)) return send_error(res, 500, "internal", "zip: " + err);
-    res.set_header("Content-Disposition", "attachment; filename=\"hyperion-config.zip\"");
+    res.set_header("Content-Disposition", "attachment; filename=\"orion-config.zip\"");
     res.set_content(out, "application/zip");
   });
 
@@ -538,7 +538,7 @@ void HttpServer::routes() {
     streams_.fetch_add(1);
     res.set_header("Cache-Control", "no-cache, no-store");
     res.set_chunked_content_provider(
-        "multipart/x-mixed-replace; boundary=hyperionframe",
+        "multipart/x-mixed-replace; boundary=orionframe",
         [this, st](size_t, DataSink& sink) {
           if (stopping_) return false;
           const int64_t period = int64_t(1e6 / st->fps);
@@ -556,7 +556,7 @@ void HttpServer::routes() {
           }
           if (!encode_preview(g, ov, st->opt, st->enc, st->scratch, st->jpg)) return true;
           g.reset();
-          std::string head = "--hyperionframe\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+          std::string head = "--orionframe\r\nContent-Type: image/jpeg\r\nContent-Length: " +
                              std::to_string(st->jpg.size()) + "\r\n\r\n";
           if (!sink.write(head.data(), head.size())) return false;
           if (!sink.write(reinterpret_cast<const char*>(st->jpg.data()), st->jpg.size())) return false;
@@ -1147,4 +1147,4 @@ void HttpServer::routes() {
   });
 }
 
-}  // namespace hyperion
+}  // namespace orion

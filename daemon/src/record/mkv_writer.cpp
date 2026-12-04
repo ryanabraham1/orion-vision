@@ -8,7 +8,7 @@
 #include <cerrno>
 #include <cstring>
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -121,8 +121,8 @@ bool MkvWriter::open(const std::string& path, int width, int height, std::string
   info_pos_ = b.size();
   std::vector<uint8_t> info;
   put_uint(info, 0x2AD7B1, 1000);   // TimestampScale: 1 µs
-  put_str(info, 0x4D80, "hyperiond");
-  put_str(info, 0x5741, "hyperiond");
+  put_str(info, 0x4D80, "oriond");
+  put_str(info, 0x5741, "oriond");
   size_t dur_in_info = info.size();
   put_f64(info, 0x4489, 0.0);       // Duration (patched on close)
   std::vector<uint8_t> info_el;
@@ -282,4 +282,4 @@ bool MkvWriter::close(std::string* err) {
   return ok;
 }
 
-}  // namespace hyperion
+}  // namespace orion

@@ -8,7 +8,7 @@
 #include "detmath.h"
 #include "fast/fast_internal.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 // ---------------------------------------------------------------------------------------------
 // Quick decode table
@@ -466,4 +466,4 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
   return true;
 }
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

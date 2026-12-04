@@ -1,6 +1,6 @@
-# Hyperion Vision — Architecture & Contracts
+# Orion Vision — Architecture & Contracts
 
-Hyperion is an FRC AprilTag localisation system for the Orange Pi 5 (RK3588: 4x Cortex-A76 on
+Orion is an FRC AprilTag localisation system for the Orange Pi 5 (RK3588: 4x Cortex-A76 on
 CPUs 4-7, 4x Cortex-A55 on CPUs 0-3). Goal: **full-resolution 1600x1200 (and 1600x1304) detection
 at the camera's full 50-60 fps on two cameras at once, with the lowest possible latency and no
 loss of accuracy versus the reference AprilTag 3 detector at `quad_decimate = 1`.**
@@ -12,12 +12,12 @@ It is optimised for the ThriftyCam (OmniVision OG02B1B, mono global shutter, 160
 
 | Path | What | Owner |
 |---|---|---|
-| `detector/` | `hyperion_detect` static lib: the AprilTag detector, tests, benchmarks, synthetic dataset tools | detector agent |
-| `daemon/` | `hyperiond`: capture, decode, pipeline, pose, NT4 + time sync, recording, config, HTTP API | platform agent |
-| `calib/` | `hyperion_calib` static lib: calibration board detection + solver (OpenCV) | platform agent |
-| `web/` | Dashboard SPA (Vite + React + TypeScript), built to `web/dist`, embedded into `hyperiond` | assigned in phase 2 |
-| `robotlib/` | `hyperionlib` robot-side C++ library (header-only, WPILib C++) — the primary robot API | orchestrator |
-| `java/` | Java port of `hyperionlib` | orchestrator |
+| `detector/` | `orion_detect` static lib: the AprilTag detector, tests, benchmarks, synthetic dataset tools | detector agent |
+| `daemon/` | `oriond`: capture, decode, pipeline, pose, NT4 + time sync, recording, config, HTTP API | platform agent |
+| `calib/` | `orion_calib` static lib: calibration board detection + solver (OpenCV) | platform agent |
+| `web/` | Dashboard SPA (Vite + React + TypeScript), built to `web/dist`, embedded into `oriond` | assigned in phase 2 |
+| `robotlib/` | `orionlib` robot-side C++ library (header-only, WPILib C++) — the primary robot API | orchestrator |
+| `java/` | Java port of `orionlib` | orchestrator |
 | `tools/` | Offline tools (log/video sync, replay) | platform agent |
 | `packaging/`, `.github/`, `scripts/`, `cmake/`, `docs/`, top-level `CMakeLists.txt` | Build, CI, deploy | orchestrator |
 
@@ -43,7 +43,7 @@ Rules for everyone working in this repo:
 * ARM64 build: add `-DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-zig.cmake` (zig cc, `-mcpu=cortex_a76`,
   static musl by default). Binaries run under `qemu-aarch64 ./binary` — CMake/CTest do this
   automatically through `CMAKE_CROSSCOMPILING_EMULATOR`. **QEMU validates NEON correctness, not
-  speed.** Set `HYPERION_ZIG_TARGET=aarch64-linux-gnu.2.31` for a dynamic glibc release build.
+  speed.** Set `ORION_ZIG_TARGET=aarch64-linux-gnu.2.31` for a dynamic glibc release build.
 * Prebuilt static OpenCV 4.12 (core, imgproc, calib3d, features2d, flann, objdetect) and
   libjpeg-turbo 3.1 are in `.deps/host/` (built by `scripts/bootstrap-deps.sh host`; the top-level
   CMake already puts it on `CMAKE_PREFIX_PATH`). `find_package(OpenCV REQUIRED COMPONENTS ...)`
@@ -54,7 +54,7 @@ Rules for everyone working in this repo:
 * There are no cameras attached to this machine. Everything must be testable with synthetic and
   file-based sources.
 
-## Runtime architecture (`hyperiond`)
+## Runtime architecture (`oriond`)
 
 One process, one pipeline per camera. **Never queue frames**: every hand-off is a
 latest-value slot; if a consumer is slow, older frames are dropped and counted.
@@ -74,7 +74,7 @@ latest-value slot; if a consumer is slow, older frames are dropped and counted.
 * **Decode**: MJPEG → gray with libjpeg-turbo requesting `JCS_GRAYSCALE` (luma only, chroma IDCT
   skipped). YUYV/UYVY/NV12/GREY → gray with NEON kernels or zero-copy. An optional Rockchip MPP
   hardware JPEG decoder backend may be loaded with `dlopen` when present; it is not required.
-* **Detect**: `hyperion::Detector` (see `detector/include/hyperion/detector.h`), one instance per
+* **Detect**: `orion::Detector` (see `detector/include/orion/detector.h`), one instance per
   camera, pinned to A76 cores. Default CPU plan for two cameras: camera 0 → CPUs 4,5; camera 1 →
   CPUs 6,7; everything else (HTTP, preview, recording, NT I/O) → CPUs 0-3. Pipeline threads use
   `SCHED_FIFO` when permitted.
@@ -124,13 +124,13 @@ Recording must not cost the detection pipeline anything measurable.
 * Sidecar `<name>.frames.csv`: `frame_index, capture_mono_us, capture_server_us, synced, exposure_us,
   num_tags, file_offset`. Sidecar `<name>.json`: camera, mode, calibration, time-sync state,
   match info, start time in both time bases.
-* While recording, the daemon publishes `/hyperion/<cam>/recording/frame_index` and
-  `/hyperion/<cam>/recording/file` over NT with capture-time timestamps, so any robot `.wpilog`
+* While recording, the daemon publishes `/orion/<cam>/recording/frame_index` and
+  `/orion/<cam>/recording/file` over NT with capture-time timestamps, so any robot `.wpilog`
   (WPILib DataLogManager or AdvantageKit) that captures NT contains the exact mapping
-  log-time ↔ video frame. `tools/hyperion-sync` uses either that or the sidecar to print the
+  log-time ↔ video frame. `tools/orion-sync` uses either that or the sidecar to print the
   AdvantageScope video offset and can export a constant-frame-rate MP4/MKV aligned to log time.
-* Triggers: dashboard button, NT `/hyperion/control/record`, auto-record while the robot is
-  enabled (robot publishes `/hyperion/robot/enabled`). Retention: configurable max disk use,
+* Triggers: dashboard button, NT `/orion/control/record`, auto-record while the robot is
+  enabled (robot publishes `/orion/robot/enabled`). Retention: configurable max disk use,
   oldest recordings deleted first, never fill the disk below a reserve.
 
 ### Calibration (`calib/`)
@@ -144,7 +144,7 @@ Calibrations are stored per camera *and per resolution*, and can be imported/exp
 
 ### Configuration and state
 
-* Config: one JSON file `config.json` in the data dir (`/var/lib/hyperion` in production,
+* Config: one JSON file `config.json` in the data dir (`/var/lib/orion` in production,
   `--data-dir` to override), written atomically (temp + fsync + rename), schema-versioned.
 * Layout: `<data>/config.json`, `<data>/calibrations/`, `<data>/fields/`, `<data>/recordings/`,
   `<data>/logs/`.
@@ -171,5 +171,5 @@ Stated for Orange Pi 5, 1600x1200 gray input, `quad_decimate = 1`, two cameras r
 | **End-to-end (kernel timestamp → NT flush)** | **≤ 14 ms**, so 60 fps is sustained with margin |
 
 Because there is no ARM hardware in development, the detector agent maintains a host benchmark and
-a conservative host→A76 scaling factor, and `hyperion-bench` (shipped in the package) reproduces
+a conservative host→A76 scaling factor, and `orion-bench` (shipped in the package) reproduces
 the numbers on the real Pi.

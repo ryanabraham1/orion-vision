@@ -26,7 +26,7 @@
 #include "core/time.h"
 #include "decode/yuv.h"
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -219,7 +219,7 @@ class SyntheticSource final : public FrameSource {
     return false;
   }
 
-  DeviceInfo device() override { return {"Hyperion synthetic camera (" + params_.scene + ")", "synthetic:" + spec_, "synthetic", ""}; }
+  DeviceInfo device() override { return {"Orion synthetic camera (" + params_.scene + ")", "synthetic:" + spec_, "synthetic", ""}; }
 
   GrabStatus grab(SourceFrame& f, int timeout_ms, std::string& err) override {
     std::unique_lock lk(mu_);
@@ -465,4 +465,4 @@ std::unique_ptr<FrameSource> make_synthetic_source(const std::string& scene, con
   return std::make_unique<SyntheticSource>(scene, ctx);
 }
 
-}  // namespace hyperion
+}  // namespace orion

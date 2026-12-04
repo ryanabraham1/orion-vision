@@ -12,9 +12,9 @@
 #include <vector>
 
 
-#include "hyperion/Hyperion.h"
+#include "orion/Orion.h"
 
-using namespace hyperion;
+using namespace orion;
 static int g_failures = 0;
 #define CHECK(c) \
   do { if (!(c)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); ++g_failures; } } while (0)
@@ -61,7 +61,7 @@ static std::vector<uint8_t> Build(int numTags, uint8_t flags, uint32_t seq, int6
 }
 
 static void TestDecode() {
-  using P = hyperion::ObservationPacket;
+  using P = orion::ObservationPacket;
   uint8_t flags = P::kFlagTimeSynced | P::kFlagPoseValid | P::kFlagMultiTag | P::kFlagCalibrated;
   auto bytes = Build(2, flags, 0xF0000001u, 123456789012LL);
   auto p = P::Decode(bytes);
@@ -94,7 +94,7 @@ static void TestDecode() {
   CHECK(!P::Decode(wrongVersion));
   CHECK(P::Decode(Build(0, 0, 1, 1)).has_value());
 
-  auto o = hyperion::HyperionObservation::From("front", *p, 5);
+  auto o = orion::OrionObservation::From("front", *p, 5);
   NEAR(o.timestamp.value(), 123456.789012, 1e-9);
   NEAR(o.latency.value(), 0.0095, 1e-9);
   NEAR(o.robotPose.X().value(), 1.5, 1e-12);
@@ -110,7 +110,7 @@ static void TestDecode() {
 }
 
 static void TestTimeServer() {
-  hyperion::HyperionTimeServer server{[] { return int64_t{987654321}; }, 0};
+  orion::OrionTimeServer server{[] { return int64_t{987654321}; }, 0};
   CHECK(server.IsRunning());
   int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
   timeval tv{0, 300000};
@@ -119,14 +119,14 @@ static void TestTimeServer() {
   to.sin_family = AF_INET;
   to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   to.sin_port = htons(server.GetPort());
-  uint8_t ping[16] = {'H', 'Y', 'T', 'S', 1, 1, 0, 0};
+  uint8_t ping[16] = {'O', 'R', 'T', 'S', 1, 1, 0, 0};
   int64_t clientTime = 42000000123LL;
   std::memcpy(ping + 8, &clientTime, 8);
   ::sendto(fd, ping, 16, 0, reinterpret_cast<sockaddr*>(&to), sizeof(to));
   uint8_t buf[64];
   ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
   CHECK(n == 32);
-  CHECK(std::memcmp(buf, "HYTS", 4) == 0 && buf[4] == 1 && buf[5] == 2);
+  CHECK(std::memcmp(buf, "ORTS", 4) == 0 && buf[4] == 1 && buf[5] == 2);
   int64_t echoed, serverTime; uint32_t epoch;
   std::memcpy(&echoed, buf + 8, 8); std::memcpy(&serverTime, buf + 16, 8); std::memcpy(&epoch, buf + 24, 4);
   CHECK(echoed == clientTime && serverTime == 987654321 && epoch == server.GetEpoch());
@@ -142,38 +142,38 @@ static void TestTimeServer() {
 }
 
 // The robot is the NT server; a fake coprocessor connects as a client and publishes packets
-// with explicit capture timestamps, exactly as hyperiond does.
+// with explicit capture timestamps, exactly as oriond does.
 static void TestNetworkTables() {
   using namespace std::chrono_literals;
   auto robot = ntc::NetworkTableInstance::Create();
   auto copro = ntc::NetworkTableInstance::Create();
-#if HYPERION_WPILIB_2027
-  robot.StartServer("/tmp/hyperion-robotlib-test.json", "127.0.0.1", "", 57811);
+#if ORION_WPILIB_2027
+  robot.StartServer("/tmp/orion-robotlib-test.json", "127.0.0.1", "", 57811);
 #else
-  robot.StartServer("/tmp/hyperion-robotlib-test.json", "127.0.0.1", 0, 57811);
+  robot.StartServer("/tmp/orion-robotlib-test.json", "127.0.0.1", 0, 57811);
 #endif
-  hyperion::HyperionCamera camera{robot, "front"};
-  hyperion::HyperionRobotState state{robot, 0};
+  orion::OrionCamera camera{robot, "front"};
+  orion::OrionRobotState state{robot, 0};
   CHECK(state.GetTimeServer() && state.GetTimeServer()->IsRunning());
 
-  #if HYPERION_WPILIB_2027
-  copro.StartClient("hyperion-test");
+  #if ORION_WPILIB_2027
+  copro.StartClient("orion-test");
 #else
-  copro.StartClient4("hyperion-test");
+  copro.StartClient4("orion-test");
 #endif
   copro.SetServer("127.0.0.1", 57811);
   for (int i = 0; i < 200 && !copro.IsConnected(); ++i) std::this_thread::sleep_for(10ms);
   CHECK(copro.IsConnected());
 
-  auto table = copro.GetTable("hyperion");
+  auto table = copro.GetTable("orion");
   auto pub = table->GetSubTable("front")->GetRawTopic("observation").Publish(
-      "hyperion.obs.v1", {.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
+      "orion.obs.v1", {.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
   auto headingSub = table->GetSubTable("robot")->GetDoubleArrayTopic("heading").Subscribe(
       {}, {.pollStorage = 20, .sendAll = true, .keepDuplicates = true});
   auto r2cSub = table->GetSubTable("front")->GetDoubleArrayTopic("robot_to_camera").Subscribe({});
   std::this_thread::sleep_for(200ms);
 
-  using P = hyperion::ObservationPacket;
+  using P = orion::ObservationPacket;
   uint8_t good = P::kFlagTimeSynced | P::kFlagPoseValid | P::kFlagCalibrated;
   // Wait for the client's time sync, then stamp values in the server time base.
   std::this_thread::sleep_for(300ms);

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 /// Backend interface so a hardware decoder (e.g. Rockchip MPP via dlopen) can be dropped in.
 class JpegLumaDecoder {
@@ -46,4 +46,4 @@ class JpegEncoder {
   void* tj_ = nullptr;
 };
 
-}  // namespace hyperion
+}  // namespace orion

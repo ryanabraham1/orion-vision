@@ -176,7 +176,7 @@ export function Sidebar({ page }: { page: Page }) {
       <div className="side-top">
         <div className="brand">
           <Logo />
-          <span className="brand-name">Hyperion</span>
+          <span className="brand-name">Orion</span>
         </div>
         <SideStatus />
         <div className="rec-slot">

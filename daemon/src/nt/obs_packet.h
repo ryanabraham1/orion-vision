@@ -1,4 +1,4 @@
-// `hyperion.obs.v1` observation packet (docs/NT_SCHEMA.md), little-endian, fixed layout:
+// `orion.obs.v1` observation packet (docs/NT_SCHEMA.md), little-endian, fixed layout:
 // 40-byte header + 100-byte robot pose block + 112 bytes per tag.
 #pragma once
 
@@ -8,7 +8,7 @@
 
 #include "pose/pose_solver.h"
 
-namespace hyperion {
+namespace orion {
 
 constexpr size_t kObsHeaderBytes = 40;
 constexpr size_t kObsPoseBytes = 100;
@@ -41,4 +41,4 @@ void build_obs_packet(const ObsHeader& h, const RobotPoseOut& robot, const TagIn
 /// WPILib struct:Pose3d encoding (7 little-endian doubles: x y z qw qx qy qz).
 void append_pose3d_struct(std::vector<uint8_t>& out, const Pose3& p);
 
-}  // namespace hyperion
+}  // namespace orion

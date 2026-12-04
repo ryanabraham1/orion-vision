@@ -9,7 +9,7 @@
 
 #include <cmath>
 
-namespace hyperion {
+namespace orion {
 
 struct Vec3 {
   double x = 0, y = 0, z = 0;
@@ -109,4 +109,4 @@ double wrap_angle(double a);
 /// Geodesic angle between two rotations (radians).
 double rotation_angle_between(const Mat3& a, const Mat3& b);
 
-}  // namespace hyperion
+}  // namespace orion

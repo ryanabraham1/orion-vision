@@ -6,9 +6,9 @@
 #include <cstring>
 #include <string>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
-namespace hyperion::tools {
+namespace orion::tools {
 
 inline bool apply_one_opt(DetectorConfig& c, const std::string& kv) {
   const auto eq = kv.find('=');
@@ -47,4 +47,4 @@ inline bool apply_opt(DetectorConfig& c, const std::string& list) {
   return true;
 }
 
-}  // namespace hyperion::tools
+}  // namespace orion::tools

@@ -13,7 +13,7 @@
 #include "core/time.h"
 #include "decode/jpeg.h"
 
-namespace hyperion {
+namespace orion {
 
 Recorder::Recorder(std::string dir, SyncInfo sync_info) : dir_(std::move(dir)), sync_info_(std::move(sync_info)) {
   fs::mkdirs(dir_);
@@ -385,4 +385,4 @@ void Recorder::recover() {
   }
 }
 
-}  // namespace hyperion
+}  // namespace orion

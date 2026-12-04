@@ -1,5 +1,5 @@
 // file:<path> — replays a directory of JPEG / PGM images, an MJPEG elementary stream (.mjpeg /
-// .mjpg), or a Matroska file with V_MJPEG frames (e.g. a Hyperion recording) at the configured
+// .mjpg), or a Matroska file with V_MJPEG frames (e.g. a Orion recording) at the configured
 // frame rate, looping. Frames are read on demand (pread), so large recordings are fine.
 #include <fcntl.h>
 #include <unistd.h>
@@ -16,7 +16,7 @@
 #include "core/time.h"
 #include "decode/jpeg.h"
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -338,4 +338,4 @@ std::unique_ptr<FrameSource> make_file_source(const std::string& path, std::stri
   return std::make_unique<FileSource>(path);
 }
 
-}  // namespace hyperion
+}  // namespace orion

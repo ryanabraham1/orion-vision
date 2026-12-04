@@ -1,6 +1,6 @@
 function(hd_test name)
   add_executable(${name} ${name}.cpp)
-  target_link_libraries(${name} PRIVATE hyperion::detect hyperion_synth)
+  target_link_libraries(${name} PRIVATE orion::detect orion_synth)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
   target_compile_options(${name} PRIVATE -Wall -Wextra)
   add_test(NAME ${name} COMMAND ${name})
@@ -16,22 +16,22 @@ hd_test(test_alloc)
 hd_test(test_detmath)
 hd_test(test_xarch_consistency)
 
-# Robustness suite: ctest -L robustness. HYPERION_DETECTOR_ROBUST_SCALE scales iteration counts
+# Robustness suite: ctest -L robustness. ORION_DETECTOR_ROBUST_SCALE scales iteration counts
 # (sanitizer builds: e.g. 0.1). Failing frames are dumped to the build's robust_dumps directory.
 set(_hd_dump "${CMAKE_CURRENT_BINARY_DIR}/robust_dumps")
 file(MAKE_DIRECTORY ${_hd_dump})
 set(_hd_tf 1)
-if(HYPERION_DETECTOR_SANITIZE OR HYPERION_DETECTOR_TSAN OR CMAKE_CROSSCOMPILING)
+if(ORION_DETECTOR_SANITIZE OR ORION_DETECTOR_TSAN OR CMAKE_CROSSCOMPILING)
   set(_hd_tf 40)
 endif()
 function(hd_robust_test name)
   add_executable(${name} ${name}.cpp)
-  target_link_libraries(${name} PRIVATE hyperion::detect hyperion_synth)
+  target_link_libraries(${name} PRIVATE orion::detect orion_synth)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
   target_compile_options(${name} PRIVATE -Wall -Wextra)
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES LABELS "robustness" TIMEOUT 3600
-    ENVIRONMENT "HYPERION_ROBUST_SCALE=${HYPERION_DETECTOR_ROBUST_SCALE};HYPERION_ROBUST_TIME_FACTOR=${_hd_tf};HYPERION_ROBUST_DUMP=${_hd_dump}")
+    ENVIRONMENT "ORION_ROBUST_SCALE=${ORION_DETECTOR_ROBUST_SCALE};ORION_ROBUST_TIME_FACTOR=${_hd_tf};ORION_ROBUST_DUMP=${_hd_dump}")
 endfunction()
 
 hd_robust_test(test_robust_differential)

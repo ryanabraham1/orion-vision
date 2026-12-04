@@ -6,7 +6,7 @@
 
 #include "fast/fast_internal.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 /// Global per-frame segmentation state (indices of runs are row-sparse: row y owns
 /// [y * w, y * w + row_len[y]), so strips can be filled independently and in parallel).
@@ -79,4 +79,4 @@ struct StripPoints {
 /// gradient_clusters() semantics. Stops (returns false) if more than max_points would be emitted.
 bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, StripPoints& out, size_t max_points);
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

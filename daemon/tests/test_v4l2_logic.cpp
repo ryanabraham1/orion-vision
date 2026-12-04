@@ -4,8 +4,8 @@
 #include "camera/v4l2_logic.h"
 #include "core/threads.h"
 
-using namespace hyperion;
-using namespace hyperion::v4l2;
+using namespace orion;
+using namespace orion::v4l2;
 
 TEST_CASE("v4l2: format choice prefers exact size, then requested format, then cheap decode") {
   std::vector<FormatCandidate> av = {

@@ -21,7 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace hyperion {
+namespace orion {
 
 struct SyncSample {
   int64_t t_send_local = 0;   // local CLOCK_MONOTONIC µs when the ping left
@@ -99,4 +99,4 @@ class TimeSyncFilter {
   std::array<SyncSample, kStepConfirm> disagree_samples_{};
 };
 
-}  // namespace hyperion
+}  // namespace orion

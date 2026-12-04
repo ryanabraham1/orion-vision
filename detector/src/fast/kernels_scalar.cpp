@@ -4,7 +4,7 @@
 
 #include "fast/kernels.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 namespace {
 
@@ -59,19 +59,19 @@ const Kernels& scalar_kernels() {
   return k;
 }
 
-#ifndef HYPERION_HAVE_AVX2_KERNELS
+#ifndef ORION_HAVE_AVX2_KERNELS
 const Kernels* avx2_kernels() { return nullptr; }
 #endif
-#ifndef HYPERION_HAVE_NEON_KERNELS
+#ifndef ORION_HAVE_NEON_KERNELS
 const Kernels* neon_kernels() { return nullptr; }
 #endif
 
 const Kernels& best_kernels() {
   // Evaluated on every call (only at configure time) so tests can switch via the environment.
-#ifdef HYPERION_DETECTOR_FORCE_SCALAR
+#ifdef ORION_DETECTOR_FORCE_SCALAR
   return scalar_kernels();
 #else
-  const char* env = std::getenv("HYPERION_DETECTOR_SIMD");
+  const char* env = std::getenv("ORION_DETECTOR_SIMD");
   if (env && std::strcmp(env, "scalar") == 0) return scalar_kernels();
   if (const Kernels* n = neon_kernels()) return *n;
   if (const Kernels* a = avx2_kernels()) return *a;
@@ -81,4 +81,4 @@ const Kernels& best_kernels() {
 
 const char* simd_name() { return best_kernels().name; }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

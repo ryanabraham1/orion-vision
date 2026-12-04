@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace hyperion {
+namespace orion {
 
 /// YUYV (Y0 U Y1 V): luma = even bytes. `src_stride` / `dst_stride` in bytes.
 void yuyv_to_gray(const uint8_t* src, int src_stride, uint8_t* dst, int dst_stride, int width, int height);
@@ -20,4 +20,4 @@ void gray_to_yuyv(const uint8_t* src, int src_stride, uint8_t* dst, int dst_stri
 
 const char* yuv_backend();   // "neon" | "scalar"
 
-}  // namespace hyperion
+}  // namespace orion

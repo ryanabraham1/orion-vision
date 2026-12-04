@@ -6,8 +6,8 @@
 #include "check.h"
 #include "robust_util.h"
 
-using namespace hyperion;
-using namespace hyperion::robust;
+using namespace orion;
+using namespace orion::robust;
 
 int main(int argc, char** argv) {
   const uint64_t seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 31337;
@@ -64,13 +64,13 @@ int main(int argc, char** argv) {
     verify(d, what, false);
     verify(d, what, true);  // same instance, reverse order (state carried between frames)
   }
-  setenv("HYPERION_DETECTOR_SIMD", "scalar", 1);
+  setenv("ORION_DETECTOR_SIMD", "scalar", 1);
   for (int threads : {1, 4}) {
     cfg.threads = threads;
     Detector d(cfg);
     verify(d, threads == 1 ? "scalar t=1" : "scalar t=4", threads == 4);
   }
-  unsetenv("HYPERION_DETECTOR_SIMD");
+  unsetenv("ORION_DETECTOR_SIMD");
   std::printf("%zu frames, %zu detections: identical across runs, order, threads 1-8 and %s/scalar kernels\n",
               frames.size(), ndet, Detector::simd_backend());
   TEST_MAIN_END();

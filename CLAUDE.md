@@ -1,7 +1,7 @@
 # Working in this repo
 
 Read `docs/ARCHITECTURE.md` first — it defines ownership of each directory, the build
-toolchain (`. scripts/env.sh`), and the contracts (`detector/include/hyperion/detector.h`,
+toolchain (`. scripts/env.sh`), and the contracts (`detector/include/orion/detector.h`,
 `docs/API.md`, `docs/NT_SCHEMA.md`).
 
 - Build dirs: `build/<component>-<variant>`. Deps: `.deps/` (never delete).

@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-namespace hyperion::assets {
+namespace orion::assets {
 
 struct RawAsset {
   const char* path;
@@ -22,4 +22,4 @@ const std::string_view* find(const std::string& path);
 std::vector<std::string> list(const std::string& prefix);
 const char* mime_type(const std::string& path);
 
-}  // namespace hyperion::assets
+}  // namespace orion::assets

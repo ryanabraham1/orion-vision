@@ -7,7 +7,7 @@
 
 #include "dataset.h"
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 struct FrameResult {
   // Per GT tag: index of the matching detection or -1; corner errors (px) when matched.
@@ -44,4 +44,4 @@ void accumulate(DatasetStats& s, const Frame& f, const FrameResult& r, const Fra
 double rmse(const std::vector<double>& e);
 double percentile(std::vector<double> e, double p);
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

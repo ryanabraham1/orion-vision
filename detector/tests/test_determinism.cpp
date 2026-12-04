@@ -5,7 +5,7 @@
 #include "check.h"
 #include "dataset.h"
 
-using namespace hyperion;
+using namespace orion;
 
 static bool same(const std::vector<Detection>& a, const std::vector<Detection>& b) {
   if (a.size() != b.size()) return false;
@@ -49,7 +49,7 @@ int main() {
     }
   }
   // Scalar kernels (selected at configure time from the environment).
-  setenv("HYPERION_DETECTOR_SIMD", "scalar", 1);
+  setenv("ORION_DETECTOR_SIMD", "scalar", 1);
   {
     cfg.threads = 2;
     Detector d(cfg);
@@ -59,7 +59,7 @@ int main() {
       CHECK_MSG(same(out, base[i]), "scalar kernels differ on frame %zu", i);
     }
   }
-  unsetenv("HYPERION_DETECTOR_SIMD");
+  unsetenv("ORION_DETECTOR_SIMD");
   size_t n = 0;
   for (auto& b : base) n += b.size();
   std::printf("%zu frames, %zu detections, identical across runs/threads/kernels\n", frames.size(), n);

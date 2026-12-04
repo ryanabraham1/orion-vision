@@ -7,7 +7,7 @@
 #include "core/time.h"
 #include "nt/msgpack.h"
 
-namespace hyperion {
+namespace orion {
 
 using nlohmann::json;
 
@@ -467,4 +467,4 @@ void Nt4Client::run() {
   }
 }
 
-}  // namespace hyperion
+}  // namespace orion

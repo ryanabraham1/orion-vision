@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
@@ -13,7 +13,7 @@ import edu.wpi.first.math.numbers.N3;
 import java.util.List;
 
 /**
- * Everything Hyperion measured from one camera frame.
+ * Everything Orion measured from one camera frame.
  *
  * @param camera camera nickname
  * @param timestampSeconds capture time (middle of the exposure) in the robot's FPGA time base —
@@ -34,7 +34,7 @@ import java.util.List;
  * @param stdDevs suggested measurement standard deviations (x m, y m, heading rad)
  * @param tags every tag seen in the frame, sorted by id
  */
-public record HyperionObservation(
+public record OrionObservation(
     String camera,
     double timestampSeconds,
     long frameSeq,
@@ -53,7 +53,7 @@ public record HyperionObservation(
     Matrix<N3, N1> stdDevs,
     int tagsUsed,
     double fps,
-    List<HyperionTag> tags) {
+    List<OrionTag> tags) {
 
   /**
    * Builds an observation from a decoded packet.
@@ -62,7 +62,7 @@ public record HyperionObservation(
    *     preferred over the timestamp inside the packet only if they disagree by a tiny amount;
    *     both are the capture time.
    */
-  static HyperionObservation from(String camera, ObservationPacket p, long ntTimestampUs) {
+  static OrionObservation from(String camera, ObservationPacket p, long ntTimestampUs) {
     long us = p.captureTimeUs != 0 ? p.captureTimeUs : ntTimestampUs;
     Pose3d pose = null;
     Pose2d alt = null;
@@ -76,11 +76,11 @@ public record HyperionObservation(
         alt = new Pose2d(p.altX, p.altY, new Rotation2d(p.altYaw));
       }
     }
-    HyperionTag[] tags = new HyperionTag[p.tags.length];
+    OrionTag[] tags = new OrionTag[p.tags.length];
     for (int i = 0; i < tags.length; i++) {
-      tags[i] = HyperionTag.from(p.tags[i]);
+      tags[i] = OrionTag.from(p.tags[i]);
     }
-    return new HyperionObservation(
+    return new OrionObservation(
         camera,
         us * 1e-6,
         p.frameSeq,

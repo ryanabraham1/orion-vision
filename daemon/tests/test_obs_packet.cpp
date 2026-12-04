@@ -6,7 +6,7 @@
 #include "nt/msgpack.h"
 #include "nt/obs_packet.h"
 
-using namespace hyperion;
+using namespace orion;
 
 namespace {
 template <class T>

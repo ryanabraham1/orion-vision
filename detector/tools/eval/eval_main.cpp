@@ -1,4 +1,4 @@
-// hyperion-eval: run two detector configurations (default: fast vs reference) over the synthetic
+// orion-eval: run two detector configurations (default: fast vs reference) over the synthetic
 // dataset and print per-bucket recall / false positives / wrong ids / corner error vs ground
 // truth. With --gate, exits non-zero if A fails the accuracy gate against B in any bucket:
 //   recall_A >= recall_B - 0.2 % (absolute), FP_A <= FP_B, wrongID_A <= wrongID_B,
@@ -17,8 +17,8 @@
 #include "config_opts.h"
 #include "eval.h"
 
-using namespace hyperion;
-using namespace hyperion::synth;
+using namespace orion;
+using namespace orion::synth;
 
 namespace {
 struct Opts {
@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
     FILE* f = std::fopen((o.dataset + "/DATASET").c_str(), "r");
     unsigned long long s = 0;
     if (!f || std::fscanf(f, "seed=%llu frames=%d", &s, &nframes) != 2) {
-      std::fprintf(stderr, "cannot read %s/DATASET (generate it with hyperion-dataset)\n", o.dataset.c_str());
+      std::fprintf(stderr, "cannot read %s/DATASET (generate it with orion-dataset)\n", o.dataset.c_str());
       return 2;
     }
     std::fclose(f);

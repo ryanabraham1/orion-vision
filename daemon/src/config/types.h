@@ -8,7 +8,7 @@
 
 #include "json.hpp"
 
-namespace hyperion {
+namespace orion {
 
 using json = nlohmann::json;
 
@@ -81,7 +81,7 @@ struct RecordingSettings {
 struct Settings {
   std::optional<int> team_number;
   std::optional<std::string> nt_server;
-  std::string hostname = "hyperion";
+  std::string hostname = "orion";
   std::string field_layout = "2026-rebuilt-welded";
   RecordingSettings recording;
 };
@@ -108,4 +108,4 @@ void deep_merge(json& target, const json& patch);
 bool valid_nickname(const std::string& s);
 bool valid_camera_id(const std::string& s);
 
-}  // namespace hyperion
+}  // namespace orion

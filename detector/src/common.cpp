@@ -3,7 +3,7 @@
 
 #include "backend.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 namespace {
 
@@ -114,4 +114,4 @@ void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets) {
   });
 }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

@@ -1,4 +1,4 @@
-// hyperiond application: owns configuration, cameras, NT, time sync, recording and the event bus
+// oriond application: owns configuration, cameras, NT, time sync, recording and the event bus
 // the HTTP layer serves.
 #pragma once
 
@@ -16,14 +16,14 @@
 #include "config/config_store.h"
 #include "core/sysinfo.h"
 #include "nt/clock_sync.h"
-#include "nt/hyperion_nt.h"
+#include "nt/orion_nt.h"
 #include "nt/nt4_client.h"
 #include "pipeline/calibration_service.h"
 #include "pipeline/camera_pipeline.h"
 #include "pose/field_layout.h"
 #include "record/recorder.h"
 
-namespace hyperion {
+namespace orion {
 
 struct AppOptions {
   std::string data_dir = "./run";
@@ -118,7 +118,7 @@ class App {
   std::unique_ptr<Recorder> recorder_;
   ClockSync clock_;
   std::unique_ptr<Nt4Client> nt_;
-  std::unique_ptr<HyperionNt> hnt_;
+  std::unique_ptr<OrionNt> hnt_;
   std::unique_ptr<UdpTimeClient> udp_;
   SystemMonitor sysmon_;
   EventBus events_;
@@ -143,4 +143,4 @@ class App {
 /// "10.TE.AM.2" for a team number (1..25599).
 std::string team_to_address(int team);   // = discovery::team_to_address
 
-}  // namespace hyperion
+}  // namespace orion

@@ -3,7 +3,7 @@
 #include <map>
 #include <mutex>
 
-namespace hyperion::assets {
+namespace orion::assets {
 
 static const std::map<std::string, std::string_view>& table() {
   static std::map<std::string, std::string_view> t = [] {
@@ -51,4 +51,4 @@ const char* mime_type(const std::string& p) {
   return "application/octet-stream";
 }
 
-}  // namespace hyperion::assets
+}  // namespace orion::assets

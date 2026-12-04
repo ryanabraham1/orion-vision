@@ -5,7 +5,7 @@
 // libstdc++ has changed generate_canonical between releases. The dataset and the cross-arch
 // consistency test must render the same pixels on every platform, so all draws go through these
 // functions, which use only the raw 64-bit mt19937_64 output (fully specified by the standard),
-// exact integer arithmetic and hyperion::detmath.
+// exact integer arithmetic and orion::detmath.
 //
 // Callers must also sequence draws explicitly: two draws in one function-call argument list (or
 // as operands of one + / *) are evaluated in an unspecified order, which differs between
@@ -17,7 +17,7 @@
 
 #include "detmath.h"
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 using Rng = std::mt19937_64;
 
@@ -56,4 +56,4 @@ struct Normal {
   }
 };
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

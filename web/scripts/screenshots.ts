@@ -49,7 +49,7 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     page.evaluate(([p, b]) => fetch(p as string, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }).then(() => undefined), [path, body] as const);
   const context = async (width: number, height: number, dpr = 1) => {
     const ctx = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: dpr, hasTouch: width < 768 });
-    await ctx.addInitScript((t) => localStorage.setItem('hyperion.theme', t), theme);
+    await ctx.addInitScript((t) => localStorage.setItem('orion.theme', t), theme);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(`pageerror(${width}): ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && errors.push(`console(${width}): ${m.text()}`));

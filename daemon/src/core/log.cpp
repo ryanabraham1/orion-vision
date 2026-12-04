@@ -7,7 +7,7 @@
 
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 const char* log_level_name(LogLevel l) {
   switch (l) {
@@ -84,4 +84,4 @@ int64_t last_seq() {
 }
 
 }  // namespace log
-}  // namespace hyperion
+}  // namespace orion

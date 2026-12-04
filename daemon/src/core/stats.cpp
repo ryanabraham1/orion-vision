@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace hyperion {
+namespace orion {
 
 std::vector<float> RollingStat::values() const {
   uint64_t n = count();
@@ -47,4 +47,4 @@ double RateMeter::rate(int64_t now_us) const {
   return double(k - 1) * 1e6 / double(last - first);
 }
 
-}  // namespace hyperion
+}  // namespace orion

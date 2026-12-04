@@ -8,7 +8,7 @@
 #include <mutex>
 #include <optional>
 
-namespace hyperion {
+namespace orion {
 
 template <class T>
 class LatestSlot {
@@ -122,4 +122,4 @@ class Snapshot {
   uint64_t seq_ = 0;
 };
 
-}  // namespace hyperion
+}  // namespace orion

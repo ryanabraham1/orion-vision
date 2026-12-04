@@ -1,12 +1,12 @@
-// Hyperion Vision robot library — publishes the robot state Hyperion uses: gyro heading (for
+// Orion Vision robot library — publishes the robot state Orion uses: gyro heading (for
 // heading-constrained pose solving), enabled state and match name (for automatic, log-synced
 // recording). Also starts the UDP time server the coprocessor synchronises against.
 //
-//   hyperion::HyperionRobotState hyperion;
+//   orion::OrionRobotState orion;
 //
 //   // every loop (ideally right where the gyro is sampled):
-//   hyperion.SetHeading(gyro.GetRotation2d(), yawRate);
-//   hyperion.SetEnabled(geo::DriverStation::IsEnabled());
+//   orion.SetHeading(gyro.GetRotation2d(), yawRate);
+//   orion.SetEnabled(geo::DriverStation::IsEnabled());
 #pragma once
 
 #include <cstdint>
@@ -15,21 +15,21 @@
 #include <string_view>
 
 
-#include "hyperion/HyperionTimeServer.h"
-#include "hyperion/WpilibCompat.h"
+#include "orion/OrionTimeServer.h"
+#include "orion/WpilibCompat.h"
 
-namespace hyperion {
+namespace orion {
 
-class HyperionRobotState {
+class OrionRobotState {
  public:
-  HyperionRobotState() : HyperionRobotState{ntc::NetworkTableInstance::GetDefault()} {}
+  OrionRobotState() : OrionRobotState{ntc::NetworkTableInstance::GetDefault()} {}
 
   /// @param timeServerPort UDP port for the time server; -1 disables it (tests).
-  explicit HyperionRobotState(ntc::NetworkTableInstance inst,
-                              int timeServerPort = HyperionTimeServer::kPort)
+  explicit OrionRobotState(ntc::NetworkTableInstance inst,
+                              int timeServerPort = OrionTimeServer::kPort)
       : m_inst{inst} {
-    auto robot = inst.GetTable("hyperion")->GetSubTable("robot");
-    auto control = inst.GetTable("hyperion")->GetSubTable("control");
+    auto robot = inst.GetTable("orion")->GetSubTable("robot");
+    auto control = inst.GetTable("orion")->GetSubTable("control");
     m_headingPub = robot->GetDoubleArrayTopic("heading").Publish(
         {.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
     m_enabledPub = robot->GetBooleanTopic("enabled").Publish();
@@ -42,7 +42,7 @@ class HyperionRobotState {
     m_alliancePub.Set("");
     m_recordPub.Set(false);
     if (timeServerPort >= 0) {
-      m_timeServer = std::make_unique<HyperionTimeServer>([] { return ntc::Now(); }, timeServerPort);
+      m_timeServer = std::make_unique<OrionTimeServer>([] { return ntc::Now(); }, timeServerPort);
     }
   }
 
@@ -74,7 +74,7 @@ class HyperionRobotState {
   void SetAllowedTagIds(std::span<const int64_t> ids) { m_allowedIdsPub.Set(ids); }
 
   /// The time server, or nullptr if disabled.
-  const HyperionTimeServer* GetTimeServer() const { return m_timeServer.get(); }
+  const OrionTimeServer* GetTimeServer() const { return m_timeServer.get(); }
 
  private:
   ntc::NetworkTableInstance m_inst;
@@ -84,7 +84,7 @@ class HyperionRobotState {
   ntc::StringPublisher m_alliancePub;
   ntc::BooleanPublisher m_recordPub;
   ntc::IntegerArrayPublisher m_allowedIdsPub;
-  std::unique_ptr<HyperionTimeServer> m_timeServer;
+  std::unique_ptr<OrionTimeServer> m_timeServer;
 };
 
-}  // namespace hyperion
+}  // namespace orion

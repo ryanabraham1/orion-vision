@@ -5,7 +5,7 @@
 
 #include "pose/ippe.h"
 
-namespace hyperion {
+namespace orion {
 
 Pose3 pose_from_transform_cfg(double x, double y, double z, double roll_deg, double pitch_deg, double yaw_deg) {
   return {rot_rpy(deg2rad(roll_deg), deg2rad(pitch_deg), deg2rad(yaw_deg)), {x, y, z}};
@@ -371,4 +371,4 @@ void PoseSolver::solve(const TagIn* tags, int n_in, std::optional<double> headin
   }
 }
 
-}  // namespace hyperion
+}  // namespace orion

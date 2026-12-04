@@ -1,4 +1,4 @@
-// hyperion-dataset: write the deterministic synthetic accuracy dataset to disk (PGM + GT text).
+// orion-dataset: write the deterministic synthetic accuracy dataset to disk (PGM + GT text).
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -9,7 +9,7 @@
 
 #include "dataset.h"
 
-using namespace hyperion::synth;
+using namespace orion::synth;
 
 // Bump when the renderer's output changes, so an existing dataset directory is regenerated.
 // 2: portable draws (prng.h), detmath, no FP contraction — same pixels on every platform.

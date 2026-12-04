@@ -4,7 +4,7 @@
 #include <bit>
 #include <cstring>
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -119,4 +119,4 @@ void append_pose3d_struct(std::vector<uint8_t>& out, const Pose3& p) {
   std::memcpy(out.data() + off, v, 56);
 }
 
-}  // namespace hyperion
+}  // namespace orion

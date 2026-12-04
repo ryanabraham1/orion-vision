@@ -6,7 +6,7 @@
 
 #include "fast/pipeline.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 void PairMap::reset() {
   if (cap == 0) {
@@ -205,4 +205,4 @@ bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, St
   return !em.overflow;
 }
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hyperiond end-to-end test.
+"""oriond end-to-end test.
 
 Two synthetic 1600x1200@60 cameras against a pyntcore NT4 server (the "robot") plus the Python
 UDP time responder. Checks every endpoint of docs/API.md, SSE, NT observation decoding against the
@@ -7,7 +7,7 @@ spec, pose error and timestamp error against the synthetic ground truth, a full 
 calibration session (ChArUco views rendered through a known camera model, replayed with file:),
 config persistence across a restart, and fps / latency.
 
-    .deps/py/venv/bin/python daemon/tests/e2e.py --binary build/daemon-host/daemon/hyperiond
+    .deps/py/venv/bin/python daemon/tests/e2e.py --binary build/daemon-host/daemon/oriond
 """
 from __future__ import annotations
 
@@ -79,18 +79,18 @@ def ffmpeg():
 # ---------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", default=os.path.join(os.path.dirname(__file__), "../../build/daemon-host/daemon/hyperiond"))
+    ap.add_argument("--binary", default=os.path.join(os.path.dirname(__file__), "../../build/daemon-host/daemon/oriond"))
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--seconds", type=float, default=8.0, help="observation collection window")
     args = ap.parse_args()
     binary = os.path.abspath(args.binary)
-    work = tempfile.mkdtemp(prefix="hyperion-e2e-")
+    work = tempfile.mkdtemp(prefix="orion-e2e-")
     data = os.path.join(work, "data")
     os.makedirs(data)
 
     nt = NtServer()
     udp = UdpTimeServer(nt.server_now)
-    d = Daemon(binary, data, env={"HYPERION_TIMESYNC_PORT": str(udp.port)})
+    d = Daemon(binary, data, env={"ORION_TIMESYNC_PORT": str(udp.port)})
     sse = None
     try:
         d.start()
@@ -104,8 +104,8 @@ def main():
         truth = {c: d.calibrate_from_truth(c) for c in ("cam0", "cam1")}
         for c in ("cam0", "cam1"):
             d.wait_streaming(c, 60)
-        obs_subs = {c: nt.raw_sub(f"/hyperion/{n}/observation") for c, n in (("cam0", "front"), ("cam1", "back"))}
-        fidx_sub = nt.generic_sub("/hyperion/front/recording/frame_index", "int")
+        obs_subs = {c: nt.raw_sub(f"/orion/{n}/observation") for c, n in (("cam0", "front"), ("cam1", "back"))}
+        fidx_sub = nt.generic_sub("/orion/front/recording/frame_index", "int")
 
         def nt_ok():
             s = d.status()["nt"]
@@ -210,7 +210,7 @@ def check_observations(d, nt, subs, truth, seconds):
         detail.append(f"{c}: ts err med {med_ts:.0f} µs p99 {p99_ts:.0f} µs, pos err med {med_pos * 100:.1f} cm "
                       f"p95 {p95_pos * 100:.1f} cm, {valid}/{len(vals)} valid")
     # Convenience topics
-    tid = nt.generic_sub("/hyperion/front/tag_ids", "int[]")
+    tid = nt.generic_sub("/orion/front/tag_ids", "int[]")
     wait_for(lambda: len(tid.readQueue()) > 0, 5, what="tag_ids values")
     return "; ".join(detail)
 
@@ -273,8 +273,8 @@ def hostname_identity(d, nt):
     os_host = d.status()["hostname"]
     r = d.put("/settings", {"hostname": "e2edev"})
     check(r.status_code == 200, r.text)
-    ids = wait_for(lambda: (lambda c: c if any(x.remote_id.startswith("hyperion-e2edev") for x in c) else None)(
-        nt.connections()), 10, 0.1, what="NT reconnect as hyperion-e2edev")
+    ids = wait_for(lambda: (lambda c: c if any(x.remote_id.startswith("orion-e2edev") for x in c) else None)(
+        nt.connections()), 10, 0.1, what="NT reconnect as orion-e2edev")
     check(d.status()["hostname"] == os_host, "OS hostname unchanged")
     wait_for(lambda: d.status()["nt"]["connected"], 10, what="NT connected again")
     return f"NT identity {[x.remote_id for x in ids]}; OS hostname {os_host!r} unchanged"
@@ -329,7 +329,7 @@ def api_stream(d):
         for chunk in r.iter_content(8192):
             buf += chunk
             while True:
-                m = re.search(rb"--hyperionframe\r\nContent-Type: image/jpeg\r\nContent-Length: (\d+)\r\n\r\n", buf)
+                m = re.search(rb"--orionframe\r\nContent-Type: image/jpeg\r\nContent-Length: (\d+)\r\n\r\n", buf)
                 if not m or len(buf) < m.end() + int(m.group(1)):
                     break
                 jpg = buf[m.end():m.end() + int(m.group(1))]
@@ -511,17 +511,17 @@ def recording(d, nt, fidx_sub):
     check(z.status_code == 200, z.status_code)
     zf = zipfile.ZipFile(io.BytesIO(z.content))
     check(zf.testzip() is None and len(zf.namelist()) == 6, zf.namelist())
-    # tools/hyperion-sync on the downloaded zip: video time 0 = log time of the first frame
+    # tools/orion-sync on the downloaded zip: video time 0 = log time of the first frame
     zpath = os.path.join(tempfile.mkdtemp(), "rec.zip")
     with open(zpath, "wb") as f:
         f.write(z.content)
-    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "hyperion-sync")
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "orion-sync")
     p = subprocess.run([sys.executable, tool, "info", zpath, "--camera", "front", "--json"], capture_output=True, text=True)
-    check(p.returncode == 0, f"hyperion-sync: {p.stderr or p.stdout}")
+    check(p.returncode == 0, f"orion-sync: {p.stderr or p.stdout}")
     sync = json.loads(p.stdout)[0]
     # (the offset is a median over frames; the clock filter slews by a few µs during a recording)
-    check(abs(sync["offset_s"] * 1e6 - rows[0][2]) < 200 and sync["offset_spread_us"] < 500, f"hyperion-sync offset {sync}")
-    METRICS["hyperion_sync"] = {"offset_minus_first_frame_us": round(sync["offset_s"] * 1e6 - rows[0][2], 1),
+    check(abs(sync["offset_s"] * 1e6 - rows[0][2]) < 200 and sync["offset_spread_us"] < 500, f"orion-sync offset {sync}")
+    METRICS["orion_sync"] = {"offset_minus_first_frame_us": round(sync["offset_s"] * 1e6 - rows[0][2], 1),
                                 "offset_spread_us": sync["offset_spread_us"]}
     # the recordings list carries the same placement as the tool (first synced frame, no sidecar fetch)
     lf = [f for f in d.get(f"/recordings/{rid}").json()["files"] if f["camera"] == "cam0"][0]
@@ -581,7 +581,7 @@ def api_errors(d):
     check(r.status_code == 403, f"reboot as non-root must be 403 ({r.status_code})")
     check(d.post("/debug/fault", {}).status_code == 404, "fault endpoint absent without the flag")
     r = requests_get(d, "/")
-    check(r.status_code == 200 and b"Hyperion" in r.content, "dashboard")
+    check(r.status_code == 200 and b"Orion" in r.content, "dashboard")
     r = requests_get(d, "/some/client/route")
     check(r.status_code == 200 and b"<html" in r.content.lower(), "SPA fallback")
     return "clean 4xx everywhere"
@@ -605,7 +605,7 @@ def dashboard_serving(d):
             body = f.read()
         check(r.status_code == 200 and r.content == body,
               f"{url}: {r.status_code}, {len(r.content)} vs {len(body)} bytes — binary built before this web/dist? "
-              "re-run cmake and rebuild hyperiond")
+              "re-run cmake and rebuild oriond")
         ext = os.path.splitext(rel)[1]
         if ext in want_mime:
             check(r.headers["Content-Type"].startswith(want_mime[ext]), f"{url}: Content-Type {r.headers['Content-Type']}")

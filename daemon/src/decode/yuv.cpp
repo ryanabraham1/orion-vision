@@ -2,10 +2,10 @@
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
-#define HYPERION_NEON 1
+#define ORION_NEON 1
 #endif
 
-namespace hyperion {
+namespace orion {
 
 template <int Off>
 static void packed_to_gray_scalar(const uint8_t* src, int src_stride, uint8_t* dst, int dst_stride, int w, int h) {
@@ -23,7 +23,7 @@ void uyvy_to_gray_scalar(const uint8_t* src, int ss, uint8_t* dst, int ds, int w
   packed_to_gray_scalar<1>(src, ss, dst, ds, w, h);
 }
 
-#ifdef HYPERION_NEON
+#ifdef ORION_NEON
 template <int Off>
 static void packed_to_gray_neon(const uint8_t* src, int ss, uint8_t* dst, int ds, int w, int h) {
   for (int y = 0; y < h; ++y) {
@@ -46,7 +46,7 @@ static void packed_to_gray_neon(const uint8_t* src, int ss, uint8_t* dst, int ds
 #endif
 
 void yuyv_to_gray(const uint8_t* src, int ss, uint8_t* dst, int ds, int w, int h) {
-#ifdef HYPERION_NEON
+#ifdef ORION_NEON
   packed_to_gray_neon<0>(src, ss, dst, ds, w, h);
 #else
   yuyv_to_gray_scalar(src, ss, dst, ds, w, h);
@@ -54,7 +54,7 @@ void yuyv_to_gray(const uint8_t* src, int ss, uint8_t* dst, int ds, int w, int h
 }
 
 void uyvy_to_gray(const uint8_t* src, int ss, uint8_t* dst, int ds, int w, int h) {
-#ifdef HYPERION_NEON
+#ifdef ORION_NEON
   packed_to_gray_neon<1>(src, ss, dst, ds, w, h);
 #else
   uyvy_to_gray_scalar(src, ss, dst, ds, w, h);
@@ -73,11 +73,11 @@ void gray_to_yuyv(const uint8_t* src, int ss, uint8_t* dst, int ds, int w, int h
 }
 
 const char* yuv_backend() {
-#ifdef HYPERION_NEON
+#ifdef ORION_NEON
   return "neon";
 #else
   return "scalar";
 #endif
 }
 
-}  // namespace hyperion
+}  // namespace orion

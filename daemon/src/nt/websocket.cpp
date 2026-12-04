@@ -15,7 +15,7 @@
 
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 // ---- SHA-1 (only for Sec-WebSocket-Accept) --------------------------------------------------
 static void sha1(const uint8_t* data, size_t len, uint8_t out[20]) {
@@ -501,4 +501,4 @@ bool WebSocketClient::poll(int timeout_ms, const Handler& h, std::string& err) {
   return true;
 }
 
-}  // namespace hyperion
+}  // namespace orion

@@ -5,7 +5,7 @@
 #include "core/time.h"
 #include "decode/yuv.h"
 
-namespace hyperion {
+namespace orion {
 
 GrayDecoder::GrayDecoder() : jpeg_(make_luma_decoder()) {}
 
@@ -86,4 +86,4 @@ DecodeError GrayDecoder::decode(SourceFrame& f, FramePool& pool, FrameRef& out, 
   return DecodeError::None;
 }
 
-}  // namespace hyperion
+}  // namespace orion

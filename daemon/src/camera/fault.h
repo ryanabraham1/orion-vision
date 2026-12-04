@@ -12,7 +12,7 @@
 #include "camera/source.h"
 #include "json.hpp"
 
-namespace hyperion {
+namespace orion {
 
 struct FaultState {
   std::atomic<bool> unplugged{false};
@@ -51,4 +51,4 @@ class FaultRegistry {
 
 std::unique_ptr<FrameSource> wrap_fault_source(std::unique_ptr<FrameSource> inner, std::shared_ptr<FaultState> st);
 
-}  // namespace hyperion
+}  // namespace orion

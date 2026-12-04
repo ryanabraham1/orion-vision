@@ -151,7 +151,7 @@ function StoredCalibrations({ camera, mode, reloadKey }: { camera: Camera; mode:
                   {current === c && <span className="ui small ok" style={{ fontFamily: 'var(--font-ui)', marginLeft: 8 }}>in use</span>}
                 </div>
                 <div className="small muted">
-                  {fmtNum(c.rmsErrorPx, 2)} px RMS · {c.numViews} views · {fmtNum(c.fovDeg.horizontal, 0)}° × {fmtNum(c.fovDeg.vertical, 0)}° · {c.source === 'import' ? 'imported' : 'Hyperion'}
+                  {fmtNum(c.rmsErrorPx, 2)} px RMS · {c.numViews} views · {fmtNum(c.fovDeg.horizontal, 0)}° × {fmtNum(c.fovDeg.vertical, 0)}° · {c.source === 'import' ? 'imported' : 'Orion'}
                   {c.createdAt ? ` · ${fmtDate(c.createdAt)}` : ''}
                 </div>
               </div>

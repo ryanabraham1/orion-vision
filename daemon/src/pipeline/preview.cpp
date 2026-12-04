@@ -5,7 +5,7 @@
 
 #include <opencv2/imgproc.hpp>
 
-namespace hyperion {
+namespace orion {
 
 bool encode_preview(const FrameRef& gray, const FrameResultData* result, const PreviewOptions& opt, JpegEncoder& enc,
                     std::vector<uint8_t>& scratch, std::vector<uint8_t>& out) {
@@ -42,4 +42,4 @@ bool encode_preview(const FrameRef& gray, const FrameResultData* result, const P
   return enc.encode_gray(scratch.data(), w, h, w, std::clamp(opt.quality, 10, 100), out);
 }
 
-}  // namespace hyperion
+}  // namespace orion

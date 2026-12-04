@@ -12,11 +12,11 @@
 #include "core/time.h"
 #include "decode/gray_decoder.h"
 #include "nt/clock_sync.h"
-#include "nt/hyperion_nt.h"
+#include "nt/orion_nt.h"
 #include "nt/obs_packet.h"
 #include "record/recorder.h"
 
-namespace hyperion {
+namespace orion {
 
 struct CameraPipeline::Params {
   CameraConfig cfg;
@@ -910,4 +910,4 @@ CameraStatusData CameraPipeline::status() const {
   return s;
 }
 
-}  // namespace hyperion
+}  // namespace orion

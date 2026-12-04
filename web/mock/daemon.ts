@@ -1,4 +1,4 @@
-// In-memory fake of the hyperiond HTTP API v1 (docs/API.md). Used by `npm run dev:mock`, the
+// In-memory fake of the oriond HTTP API v1 (docs/API.md). Used by `npm run dev:mock`, the
 // screenshot script and the Vitest suites. Pure: no sockets, no timers; the caller drives time.
 
 import type {
@@ -206,7 +206,7 @@ export class MockDaemon {
       numViews: 24,
       fovDeg: { horizontal: 66.2, vertical: 52.1, diagonal: 78.4 },
       board: { type: 'charuco', squaresX: 8, squaresY: 11, squareLengthMm: 20, markerLengthMm: 15, dictionary: 'DICT_5X5_100', legacyPattern: false },
-      source: 'hyperion',
+      source: 'orion',
     });
     if (opts.seed !== 'empty') {
       front.calibrations = [cal(front.id, 1600, 1200, 0.24), cal(front.id, 1280, 800, 0.41)];
@@ -216,7 +216,7 @@ export class MockDaemon {
     this.settings = {
       teamNumber: 3256,
       ntServer: null,
-      hostname: 'hyperion-1',
+      hostname: 'orion-1',
       fieldLayout: '2026-welded',
       recording: { autoRecordOnEnable: true, maxDiskUseMb: 20000, reserveFreeMb: 2000, rawJpegQuality: 85, cameras: [] },
     };
@@ -246,7 +246,7 @@ export class MockDaemon {
           rec('20261121-160500', 'pit-test', null, 65, 263, false, both),
           rec('20261121-151200', 'qm29', 'qm29', 150, 601, true, both),
         ];
-    this.log('info', 'hyperiond 0.9.2 starting (mock)');
+    this.log('info', 'oriond 0.9.2 starting (mock)');
     this.log('info', 'NT4 connected to 10.32.56.2');
     this.log('info', 'time sync: UDP server, offset +1284019337 us');
     this.log('warn', 'camera usb-0:1.3: 2 frames dropped (USB bandwidth)');
@@ -466,7 +466,7 @@ export class MockDaemon {
         numViews: used.length,
         fovDeg: { horizontal: 66.0, vertical: 51.9, diagonal: 78.1 },
         board: s.board,
-        source: 'hyperion',
+        source: 'orion',
       };
       out.push({ event: 'calibration', data: structuredClone(s) });
       return;
@@ -530,11 +530,11 @@ export class MockDaemon {
       return ok({ restarting: true }, 202);
     }
     if (m === 'POST' && p === '/system/reboot') {
-      if (!this.root) return err(403, 'forbidden', 'reboot not permitted: hyperiond is not running as root');
+      if (!this.root) return err(403, 'forbidden', 'reboot not permitted: oriond is not running as root');
       this.downUntil = this.now + 8000;
       return ok({ rebooting: true }, 202);
     }
-    if (m === 'GET' && p === '/system/export') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: 'hyperion-config.zip' } };
+    if (m === 'GET' && p === '/system/export') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: 'orion-config.zip' } };
     if (m === 'POST' && p === '/system/import') return req.rawBody && req.rawBody.length > 0 ? ok({ imported: true, calibrations: 2, fields: 0 }) : err(400, 'bad_zip', 'not a valid zip: empty body');
 
     if (m === 'GET' && p === '/cameras') return ok(this.cams.map((c) => this.cameraJson(c)));

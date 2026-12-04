@@ -6,9 +6,9 @@
 #include <memory>
 #include <mutex>
 
-#include "hyperion/tag_family.h"
+#include "orion/tag_family.h"
 
-namespace hyperion {
+namespace orion {
 
 CameraModel synthetic_camera_model(int w, int h) {
   // ~70° horizontal FOV wide-angle lens with moderate barrel distortion, principal point off-centre.
@@ -238,4 +238,4 @@ void render_single_tag(int id, double tag_size, const CameraModel& cam, const Po
   render_tags(tags, tag_size, cam, ident, ss, out, nullptr);
 }
 
-}  // namespace hyperion
+}  // namespace orion

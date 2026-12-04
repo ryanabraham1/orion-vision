@@ -12,34 +12,34 @@
 #include <string>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 #include "detmath.h"
 #include "prng.h"
 #include "synth.h"
 
-namespace hyperion::robust {
+namespace orion::robust {
 
-/// Iteration scale: HYPERION_ROBUST_SCALE (default 1). Sanitizer builds set it lower via CMake
-/// (HYPERION_DETECTOR_ROBUST_SCALE) because ASan/TSan slow the code 3-20x; the test logic is the
+/// Iteration scale: ORION_ROBUST_SCALE (default 1). Sanitizer builds set it lower via CMake
+/// (ORION_DETECTOR_ROBUST_SCALE) because ASan/TSan slow the code 3-20x; the test logic is the
 /// same at every scale.
 inline double scale() {
-  const char* s = std::getenv("HYPERION_ROBUST_SCALE");
+  const char* s = std::getenv("ORION_ROBUST_SCALE");
   const double v = s ? std::atof(s) : 1.0;
   return v > 0 ? v : 1.0;
 }
 inline int scaled(int n, int min_n = 1) { return std::max(min_n, static_cast<int>(std::lround(n * scale()))); }
 
-/// Multiplier for wall-clock bounds (HYPERION_ROBUST_TIME_FACTOR, default 1): sanitizer and
+/// Multiplier for wall-clock bounds (ORION_ROBUST_TIME_FACTOR, default 1): sanitizer and
 /// emulated (qemu) builds are 5-50x slower; the bounds are about "bounded", not about speed.
 inline double time_factor() {
-  const char* s = std::getenv("HYPERION_ROBUST_TIME_FACTOR");
+  const char* s = std::getenv("ORION_ROBUST_TIME_FACTOR");
   const double v = s ? std::atof(s) : 1.0;
   return v > 0 ? v : 1.0;
 }
 
-/// Where failing frames are dumped (HYPERION_ROBUST_DUMP, default current directory).
+/// Where failing frames are dumped (ORION_ROBUST_DUMP, default current directory).
 inline std::string dump_dir() {
-  const char* s = std::getenv("HYPERION_ROBUST_DUMP");
+  const char* s = std::getenv("ORION_ROBUST_DUMP");
   return s ? s : ".";
 }
 inline std::string dump(const synth::Gray8& img, const char* tag, uint64_t seed, int index) {
@@ -179,4 +179,4 @@ inline Scene random_scene(uint64_t seed, const SceneParams& sp) {
   return s;
 }
 
-}  // namespace hyperion::robust
+}  // namespace orion::robust

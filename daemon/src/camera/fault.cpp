@@ -7,7 +7,7 @@
 
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 FaultRegistry& FaultRegistry::instance() {
   static FaultRegistry r;
@@ -237,4 +237,4 @@ std::unique_ptr<FrameSource> wrap_fault_source(std::unique_ptr<FrameSource> inne
   return std::make_unique<FaultSource>(std::move(inner), std::move(st));
 }
 
-}  // namespace hyperion
+}  // namespace orion

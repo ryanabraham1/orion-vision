@@ -6,7 +6,7 @@
 #include <cmath>
 #include <limits>
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -169,4 +169,4 @@ bool ippe_square(const double img[4][2], double tag_size, Pose3& best, double& e
   return true;
 }
 
-}  // namespace hyperion
+}  // namespace orion

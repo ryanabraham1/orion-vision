@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 struct FamilyInfo {
   int ncodes = 0;
@@ -23,4 +23,4 @@ struct FamilyInfo {
 /// Process-lifetime, read-only tables (thread-safe static initialisation).
 const FamilyInfo& family_info(TagFamily family);
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

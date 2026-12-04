@@ -327,7 +327,7 @@ export type Calibration = {
   numViews: number;
   fovDeg: { horizontal: number; vertical: number; diagonal: number };
   board: CalibrationBoard | null;
-  source: 'hyperion' | 'import';
+  source: 'orion' | 'import';
 };
 
 export type FieldLayout = {

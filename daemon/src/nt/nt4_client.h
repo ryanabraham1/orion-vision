@@ -16,7 +16,7 @@
 #include "nt/discovery.h"
 #include "nt/websocket.h"
 
-namespace hyperion {
+namespace orion {
 
 enum class NtType : uint8_t {
   Boolean = 0, Double = 1, Int = 2, Float = 3, String = 4, Raw = 5,
@@ -151,4 +151,4 @@ class Nt4Client {
   std::vector<uint8_t> scratch_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,6 +1,6 @@
-// Hyperion Vision robot library — UDP time responder the coprocessor synchronises its clock
+// Orion Vision robot library — UDP time responder the coprocessor synchronises its clock
 // against (docs/NT_SCHEMA.md, "Preferred time sync"). Answers each ping with the robot time at
-// the moment the ping arrived. Started automatically by HyperionRobotState.
+// the moment the ping arrived. Started automatically by OrionRobotState.
 #pragma once
 
 #include <atomic>
@@ -20,9 +20,9 @@
 #include <unistd.h>
 #endif
 
-namespace hyperion {
+namespace orion {
 
-class HyperionTimeServer {
+class OrionTimeServer {
  public:
   static constexpr int kPort = 5809;
   static constexpr int kPingBytes = 16;
@@ -30,7 +30,7 @@ class HyperionTimeServer {
 
   /// @param clockMicros robot clock in microseconds (use nt::Now, which is FPGA time on a robot)
   /// @param port UDP port; 0 picks a free one (tests)
-  explicit HyperionTimeServer(std::function<int64_t()> clockMicros, int port = kPort)
+  explicit OrionTimeServer(std::function<int64_t()> clockMicros, int port = kPort)
       : m_clock{std::move(clockMicros)}, m_epoch{std::random_device{}()} {
 #ifndef _WIN32
     m_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -58,7 +58,7 @@ class HyperionTimeServer {
 #endif
   }
 
-  ~HyperionTimeServer() {
+  ~OrionTimeServer() {
     m_stop = true;
     if (m_thread.joinable()) m_thread.join();
 #ifndef _WIN32
@@ -66,8 +66,8 @@ class HyperionTimeServer {
 #endif
   }
 
-  HyperionTimeServer(const HyperionTimeServer&) = delete;
-  HyperionTimeServer& operator=(const HyperionTimeServer&) = delete;
+  OrionTimeServer(const OrionTimeServer&) = delete;
+  OrionTimeServer& operator=(const OrionTimeServer&) = delete;
 
   /// False if the socket could not be opened (the coprocessor then falls back to NT time sync).
   bool IsRunning() const { return m_port != 0; }
@@ -86,11 +86,11 @@ class HyperionTimeServer {
       socklen_t fromLen = sizeof(from);
       ssize_t n = ::recvfrom(m_fd, in, sizeof(in), 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
       int64_t now = m_clock();
-      if (n != kPingBytes || std::memcmp(in, "HYTS", 4) != 0 || in[4] != 1 || in[5] != 1) {
+      if (n != kPingBytes || std::memcmp(in, "ORTS", 4) != 0 || in[4] != 1 || in[5] != 1) {
         continue;
       }
       std::memset(out, 0, sizeof(out));
-      std::memcpy(out, "HYTS", 4);
+      std::memcpy(out, "ORTS", 4);
       out[4] = 1;
       out[5] = 2;
       std::memcpy(out + 8, in + 8, 8);
@@ -111,4 +111,4 @@ class HyperionTimeServer {
   std::thread m_thread;
 };
 
-}  // namespace hyperion
+}  // namespace orion

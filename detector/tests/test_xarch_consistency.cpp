@@ -24,7 +24,7 @@
 #include "check.h"
 #include "dataset.h"
 
-using namespace hyperion;
+using namespace orion;
 
 namespace {
 
@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
   uint64_t all = 0;
   for (int idx : frame_indices()) {
     synth::generate_dataset_frame(1, idx, fr);
-#ifndef HYPERION_SYNTH_HAVE_JPEG
+#ifndef ORION_SYNTH_HAVE_JPEG
     if (fr.meta.jpeg_quality > 0) {  // renderer built without libjpeg-turbo: different pixels
       ++skipped;
       continue;

@@ -1,10 +1,10 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Decoder for the {@code hyperion.obs.v1} binary packet (see docs/NT_SCHEMA.md). Pure Java, no
+ * Decoder for the {@code orion.obs.v1} binary packet (see docs/NT_SCHEMA.md). Pure Java, no
  * WPILib dependency, so it can be unit tested anywhere.
  */
 public final class ObservationPacket {

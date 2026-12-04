@@ -18,8 +18,8 @@
 #include "check.h"
 #include "robust_util.h"
 
-using namespace hyperion;
-using namespace hyperion::robust;
+using namespace orion;
+using namespace orion::robust;
 
 int main(int argc, char** argv) {
   const uint64_t seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 20261203;
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
     fast.detect(sc.img.view(), fd);
     ref.detect(sc.img.view(), rd);
     tags += static_cast<int>(sc.gt.size());
-    failures_before = hyperion::test::failures();
+    failures_before = orion::test::failures();
     // fast detections: on a GT tag with the right id
     for (const auto& d : fd) {
       const int g = gt_containing(sc.gt, d.center[0], d.center[1]);
@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
         std::printf("divergence: seed %llu scene %d: tag %d found by fast only\n", (unsigned long long)s, i, d.id);
       }
     }
-    if (hyperion::test::failures() != failures_before) {
+    if (orion::test::failures() != failures_before) {
       ++scenes_failed;
       std::fprintf(stderr, "  reproduce: test_robust_differential %llu 1   (frame dumped to %s)\n", (unsigned long long)s,
                    dump(sc.img, "differential", s, i).c_str());

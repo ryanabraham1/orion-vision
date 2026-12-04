@@ -1,11 +1,11 @@
 [Unit]
-Description=Hyperion Vision
+Description=Orion Vision
 After=network.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/opt/hyperion/bin/hyperiond --data-dir /var/lib/hyperion --http-port 5800
+ExecStart=/opt/orion/bin/oriond --data-dir /var/lib/orion --http-port 5800
 Restart=always
 RestartSec=1
 # Real-time scheduling for the camera pipelines, pinned by the daemon to the A76 cores (4-7).

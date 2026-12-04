@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 struct Kernels {
   const char* name;
@@ -26,10 +26,10 @@ struct Kernels {
 const Kernels& scalar_kernels();
 const Kernels* avx2_kernels();  // nullptr if not compiled / not supported by the CPU
 const Kernels* neon_kernels();  // nullptr if not compiled
-/// Best kernels for this CPU (respects HYPERION_DETECTOR_SIMD=scalar for testing).
+/// Best kernels for this CPU (respects ORION_DETECTOR_SIMD=scalar for testing).
 const Kernels& best_kernels();
 
 /// "neon", "avx2" or "scalar" — the kernel set selected at runtime.
 const char* simd_name();
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

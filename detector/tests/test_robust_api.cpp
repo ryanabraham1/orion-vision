@@ -11,8 +11,8 @@
 #include "check.h"
 #include "robust_util.h"
 
-using namespace hyperion;
-using namespace hyperion::robust;
+using namespace orion;
+using namespace orion::robust;
 
 namespace {
 

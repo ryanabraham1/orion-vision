@@ -103,11 +103,11 @@ results depended on the compiler and libm, not only on the algorithm:
 
 `kernels.h`: tile min/max, 3x3 dilation, classify. Scalar, NEON and AVX2 versions, bit-exact
 (`test_kernels`, also run under qemu-aarch64). AVX2 is compiled in its own translation unit and
-selected at run time; `HYPERION_DETECTOR_SIMD=scalar` forces scalar. Kernels never read outside
+selected at run time; `ORION_DETECTOR_SIMD=scalar` forces scalar. Kernels never read outside
 the row (`test_robust_api` runs the fast backend with **zero** readable bytes after the last pixel,
 guard page; the reference backend gets the contracted 64).
 
-ARM hot-loop disassembly (`llvm-objdump-21 -d` on `build/detector-arm64/libhyperion_detect.a`,
+ARM hot-loop disassembly (`llvm-objdump-21 -d` on `build/detector-arm64/liborion_detect.a`,
 zig/clang `-mcpu=cortex-a76`):
 
 * `classify_neon`: 64 pixels per iteration, 52 instructions (4× `ldp q`, 16 `cmhs/cmhi`, 4 `cmeq`,
@@ -155,9 +155,9 @@ the cell (`1.8·s ≥ 0.5·cell`). When added: gate corner p50 0.108 → 0.068 p
 
 Cost: 0.46 ms / frame (typical, 35 quads, 1 thread, host); 3.3 M ARM instructions / frame.
 
-## 5. Accuracy (gate, `hyperion-eval --gate`, 2000 frames, 8317 tags)
+## 5. Accuracy (gate, `orion-eval --gate`, 2000 frames, 8317 tags)
 
-The dataset is `hyperion-dataset`'s default (`--frames 2000`, seed fixed, renderer `synth=2`);
+The dataset is `orion-dataset`'s default (`--frames 2000`, seed fixed, renderer `synth=2`);
 the gate test in ctest uses the same definition. Fast (A) vs reference (B), default config
 (decimate 1, refine_edges, hamming 1, margin 30). Gate: recall_A ≥ recall_B − 0.2 % (absolute),
 FP_A ≤ FP_B, wrong-id_A ≤ wrong-id_B, corner RMSE_A ≤ RMSE_B + 0.01 px (on tags both found).
@@ -199,7 +199,7 @@ absolute terms because the dataset deliberately includes tags too small or too o
 (8-12 px, 65-80°). The corner maxima (15.1 px, found by both backends) are partly occluded or
 motion-blurred tags; RMSE is computed only over tags both backends found.
 
-## 6. Host timing (Ryzen 9 PRO 8945HS, 1600x1200, `hyperion-bench`, pinned)
+## 6. Host timing (Ryzen 9 PRO 8945HS, 1600x1200, `orion-bench`, pinned)
 
 p50 / p95 ms per stage, 600 frames over 24 distinct frames, `--pin 2,3`, run under the machine-wide
 `scripts/heavy` lock (no competing heavy jobs; load average ~4 from interactive work).
@@ -221,7 +221,7 @@ Exact upstream tie order (§2 item 2) costs about 0.2 ms typical / 1 ms clutter 
 
 ## 7. A76 estimate (no hardware; derivation)
 
-Method: run the aarch64 build of `hyperion-bench` (zig/clang, `-mcpu=cortex-a76`) under
+Method: run the aarch64 build of `orion-bench` (zig/clang, `-mcpu=cortex-a76`) under
 qemu-aarch64 10.2.1 with `-d in_asm,exec,nochain`, count executed guest instructions per
 translation block, attribute them to symbols, and difference a 4-frame and an 8-frame run (same 4
 frames loaded from PGM, so start-up and frame loading cancel). Tooling: a small log parser
@@ -255,7 +255,7 @@ What the estimate does not capture: cache misses (a 1.9 MB frame plus ~30 MB of 
 buffers vs 512 KB L2 / 3 MB L3 — the strip structure keeps the working set per strip in L2),
 thermal throttling, and the other camera's detector competing for L3 and DRAM bandwidth. Both make
 the real numbers worse, not better. **The first thing to do on hardware is**
-`hyperion-bench --scene clutter --threads 2 --pin 4,5` (and `--pin 6,7` concurrently for the
+`orion-bench --scene clutter --threads 2 --pin 4,5` (and `--pin 6,7` concurrently for the
 second camera).
 
 ## 8. Robustness and bounds

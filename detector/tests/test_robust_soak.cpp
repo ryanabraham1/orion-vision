@@ -5,7 +5,7 @@
 //   - no drift: every frame's result is bit-identical to its warm-up result, every time;
 //   - no latency drift: median detect() time of the last 10 % of frames is within 25 % (+0.2 ms)
 //     of the first 10 %.
-// Frame count: HYPERION_SOAK_FRAMES, else 100000 x HYPERION_ROBUST_SCALE.
+// Frame count: ORION_SOAK_FRAMES, else 100000 x ORION_ROBUST_SCALE.
 #include <atomic>
 #include <new>
 
@@ -26,11 +26,11 @@ void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
-using namespace hyperion;
-using namespace hyperion::robust;
+using namespace orion;
+using namespace orion::robust;
 
 int main() {
-  const char* env = std::getenv("HYPERION_SOAK_FRAMES");
+  const char* env = std::getenv("ORION_SOAK_FRAMES");
   const long total = env ? std::atol(env) : static_cast<long>(scaled(100000, 2000));
   std::vector<synth::Gray8> pool;
   std::mt19937_64 r(2468);

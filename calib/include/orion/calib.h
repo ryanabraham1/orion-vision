@@ -1,4 +1,4 @@
-// Hyperion Vision — camera calibration library (OpenCV): ChArUco (default, incl. the legacy
+// Orion Vision — camera calibration library (OpenCV): ChArUco (default, incl. the legacy
 // pattern) and chessboard detection, live session logic (steady + novel auto-capture, coverage
 // grid), solver with outlier rejection and per-view errors, printable board SVG.
 #pragma once
@@ -10,7 +10,7 @@
 
 #include <opencv2/core.hpp>
 
-namespace hyperion::calib {
+namespace orion::calib {
 
 struct Board {
   enum class Type { Charuco, Chessboard } type = Type::Charuco;
@@ -121,4 +121,4 @@ class Session {
   Live live_;
 };
 
-}  // namespace hyperion::calib
+}  // namespace orion::calib

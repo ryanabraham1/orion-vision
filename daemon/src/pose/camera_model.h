@@ -4,7 +4,7 @@
 #include <array>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 struct CameraModel {
   double fx = 1000, fy = 1000, cx = 800, cy = 600;
@@ -22,4 +22,4 @@ struct CameraModel {
   double focal() const { return 0.5 * (fx + fy); }
 };
 
-}  // namespace hyperion
+}  // namespace orion

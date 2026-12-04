@@ -19,7 +19,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace hyperion::detmath {
+namespace orion::detmath {
 
 namespace detail {
 // ln 2 split so that k * kLn2Hi is exact for |k| < 2^11.
@@ -189,4 +189,4 @@ inline float atan2f(float y, float x) { return static_cast<float>(atan2(y, x)); 
 inline float sinf(float x) { return static_cast<float>(sin(x)); }
 inline float cosf(float x) { return static_cast<float>(cos(x)); }
 
-}  // namespace hyperion::detmath
+}  // namespace orion::detmath

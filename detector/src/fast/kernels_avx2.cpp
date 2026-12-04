@@ -6,7 +6,7 @@
 
 #include "fast/kernels.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 namespace {
 
@@ -108,4 +108,4 @@ const Kernels* avx2_kernels() {
   return ok ? &k : nullptr;
 }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

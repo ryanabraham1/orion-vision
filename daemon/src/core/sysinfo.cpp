@@ -19,7 +19,7 @@
 #include "core/fs.h"
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 static std::optional<double> read_number(const std::string& path) {
   std::ifstream f(path);
@@ -178,7 +178,7 @@ SystemInfo SystemMonitor::sample(const std::string& data_dir) {
 
 std::string hostname() {
   char buf[256] = {};
-  if (gethostname(buf, sizeof buf - 1) != 0) return "hyperion";
+  if (gethostname(buf, sizeof buf - 1) != 0) return "orion";
   return buf;
 }
 
@@ -192,4 +192,4 @@ long rss_kb() {
 
 int open_fd_count() { return int(fs::list_dir("/proc/self/fd").size()); }
 
-}  // namespace hyperion
+}  // namespace orion

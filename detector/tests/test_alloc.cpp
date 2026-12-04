@@ -24,7 +24,7 @@ void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
-using namespace hyperion;
+using namespace orion;
 
 int main() {
   std::vector<synth::Frame> frames(8);

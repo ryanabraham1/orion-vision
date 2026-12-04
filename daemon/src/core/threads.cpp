@@ -8,7 +8,7 @@
 
 #include <algorithm>
 
-namespace hyperion {
+namespace orion {
 
 std::vector<int> available_cpus() {
   std::vector<int> out;
@@ -80,4 +80,4 @@ void set_thread_name(const std::string& name) {
   pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());
 }
 
-}  // namespace hyperion
+}  // namespace orion

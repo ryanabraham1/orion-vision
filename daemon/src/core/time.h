@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <ctime>
 
-namespace hyperion {
+namespace orion {
 
 inline int64_t mono_us() {
   timespec ts;
@@ -35,4 +35,4 @@ inline void sleep_until_mono_us(int64_t t_us) {
   }
 }
 
-}  // namespace hyperion
+}  // namespace orion

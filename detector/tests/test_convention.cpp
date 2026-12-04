@@ -7,7 +7,7 @@
 #include "check.h"
 #include "scene_util.h"
 
-using namespace hyperion;
+using namespace orion;
 
 static void measure(DetectorBackend backend, float decimate, bool refine, double& bx, double& by, double& rms, int& n) {
   DetectorConfig cfg;

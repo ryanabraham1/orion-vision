@@ -4,7 +4,7 @@
 
 #include "pose/geometry.h"
 
-namespace hyperion {
+namespace orion {
 
 /// Object points (OpenCV tag frame, z = 0): 0 = (-s/2, s/2), 1 = (s/2, s/2), 2 = (s/2, -s/2),
 /// 3 = (-s/2, -s/2) — i.e. bottom-left, bottom-right, top-right, top-left, matching the detector's
@@ -16,4 +16,4 @@ bool ippe_square(const double img[4][2], double tag_size, Pose3& best, double& e
 /// RMS reprojection error (normalized units) of `obj` (n points) through pose P against `img`.
 double reproj_rms(const Pose3& P, const Vec3* obj, const double (*img)[2], int n);
 
-}  // namespace hyperion
+}  // namespace orion

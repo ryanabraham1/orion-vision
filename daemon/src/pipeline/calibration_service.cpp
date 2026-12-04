@@ -13,7 +13,7 @@
 #include "core/threads.h"
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -246,7 +246,7 @@ Calibration parse_calibration_upload(const json& j, const std::string& camera) {
       c.rms = j["avg_reprojection_error"].get<double>();
     if (j.contains("nr_of_frames") && j["nr_of_frames"].is_number_integer()) c.num_views = j["nr_of_frames"].get<int>();
   } else {
-    throw ConfigError("unrecognised calibration format (expected Hyperion, PhotonVision or calibdb JSON)");
+    throw ConfigError("unrecognised calibration format (expected Orion, PhotonVision or calibdb JSON)");
   }
   if (c.per_view.empty() && c.num_views == 0) c.num_views = 0;
   std::string e = validate_calibration(c);
@@ -518,7 +518,7 @@ json CalibrationService::to_json() const {
   j["camera"] = id_;
   j["active"] = active_.load();
   j["board"] = board_to_json(board_);
-  j["mode"] = hyperion::to_json(mode_);
+  j["mode"] = orion::to_json(mode_);
   static const char* names[] = {"collecting", "solving", "solved", "failed"};
   j["state"] = names[int(state_.load())];
   j["autoCapture"] = session_ ? session_->auto_capture() : false;
@@ -551,4 +551,4 @@ void CalibrationService::notify() {
   if (on_change_) on_change_();
 }
 
-}  // namespace hyperion
+}  // namespace orion

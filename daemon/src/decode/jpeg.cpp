@@ -10,7 +10,7 @@
 #include <turbojpeg.h>
 // clang-format on
 
-namespace hyperion {
+namespace orion {
 
 namespace {
 
@@ -151,4 +151,4 @@ bool JpegEncoder::encode_gray(const uint8_t* src, int w, int h, int stride, int 
   return true;
 }
 
-}  // namespace hyperion
+}  // namespace orion

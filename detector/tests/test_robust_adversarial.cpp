@@ -43,8 +43,8 @@ void operator delete[](void* p) noexcept { track_free(p); }
 void operator delete(void* p, std::size_t) noexcept { track_free(p); }
 void operator delete[](void* p, std::size_t) noexcept { track_free(p); }
 
-using namespace hyperion;
-using namespace hyperion::robust;
+using namespace orion;
+using namespace orion::robust;
 
 namespace {
 

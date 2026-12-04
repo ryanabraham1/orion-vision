@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.networktables.BooleanPublisher;
@@ -11,18 +11,18 @@ import edu.wpi.first.networktables.PubSubOption;
 import edu.wpi.first.networktables.StringPublisher;
 
 /**
- * Publishes the robot state Hyperion uses: gyro heading (for heading-constrained pose solving),
+ * Publishes the robot state Orion uses: gyro heading (for heading-constrained pose solving),
  * enabled state and match name (for automatic, log-synchronised recording).
  *
  * <pre>{@code
- * HyperionRobotState hyperion = new HyperionRobotState();
+ * OrionRobotState orion = new OrionRobotState();
  *
  * // every loop (ideally from the odometry thread, right when the gyro is sampled):
- * hyperion.setHeading(gyro.getRotation2d(), gyroYawRateRadPerSec);
- * hyperion.setEnabled(DriverStation.isEnabled());
+ * orion.setHeading(gyro.getRotation2d(), gyroYawRateRadPerSec);
+ * orion.setEnabled(DriverStation.isEnabled());
  * }</pre>
  */
-public class HyperionRobotState {
+public class OrionRobotState {
   private final NetworkTableInstance inst;
   private final DoubleArrayPublisher headingPub;
   private final BooleanPublisher enabledPub;
@@ -31,14 +31,14 @@ public class HyperionRobotState {
   private final BooleanPublisher recordPub;
   private final IntegerArrayPublisher allowedIdsPub;
 
-  public HyperionRobotState() {
+  public OrionRobotState() {
     this(NetworkTableInstance.getDefault());
   }
 
-  public HyperionRobotState(NetworkTableInstance inst) {
+  public OrionRobotState(NetworkTableInstance inst) {
     this.inst = inst;
-    NetworkTable robot = inst.getTable("hyperion").getSubTable("robot");
-    NetworkTable control = inst.getTable("hyperion").getSubTable("control");
+    NetworkTable robot = inst.getTable("orion").getSubTable("robot");
+    NetworkTable control = inst.getTable("orion").getSubTable("control");
     headingPub =
         robot
             .getDoubleArrayTopic("heading")
@@ -51,7 +51,7 @@ public class HyperionRobotState {
     alliancePub = robot.getStringTopic("alliance").publish();
     recordPub = control.getBooleanTopic("record").publish();
     allowedIdsPub = control.getIntegerArrayTopic("allowed_tag_ids").publish();
-    HyperionTimeServer.start();
+    OrionTimeServer.start();
     enabledPub.set(false);
     matchPub.set("");
     alliancePub.set("");

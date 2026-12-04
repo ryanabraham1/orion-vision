@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 std::string sha1_base64(const std::string& s);
 std::string base64_encode(const uint8_t* p, size_t n);
@@ -75,4 +75,4 @@ class WebSocketClient {
   uint32_t mask_state_ = 0x9e3779b9;
 };
 
-}  // namespace hyperion
+}  // namespace orion

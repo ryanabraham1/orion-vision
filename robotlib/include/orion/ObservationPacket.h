@@ -1,4 +1,4 @@
-// Hyperion Vision robot library — decoder for the `hyperion.obs.v1` packet (docs/NT_SCHEMA.md).
+// Orion Vision robot library — decoder for the `orion.obs.v1` packet (docs/NT_SCHEMA.md).
 // Standard C++ only (no WPILib), so it can be unit tested anywhere.
 #pragma once
 
@@ -9,7 +9,7 @@
 #include <span>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 struct PacketTag {
   int id = -1;
@@ -133,4 +133,4 @@ struct ObservationPacket {
   };
 };
 
-}  // namespace hyperion
+}  // namespace orion

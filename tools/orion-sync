@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""hyperion-sync — align Hyperion recordings with robot logs.
+"""orion-sync — align Orion recordings with robot logs.
 
 Every recorded frame has a capture time in two clocks: CLOCK_MONOTONIC on the coprocessor
 (`capture_mono_us`, the MKV timestamps are `capture_mono_us - startMonoUs`) and robot / FPGA time
 (`capture_server_us`, valid when `synced` = 1). Robot logs (.wpilog from DataLogManager or
 AdvantageKit) are stamped in robot time, and while recording the daemon publishes
-`/hyperion/<cam>/recording/frame_index` with the frame's capture time as its NT timestamp, so a log
+`/orion/<cam>/recording/frame_index` with the frame's capture time as its NT timestamp, so a log
 that captures NT contains the exact mapping too.
 
 Commands
 
-  hyperion-sync info   REC [--camera NAME] [--log FILE.wpilog]
+  orion-sync info   REC [--camera NAME] [--log FILE.wpilog]
       Print, per camera, the log time of video time 0 — the value to type into AdvantageScope's
       video offset ("video starts at log time X s") — plus sync quality and frame statistics.
       With --log, the offset is also derived from the frame_index entries in the log and the two
       are cross-checked.
 
-  hyperion-sync export REC --camera NAME [--fps 50] [--start LOG_S] [--end LOG_S] -o OUT.(mkv|mp4)
+  orion-sync export REC --camera NAME [--fps 50] [--start LOG_S] [--end LOG_S] -o OUT.(mkv|mp4)
       Write a constant-frame-rate video whose frame j is the newest camera frame captured at or
       before log time START + j/fps (sample-and-hold, never a frame from the future). The
       default START is the first frame's log time rounded up to the output frame grid, so
@@ -65,7 +65,7 @@ class Track:
                 r = csv.reader(f)
                 header = next(r, None)
                 if not header or header[0] != "frame_index":
-                    raise SystemExit(f"{self.index}: not a Hyperion frames.csv")
+                    raise SystemExit(f"{self.index}: not a Orion frames.csv")
                 for line in r:
                     if len(line) < 7:
                         break   # torn last line (power loss): the MKV is cut there too
@@ -88,7 +88,7 @@ def load_recording(path: str):
     """Returns (tracks, tmpdir-or-None)."""
     tmp = None
     if os.path.isfile(path) and zipfile.is_zipfile(path):
-        tmp = tempfile.mkdtemp(prefix="hyperion-sync-")
+        tmp = tempfile.mkdtemp(prefix="orion-sync-")
         with zipfile.ZipFile(path) as z:
             for n in z.namelist():
                 dest = os.path.realpath(os.path.join(tmp, n))
@@ -114,7 +114,7 @@ def load_recording(path: str):
         if isinstance(meta, dict) and "video" in meta and "index" in meta:
             tracks.append(Track(meta, os.path.dirname(f)))
     if not tracks:
-        raise SystemExit(f"{path}: no Hyperion recording sidecars found")
+        raise SystemExit(f"{path}: no Orion recording sidecars found")
     return tracks, tmp
 
 
@@ -189,7 +189,7 @@ def log_frame_times(log_path, track):
     nick = track.meta.get("nickname") or track.meta.get("camera")
     out = {}
     names = set()
-    for name, ts, v in read_wpilog(log_path, [f"/hyperion/{nick}/recording/frame_index"]):
+    for name, ts, v in read_wpilog(log_path, [f"/orion/{nick}/recording/frame_index"]):
         names.add(name)
         out.setdefault(v, ts)   # first occurrence (later duplicates come from other recordings)
     return out, names
@@ -263,7 +263,7 @@ def cmd_info(args):
             print(f"  from the log ({r['log_frames_matched']} frame_index values): {r['log_offset_s']:.6f} s"
                   + (f", differs from the CSV by {r['log_vs_csv_us']} µs" if "log_vs_csv_us" in r else ""))
         elif args.log:
-            print(f"  log: no /hyperion/{r['nickname']}/recording/frame_index values for this recording")
+            print(f"  log: no /orion/{r['nickname']}/recording/frame_index values for this recording")
         if r.get("synced_fraction") is not None and r["synced_fraction"] < 1:
             print(f"  only {r['synced_fraction'] * 100:.1f}% of frames were time-synced")
         if "warning" in r:
@@ -334,7 +334,7 @@ def cmd_export(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="hyperion-sync", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="orion-sync", description=__doc__.split("\n")[0])
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("info", help="print the AdvantageScope video offset and sync quality")

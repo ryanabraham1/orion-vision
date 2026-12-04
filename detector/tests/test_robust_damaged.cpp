@@ -16,8 +16,8 @@
 #include "check.h"
 #include "robust_util.h"
 
-using namespace hyperion;
-using namespace hyperion::robust;
+using namespace orion;
+using namespace orion::robust;
 
 namespace {
 
@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
       Rng r(s ^ 0xD1B54A32D192ED03ull);
       synth::Gray8 img = sc.img;
       T.apply(img, other.img, r);
-      const int before = hyperion::test::failures();
+      const int before = orion::test::failures();
       const double t0 = now_ms();
       fast.detect(img.view(), fd);
       const double ms = now_ms() - t0;
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
       }
       for (const auto& d : rd)
         if (on_gt(sc.gt, d)) ++n_ref;
-      if (hyperion::test::failures() != before)
+      if (orion::test::failures() != before)
         std::fprintf(stderr, "  reproduce: test_robust_damaged %llu (type %s) frame dumped to %s\n", (unsigned long long)s,
                      T.name, dump(img, T.name, s, i).c_str());
     }

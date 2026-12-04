@@ -1,4 +1,4 @@
-// Fake hyperiond: the complete HTTP API on a local port, with SSE, a synthetic MJPEG stream and
+// Fake oriond: the complete HTTP API on a local port, with SSE, a synthetic MJPEG stream and
 // (optionally) the built dashboard from dist/. `npm run mock` / `npm run dev:mock`.
 //
 //   tsx mock/server.ts [--port 5801] [--static dist] [--root] [--empty]
@@ -111,11 +111,11 @@ export async function startMockServer(opts: MockOptions & { port?: number; stati
             return void res.end(frame(Math.floor(clock() / 66) % LOOP_FRAMES));
           }
           const fps = Math.min(30, Math.max(1, Number(url.searchParams.get('fps') ?? 15)));
-          res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=hyperionframe', 'Cache-Control': 'no-cache, no-store' });
+          res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=orionframe', 'Cache-Control': 'no-cache, no-store' });
           streams.add(res);
           const push = () => {
             const jpg = frame((Math.floor(clock() / 66) + c.phase) % LOOP_FRAMES);
-            res.write(`--hyperionframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.length}\r\n\r\n`);
+            res.write(`--orionframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.length}\r\n\r\n`);
             res.write(jpg);
             res.write('\r\n');
           };
@@ -144,7 +144,7 @@ export async function startMockServer(opts: MockOptions & { port?: number; stati
         if (!file.startsWith(root)) return send(res, { status: 400, json: {} });
         if (!existsSync(file) || !statSync(file).isFile()) {
           if (extname(path)) return send(res, { status: 404, json: { error: { code: 'not_found', message: 'no such file' } } });
-          file = join(root, 'index.html'); // SPA fallback, like hyperiond
+          file = join(root, 'index.html'); // SPA fallback, like oriond
         }
         res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Cache-Control': file.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache' });
         return void res.end(readFileSync(file));
@@ -183,6 +183,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const staticDir = arg('static');
   const port = Number(arg('port') ?? 5801);
   startMockServer({ port, staticDir, root: process.argv.includes('--root'), seed: process.argv.includes('--empty') ? 'empty' : 'full' }).then(({ port: p }) => {
-    console.log(`mock hyperiond on http://127.0.0.1:${p}${staticDir ? ` (dashboard from ${staticDir})` : ' (API only)'}`);
+    console.log(`mock oriond on http://127.0.0.1:${p}${staticDir ? ` (dashboard from ${staticDir})` : ' (API only)'}`);
   });
 }

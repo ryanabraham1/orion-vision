@@ -2,9 +2,9 @@
 # Runs a heavy command (build, test suite, benchmark) while holding a machine-wide lock, so that
 # only one heavy job runs at a time on a small dev machine:
 #   scripts/heavy ninja -C build/daemon-host -j8
-# Waits for the lock; prints who holds it. Set HYPERION_HEAVY_LOCK to change the lock file.
+# Waits for the lock; prints who holds it. Set ORION_HEAVY_LOCK to change the lock file.
 set -euo pipefail
-LOCK="${HYPERION_HEAVY_LOCK:-$HOME/.cache/hyperion-heavy.lock}"
+LOCK="${ORION_HEAVY_LOCK:-$HOME/.cache/orion-heavy.lock}"
 mkdir -p "$(dirname "$LOCK")"
 exec 9>>"$LOCK"
 if ! flock -n 9; then

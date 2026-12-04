@@ -4,14 +4,14 @@
 #include <cstdio>
 #include <cstring>
 
-#include "hyperion/tag_family.h"
+#include "orion/tag_family.h"
 #include "prng.h"
 
-#ifdef HYPERION_SYNTH_HAVE_JPEG
+#ifdef ORION_SYNTH_HAVE_JPEG
 #include <turbojpeg.h>
 #endif
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 Camera Camera::from_hfov(int w, int h, double hfov_deg) {
   Camera c;
@@ -291,7 +291,7 @@ void to_gray8(const ImageF& img, Gray8& out, double gain, double gamma, double r
 }
 
 bool jpeg_roundtrip(Gray8& img, int quality) {
-#ifdef HYPERION_SYNTH_HAVE_JPEG
+#ifdef ORION_SYNTH_HAVE_JPEG
   tjhandle c = tjInitCompress();
   unsigned char* jbuf = nullptr;
   unsigned long jsize = 0;
@@ -338,4 +338,4 @@ bool read_pgm(const char* path, Gray8& img) {
   return ok;
 }
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

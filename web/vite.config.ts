@@ -17,7 +17,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': { target: process.env.HYPERION_API ?? 'http://127.0.0.1:5800', changeOrigin: true },
+      '/api': { target: process.env.ORION_API ?? 'http://127.0.0.1:5800', changeOrigin: true },
     },
   },
   test: {

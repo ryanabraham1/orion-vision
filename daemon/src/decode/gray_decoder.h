@@ -9,7 +9,7 @@
 #include "core/frame_pool.h"
 #include "decode/jpeg.h"
 
-namespace hyperion {
+namespace orion {
 
 enum class DecodeError { None, PoolExhausted, Corrupt, WrongSize, Unsupported };
 
@@ -25,4 +25,4 @@ class GrayDecoder {
   std::unique_ptr<JpegLumaDecoder> jpeg_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

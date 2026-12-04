@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 enum class PixelFormat : uint8_t { Unknown, GREY, YUYV, UYVY, NV12, MJPG };
 
@@ -162,4 +162,4 @@ inline void FrameRef::reset() {
   b_ = nullptr;
 }
 
-}  // namespace hyperion
+}  // namespace orion

@@ -5,10 +5,10 @@
 #include "core/latest.h"
 #include "core/stats.h"
 #include "core/zip.h"
-#include "nt/hyperion_nt.h"
+#include "nt/orion_nt.h"
 #include "pose/field_layout.h"
 
-using namespace hyperion;
+using namespace orion;
 
 TEST_CASE("latest slot: never queues, counts drops") {
   LatestSlot<int> s;
@@ -57,7 +57,7 @@ TEST_CASE("heading buffer: interpolation and bounded extrapolation") {
 }
 
 TEST_CASE("field layouts: builtin 2025 + 2026 are embedded, 2026 welded is the default") {
-  FieldLayoutStore st("/nonexistent-hyperion-layouts");
+  FieldLayoutStore st("/nonexistent-orion-layouts");
   st.load();
   auto names = st.names();
   CHECK(std::find(names.begin(), names.end(), "2025-reefscape-welded") != names.end());

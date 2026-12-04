@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the pinned third-party static libraries (minimal OpenCV + libjpeg-turbo) into .deps/<triple>/.
 #   scripts/bootstrap-deps.sh host      # native build for this machine
-#   scripts/bootstrap-deps.sh aarch64   # cross build with zig (HYPERION_ZIG_TARGET selects libc)
+#   scripts/bootstrap-deps.sh aarch64   # cross build with zig (ORION_ZIG_TARGET selects libc)
 set -euo pipefail
 TRIPLE="${1:-host}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

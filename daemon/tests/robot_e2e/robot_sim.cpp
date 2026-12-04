@@ -1,8 +1,8 @@
 // Simulated robot program for the robot end-to-end test (daemon/tests/robot_e2e/run.py).
 //
 // It is what a team's robot code does with robotlib: it runs the NT server (as the roboRIO /
-// SystemCore does), creates HyperionRobotState (which starts the UDP time server) and a
-// HyperionCamera, publishes the gyro heading, enabled state, match name and robot-to-camera
+// SystemCore does), creates OrionRobotState (which starts the UDP time server) and a
+// OrionCamera, publishes the gyro heading, enabled state, match name and robot-to-camera
 // transform, and reads observations every 20 ms loop. Built against real WPILib 2026 and 2027.
 //
 //   robot_sim <nt-port> <camera-nickname>
@@ -13,13 +13,13 @@
 //                                        (ntcore's server otherwise sends to clients every 100 ms)
 //   enabled 0|1                          SetEnabled()
 //   match <name>                         SetMatch()
-//   r2c x y z qw qx qy qz                HyperionCamera::SetRobotToCamera()
+//   r2c x y z qw qx qy qz                OrionCamera::SetRobotToCamera()
 //   offset                               prints ntc::Now() - CLOCK_MONOTONIC (µs, bracketed)
 //   quit
 // stdout, JSON lines:
 //   {"hello":1,"udpPort":…,"epoch":…}
 //   {"offset":…,"spread":…}
-//   {"obs":{…}}   one per frame from HyperionCamera::ReadAll(), plus "accepted" = DefaultFilter
+//   {"obs":{…}}   one per frame from OrionCamera::ReadAll(), plus "accepted" = DefaultFilter
 //   {"stats":{…}} once per second: pings answered, dropped / malformed packets, connected, fps
 #include <time.h>
 #include <unistd.h>
@@ -35,9 +35,9 @@
 #include <string>
 #include <thread>
 
-#include "hyperion/Hyperion.h"
+#include "orion/Orion.h"
 
-namespace un = hyperion::un;
+namespace un = orion::un;
 
 namespace {
 
@@ -56,7 +56,7 @@ int64_t mono_us() {
   return int64_t{ts.tv_sec} * 1'000'000 + ts.tv_nsec / 1000;
 }
 
-std::string obs_json(const hyperion::HyperionObservation& o) {
+std::string obs_json(const orion::OrionObservation& o) {
   char buf[1024];
   const auto& p = o.robotPose;
   const auto& q = p.Rotation().GetQuaternion();
@@ -69,7 +69,7 @@ std::string obs_json(const hyperion::HyperionObservation& o) {
                 o.camera.c_str(), un::microsecond_t{o.timestamp}.value(), o.frameSeq,
                 un::microsecond_t{o.latency}.value(), o.timeSynced, o.poseValid, o.multiTag,
                 o.headingConstrained, o.calibrated,
-                hyperion::HyperionCamera::DefaultFilter(o), p.X().value(), p.Y().value(),
+                orion::OrionCamera::DefaultFilter(o), p.X().value(), p.Y().value(),
                 p.Z().value(), q.W(), q.X(), q.Y(), q.Z(), p.Rotation().Z().value(), o.tagsUsed,
                 o.tags.size(), o.stdX, o.stdY, o.stdTheta);
   return buf;
@@ -84,21 +84,21 @@ int main(int argc, char** argv) {
   }
   const int ntPort = std::atoi(argv[1]);
   const std::string nick = argv[2];
-  namespace ntc = hyperion::ntc;
-  namespace geo = hyperion::geo;
+  namespace ntc = orion::ntc;
+  namespace geo = orion::geo;
 
   auto inst = ntc::NetworkTableInstance::Create();
-  std::string persist = "/tmp/hyperion-robot-sim-" + std::to_string(::getpid()) + ".json";
-#if HYPERION_WPILIB_2027
+  std::string persist = "/tmp/orion-robot-sim-" + std::to_string(::getpid()) + ".json";
+#if ORION_WPILIB_2027
   inst.StartServer(persist, "127.0.0.1", "", ntPort);
 #else
   inst.StartServer(persist, "127.0.0.1", 0, ntPort);
 #endif
   {
     // Time server on a free port (a real robot uses 5809); the daemon is pointed at it with
-    // HYPERION_TIMESYNC_PORT.
-    hyperion::HyperionRobotState robot{inst, 0};
-    hyperion::HyperionCamera camera{inst, nick};
+    // ORION_TIMESYNC_PORT.
+    orion::OrionRobotState robot{inst, 0};
+    orion::OrionCamera camera{inst, nick};
     const auto* ts = robot.GetTimeServer();
     if (!ts || !ts->IsRunning()) {
       std::fprintf(stderr, "time server did not start\n");
@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
     }
     emit("{\"hello\":1,\"udpPort\":" + std::to_string(ts->GetPort()) +
          ",\"epoch\":" + std::to_string(ts->GetEpoch()) + ",\"wpilib\":" +
-         (HYPERION_WPILIB_2027 ? "2027" : "2026") + "}");
+         (ORION_WPILIB_2027 ? "2027" : "2026") + "}");
 
     std::atomic<bool> stop{false};
     int flushHeading = 0;

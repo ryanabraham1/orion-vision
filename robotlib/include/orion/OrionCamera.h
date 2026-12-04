@@ -1,6 +1,6 @@
-// Hyperion Vision robot library — robot-side handle for one Hyperion camera.
+// Orion Vision robot library — robot-side handle for one Orion camera.
 //
-//   hyperion::HyperionCamera front{"front"};
+//   orion::OrionCamera front{"front"};
 //
 //   // in Periodic():
 //   for (const auto& obs : front.ReadObservations()) {
@@ -23,13 +23,13 @@
 #include <vector>
 
 
-#include "hyperion/ObservationPacket.h"
-#include "hyperion/WpilibCompat.h"
+#include "orion/ObservationPacket.h"
+#include "orion/WpilibCompat.h"
 
-namespace hyperion {
+namespace orion {
 
 /// One AprilTag seen in a frame.
-struct HyperionTag {
+struct OrionTag {
   int id = -1;
   int hamming = 0;
   double decisionMargin = 0;
@@ -49,8 +49,8 @@ struct HyperionTag {
   }
 };
 
-/// Everything Hyperion measured from one camera frame.
-struct HyperionObservation {
+/// Everything Orion measured from one camera frame.
+struct OrionObservation {
   std::string camera;
   /// Capture time (middle of the exposure) in the robot's FPGA time base.
   un::second_t timestamp{0};
@@ -72,16 +72,16 @@ struct HyperionObservation {
   double stdX = 0, stdY = 0, stdTheta = 0;  ///< suggested std devs: m, m, rad
   int tagsUsed = 0;
   double fps = 0;
-  std::vector<HyperionTag> tags;
+  std::vector<OrionTag> tags;
 
   geo::Pose2d RobotPose2d() const { return robotPose.ToPose2d(); }
   /// Suggested measurement standard deviations for AddVisionMeasurement (x m, y m, heading rad).
   Array<double, 3> StdDevs() const { return {stdX, stdY, stdTheta}; }
   bool HasTags() const { return !tags.empty(); }
 
-  static HyperionObservation From(std::string_view camera, const ObservationPacket& p,
+  static OrionObservation From(std::string_view camera, const ObservationPacket& p,
                                   int64_t ntTimestampUs) {
-    HyperionObservation o;
+    OrionObservation o;
     o.camera = camera;
     int64_t us = p.captureTimeUs != 0 ? p.captureTimeUs : ntTimestampUs;
     o.timestamp = un::microsecond_t{static_cast<double>(us)};
@@ -113,7 +113,7 @@ struct HyperionObservation {
     o.fps = p.fps;
     o.tags.reserve(p.tags.size());
     for (const PacketTag& t : p.tags) {
-      HyperionTag tag;
+      OrionTag tag;
       tag.id = t.id;
       tag.hamming = t.hamming;
       tag.decisionMargin = t.decisionMargin;
@@ -143,22 +143,22 @@ struct HyperionObservation {
   }
 };
 
-class HyperionCamera {
+class OrionCamera {
  public:
-  using Filter = std::function<bool(const HyperionObservation&)>;
+  using Filter = std::function<bool(const OrionObservation&)>;
 
   /// Default acceptance test: valid pose, synchronised clock, calibrated camera.
-  static bool DefaultFilter(const HyperionObservation& o) {
+  static bool DefaultFilter(const OrionObservation& o) {
     return o.poseValid && o.timeSynced && o.calibrated;
   }
 
-  explicit HyperionCamera(std::string_view name)
-      : HyperionCamera{ntc::NetworkTableInstance::GetDefault(), name} {}
+  explicit OrionCamera(std::string_view name)
+      : OrionCamera{ntc::NetworkTableInstance::GetDefault(), name} {}
 
-  HyperionCamera(ntc::NetworkTableInstance inst, std::string_view name) : m_name{name} {
-    auto table = inst.GetTable("hyperion")->GetSubTable(name);
+  OrionCamera(ntc::NetworkTableInstance inst, std::string_view name) : m_name{name} {
+    auto table = inst.GetTable("orion")->GetSubTable(name);
     m_observationSub = table->GetRawTopic("observation")
-                           .Subscribe("hyperion.obs.v1", {},
+                           .Subscribe("orion.obs.v1", {},
                                       {.pollStorage = 40,
                                        .periodic = 0.005,
                                        .sendAll = true,
@@ -185,9 +185,9 @@ class HyperionCamera {
 
   /// Every accepted observation received since the previous call, oldest first. Call exactly
   /// once per robot loop.
-  std::vector<HyperionObservation> ReadObservations() {
-    std::vector<HyperionObservation> all = ReadAll();
-    std::vector<HyperionObservation> out;
+  std::vector<OrionObservation> ReadObservations() {
+    std::vector<OrionObservation> all = ReadAll();
+    std::vector<OrionObservation> out;
     out.reserve(all.size());
     for (auto& o : all) {
       if (m_filter(o)) out.push_back(std::move(o));
@@ -197,8 +197,8 @@ class HyperionCamera {
 
   /// Every frame received since the previous call, including frames with no tags or no valid
   /// pose. Use either this or ReadObservations(), not both — they share a queue.
-  std::vector<HyperionObservation> ReadAll() {
-    std::vector<HyperionObservation> out;
+  std::vector<OrionObservation> ReadAll() {
+    std::vector<OrionObservation> out;
     for (const auto& raw : m_observationSub.ReadQueue()) {
       auto packet = ObservationPacket::Decode(raw.value);
       if (!packet) {
@@ -210,14 +210,14 @@ class HyperionCamera {
       }
       m_lastFrameSeq = packet->frameSeq;
       m_haveSeq = true;
-      out.push_back(HyperionObservation::From(m_name, *packet, raw.time));
+      out.push_back(OrionObservation::From(m_name, *packet, raw.time));
     }
     if (!out.empty()) m_latest = out.back();
     return out;
   }
 
   /// The most recent frame seen by a read call (may have no pose).
-  const std::optional<HyperionObservation>& GetLatest() const { return m_latest; }
+  const std::optional<OrionObservation>& GetLatest() const { return m_latest; }
 
   /// True while the coprocessor reports that the camera is delivering frames.
   bool IsConnected() const { return m_connectedSub.Get(); }
@@ -238,11 +238,11 @@ class HyperionCamera {
   ntc::DoubleSubscriber m_latencySub;
   ntc::DoubleArrayPublisher m_robotToCameraPub;
   Filter m_filter = DefaultFilter;
-  std::optional<HyperionObservation> m_latest;
+  std::optional<OrionObservation> m_latest;
   uint32_t m_lastFrameSeq = 0;
   bool m_haveSeq = false;
   uint64_t m_droppedFrames = 0;
   uint64_t m_malformedPackets = 0;
 };
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
-const KEY = 'hyperion.theme';
+const KEY = 'orion.theme';
 
 function read(): ThemeChoice {
   try {

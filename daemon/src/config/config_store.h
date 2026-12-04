@@ -8,7 +8,7 @@
 
 #include "config/types.h"
 
-namespace hyperion {
+namespace orion {
 
 class ConfigStore {
  public:
@@ -49,4 +49,4 @@ class ConfigStore {
   std::string last_save_error_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,4 +1,4 @@
-// Hyperion synthetic renderer: supersampled, ground-truth-exact AprilTag scenes.
+// Orion synthetic renderer: supersampled, ground-truth-exact AprilTag scenes.
 //
 // Pixel convention: OpenCV — pixel (i, j) covers [i-0.5, i+0.5] x [j-0.5, j+0.5], its centre is
 // (i, j). Ground-truth corners are exact projections (pinhole + Brown-Conrady distortion) of the
@@ -12,9 +12,9 @@
 #include <random>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 struct Camera {
   int width = 1600, height = 1200;
@@ -106,6 +106,6 @@ bool jpeg_roundtrip(Gray8& img, int quality);
 bool write_pgm(const char* path, const Gray8& img);
 bool read_pgm(const char* path, Gray8& img);
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth
 
 #include "synth_impl.h"

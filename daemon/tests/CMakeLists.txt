@@ -1,4 +1,4 @@
-# hyperiond unit tests (doctest) + e2e / fault suites (Python, labelled so CI's `-LE "slow|e2e"` skips them).
+# oriond unit tests (doctest) + e2e / fault suites (Python, labelled so CI's `-LE "slow|e2e"` skips them).
 add_executable(test_daemon
   main.cpp
   test_time_sync.cpp
@@ -12,7 +12,7 @@ add_executable(test_daemon
   test_discovery.cpp
 )
 target_include_directories(test_daemon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/doctest)
-target_link_libraries(test_daemon PRIVATE hyperiond_core)
+target_link_libraries(test_daemon PRIVATE oriond_core)
 target_compile_options(test_daemon PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(CMAKE_CROSSCOMPILING)
   target_link_options(test_daemon PRIVATE -static)
@@ -24,14 +24,14 @@ set_tests_properties(daemon.unit PROPERTIES LABELS "unit" TIMEOUT 600)
 if(NOT CMAKE_CROSSCOMPILING)
   set(_py ${CMAKE_SOURCE_DIR}/.deps/py/venv/bin/python)
   if(EXISTS ${_py})
-    add_test(NAME daemon.e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/e2e.py --binary $<TARGET_FILE:hyperiond>)
+    add_test(NAME daemon.e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/e2e.py --binary $<TARGET_FILE:oriond>)
     set_tests_properties(daemon.e2e PROPERTIES LABELS "e2e;slow" TIMEOUT 1200)
-    add_test(NAME tools.hyperion-sync COMMAND ${_py} ${CMAKE_SOURCE_DIR}/tools/tests/test_hyperion_sync.py)
-    set_tests_properties(tools.hyperion-sync PROPERTIES LABELS "unit;tools" TIMEOUT 300)
-    add_test(NAME daemon.faults COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/faults.py --binary $<TARGET_FILE:hyperiond>)
+    add_test(NAME tools.orion-sync COMMAND ${_py} ${CMAKE_SOURCE_DIR}/tools/tests/test_orion_sync.py)
+    set_tests_properties(tools.orion-sync PROPERTIES LABELS "unit;tools" TIMEOUT 300)
+    add_test(NAME daemon.faults COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/faults.py --binary $<TARGET_FILE:oriond>)
     set_tests_properties(daemon.faults PROPERTIES LABELS "faults;e2e;slow" TIMEOUT 3600)
-    # robotlib robot program (real WPILib 2026 + 2027 ntcore) <-> hyperiond; skipped (77) without WPILib
-    add_test(NAME daemon.robot-e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/robot_e2e/run.py --binary $<TARGET_FILE:hyperiond>)
+    # robotlib robot program (real WPILib 2026 + 2027 ntcore) <-> oriond; skipped (77) without WPILib
+    add_test(NAME daemon.robot-e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/robot_e2e/run.py --binary $<TARGET_FILE:oriond>)
     set_tests_properties(daemon.robot-e2e PROPERTIES LABELS "e2e;robot" TIMEOUT 900 SKIP_RETURN_CODE 77)
   endif()
 endif()

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 enum class LogLevel : uint8_t { Debug = 0, Info = 1, Warn = 2, Error = 3 };
 
@@ -50,4 +50,4 @@ void error(std::format_string<A...> f, A&&... a) {
 }
 
 }  // namespace log
-}  // namespace hyperion
+}  // namespace orion

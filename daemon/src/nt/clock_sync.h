@@ -11,7 +11,7 @@
 
 #include "nt/time_sync.h"
 
-namespace hyperion {
+namespace orion {
 
 enum class SyncSource : uint8_t { None, Udp, Nt };
 const char* sync_source_name(SyncSource s);   // "udp" | "nt" | null-ish ""
@@ -91,4 +91,4 @@ class UdpTimeClient {
   std::atomic<uint64_t> pongs_{0};
 };
 
-}  // namespace hyperion
+}  // namespace orion

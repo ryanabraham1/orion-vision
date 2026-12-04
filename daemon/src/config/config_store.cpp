@@ -5,7 +5,7 @@
 #include "core/fs.h"
 #include "core/log.h"
 
-namespace hyperion {
+namespace orion {
 
 ConfigStore::ConfigStore(std::string path) : path_(std::move(path)) {}
 
@@ -144,4 +144,4 @@ bool ConfigStore::replace_all(const json& j, std::string* err) {
   return save_locked(err);
 }
 
-}  // namespace hyperion
+}  // namespace orion

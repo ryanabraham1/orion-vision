@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 /// CPUs this process may run on (sched_getaffinity), sorted.
 std::vector<int> available_cpus();
@@ -30,4 +30,4 @@ bool try_set_fifo(int priority);
 void set_background_priority(int nice_inc = 10);
 void set_thread_name(const std::string& name);
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.networktables.BooleanSubscriber;
@@ -14,13 +14,13 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * Robot-side handle for one Hyperion camera.
+ * Robot-side handle for one Orion camera.
  *
  * <pre>{@code
- * HyperionCamera front = new HyperionCamera("front");
+ * OrionCamera front = new OrionCamera("front");
  *
  * // in periodic():
- * for (HyperionObservation obs : front.readObservations()) {
+ * for (OrionObservation obs : front.readObservations()) {
  *   poseEstimator.addVisionMeasurement(
  *       obs.robotPose2d(), obs.timestampSeconds(), obs.stdDevs());
  * }
@@ -30,9 +30,9 @@ import java.util.function.Predicate;
  * robot loops, even at 60 fps) and, by default, only frames that carry a valid, time-synchronised
  * pose. Timestamps are capture times in the FPGA time base.
  */
-public class HyperionCamera {
+public class OrionCamera {
   /** Default acceptance test: valid pose, synchronised clock, calibrated camera. */
-  public static final Predicate<HyperionObservation> DEFAULT_FILTER =
+  public static final Predicate<OrionObservation> DEFAULT_FILTER =
       o -> o.poseValid() && o.timeSynced() && o.calibrated();
 
   private final String name;
@@ -42,24 +42,24 @@ public class HyperionCamera {
   private final DoubleSubscriber latencySub;
   private final DoubleArrayPublisher robotToCameraPub;
 
-  private Predicate<HyperionObservation> filter = DEFAULT_FILTER;
-  private HyperionObservation latest;
+  private Predicate<OrionObservation> filter = DEFAULT_FILTER;
+  private OrionObservation latest;
   private long lastFrameSeq = -1;
   private long droppedFrames;
   private long malformedPackets;
 
-  public HyperionCamera(String name) {
+  public OrionCamera(String name) {
     this(NetworkTableInstance.getDefault(), name);
   }
 
-  public HyperionCamera(NetworkTableInstance inst, String name) {
+  public OrionCamera(NetworkTableInstance inst, String name) {
     this.name = name;
-    NetworkTable table = inst.getTable("hyperion").getSubTable(name);
+    NetworkTable table = inst.getTable("orion").getSubTable(name);
     observationSub =
         table
             .getRawTopic("observation")
             .subscribe(
-                "hyperion.obs.v1",
+                "orion.obs.v1",
                 new byte[0],
                 PubSubOption.sendAll(true),
                 PubSubOption.keepDuplicates(true),
@@ -89,7 +89,7 @@ public class HyperionCamera {
   }
 
   /** Replaces the acceptance filter used by {@link #readObservations()}. */
-  public void setFilter(Predicate<HyperionObservation> filter) {
+  public void setFilter(Predicate<OrionObservation> filter) {
     this.filter = filter;
   }
 
@@ -97,9 +97,9 @@ public class HyperionCamera {
    * Returns every accepted observation received since the previous call, oldest first. Call
    * exactly once per robot loop.
    */
-  public List<HyperionObservation> readObservations() {
-    List<HyperionObservation> out = new ArrayList<>();
-    for (HyperionObservation o : readAll()) {
+  public List<OrionObservation> readObservations() {
+    List<OrionObservation> out = new ArrayList<>();
+    for (OrionObservation o : readAll()) {
       if (filter.test(o)) {
         out.add(o);
       }
@@ -111,9 +111,9 @@ public class HyperionCamera {
    * Returns every frame received since the previous call, including frames with no tags or no
    * valid pose. Use either this or {@link #readObservations()}, not both — they share a queue.
    */
-  public List<HyperionObservation> readAll() {
+  public List<OrionObservation> readAll() {
     TimestampedRaw[] queue = observationSub.readQueue();
-    List<HyperionObservation> out = new ArrayList<>(queue.length);
+    List<OrionObservation> out = new ArrayList<>(queue.length);
     for (TimestampedRaw raw : queue) {
       ObservationPacket packet = ObservationPacket.decode(raw.value);
       if (packet == null) {
@@ -124,7 +124,7 @@ public class HyperionCamera {
         droppedFrames += packet.frameSeq - lastFrameSeq - 1;
       }
       lastFrameSeq = packet.frameSeq;
-      HyperionObservation o = HyperionObservation.from(name, packet, raw.timestamp);
+      OrionObservation o = OrionObservation.from(name, packet, raw.timestamp);
       latest = o;
       out.add(o);
     }
@@ -132,7 +132,7 @@ public class HyperionCamera {
   }
 
   /** The most recent frame seen by a read call (may have no pose), or null before the first. */
-  public HyperionObservation getLatest() {
+  public OrionObservation getLatest() {
     return latest;
   }
 

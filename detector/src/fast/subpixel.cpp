@@ -32,7 +32,7 @@
 #include "detmath.h"
 #include "fast/fast_internal.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 namespace {
 
@@ -750,4 +750,4 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
   det.center[1] = H[5] / H[8];
 }
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

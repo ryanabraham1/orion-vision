@@ -3,9 +3,9 @@
 
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 class Backend {
  public:
@@ -40,4 +40,4 @@ void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets);
 /// Shortest side length of a quad.
 double shortest_side(const double c[4][2]);
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

@@ -1,8 +1,8 @@
 #include "check.h"
-#include "hyperion/tag_family.h"
+#include "orion/tag_family.h"
 #include "scene_util.h"
 
-using namespace hyperion;
+using namespace orion;
 
 int main() {
   CHECK(tag_count(TagFamily::Tag36h11) == 587);

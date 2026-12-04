@@ -2,7 +2,7 @@
 
 #include "camera/fault.h"
 
-namespace hyperion {
+namespace orion {
 
 const char* ts_source_name(TsSource s) {
   switch (s) {
@@ -75,4 +75,4 @@ std::unique_ptr<FrameSource> make_source(const std::string& spec, const SourceCo
   return src;
 }
 
-}  // namespace hyperion
+}  // namespace orion

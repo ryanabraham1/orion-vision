@@ -15,9 +15,9 @@
 #include "config/types.h"
 #include "core/frame_pool.h"
 #include "core/latest.h"
-#include "hyperion/calib.h"
+#include "orion/calib.h"
 
-namespace hyperion {
+namespace orion {
 
 struct Calibration {
   std::string camera;
@@ -29,7 +29,7 @@ struct Calibration {
   std::vector<double> per_view;
   int num_views = 0;
   json board = nullptr;
-  std::string source = "hyperion";   // hyperion | import
+  std::string source = "orion";   // orion | import
 };
 
 json calibration_to_json(const Calibration& c);
@@ -115,4 +115,4 @@ class CalibrationService {
   int64_t last_notify_us_ = 0;
 };
 
-}  // namespace hyperion
+}  // namespace orion

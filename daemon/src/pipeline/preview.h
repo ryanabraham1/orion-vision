@@ -9,7 +9,7 @@
 #include "decode/jpeg.h"
 #include "pipeline/camera_pipeline.h"
 
-namespace hyperion {
+namespace orion {
 
 struct PreviewOptions {
   int scale = 2;          // integer downscale (1 = full resolution)
@@ -22,4 +22,4 @@ struct PreviewOptions {
 bool encode_preview(const FrameRef& gray, const FrameResultData* result, const PreviewOptions& opt, JpegEncoder& enc,
                     std::vector<uint8_t>& scratch, std::vector<uint8_t>& out);
 
-}  // namespace hyperion
+}  // namespace orion

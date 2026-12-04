@@ -4,7 +4,7 @@
 #include "check.h"
 #include "scene_util.h"
 
-using namespace hyperion;
+using namespace orion;
 
 int main() {
   for (auto be : {DetectorBackend::Reference, DetectorBackend::Fast}) {

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace hyperion::synth {
+namespace orion::synth {
 
 namespace detail {
 
@@ -133,4 +133,4 @@ void render_plane(ImageF& img, const Camera& cam, const Pose& pose, double E, Sh
   }
 }
 
-}  // namespace hyperion::synth
+}  // namespace orion::synth

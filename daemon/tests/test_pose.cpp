@@ -4,18 +4,18 @@
 #include <random>
 
 #include "camera/synthetic_scene.h"
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 #include "nt/obs_packet.h"
 #include "pose/field_layout.h"
 #include "pose/pose_solver.h"
 
-using namespace hyperion;
+using namespace orion;
 
 namespace {
 
 const FieldLayout& layout2026() {
   static FieldLayout l = [] {
-    FieldLayoutStore st("/nonexistent-hyperion-test-dir");
+    FieldLayoutStore st("/nonexistent-orion-test-dir");
     st.load();
     auto o = st.get(FieldLayoutStore::kDefault);
     REQUIRE(o.has_value());

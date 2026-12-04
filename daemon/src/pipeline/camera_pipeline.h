@@ -16,13 +16,13 @@
 #include "core/frame_pool.h"
 #include "core/latest.h"
 #include "core/stats.h"
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 #include "pipeline/calibration_service.h"
 #include "pose/pose_solver.h"
 
-namespace hyperion {
+namespace orion {
 
-class HyperionNt;
+class OrionNt;
 class ClockSync;
 class Recorder;
 
@@ -65,7 +65,7 @@ struct CameraStatusData {
 class CameraPipeline {
  public:
   struct Deps {
-    HyperionNt* nt = nullptr;
+    OrionNt* nt = nullptr;
     ClockSync* clock = nullptr;
     Recorder* recorder = nullptr;
     CalibrationStore* calibrations = nullptr;
@@ -184,4 +184,4 @@ class CameraPipeline {
   std::string decoder_name_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

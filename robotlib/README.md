@@ -1,13 +1,13 @@
-# hyperionlib (C++) — robot-side library
+# orionlib (C++) — robot-side library
 
 Header-only. Builds unchanged on **WPILib 2026 (roboRIO)** and **WPILib 2027 (SystemCore)** — a small
-shim (`WpilibCompat.h`) absorbs the 2027 header/namespace move; inside the `hyperion` namespace use
+shim (`WpilibCompat.h`) absorbs the 2027 header/namespace move; inside the `orion` namespace use
 `geo::` (geometry), `un::` (units) and `ntc::` (NetworkTables) if you want code that also builds on
-both. Copy `robotlib/include/hyperion/` into your robot project's
-`src/main/include/` and `#include "hyperion/Hyperion.h"`.
+both. Copy `robotlib/include/orion/` into your robot project's
+`src/main/include/` and `#include "orion/Orion.h"`.
 
 ```cpp
-#include "hyperion/Hyperion.h"
+#include "orion/Orion.h"
 
 class Vision {
  public:
@@ -28,9 +28,9 @@ class Vision {
   }
 
  private:
-  hyperion::HyperionRobotState m_state;   // also starts the UDP time server (port 5809)
-  hyperion::HyperionCamera m_front{"front"};
-  hyperion::HyperionCamera m_rear{"rear"};
+  orion::OrionRobotState m_state;   // also starts the UDP time server (port 5809)
+  orion::OrionCamera m_front{"front"};
+  orion::OrionCamera m_rear{"rear"};
 };
 ```
 
@@ -39,7 +39,7 @@ class Vision {
   replaces the acceptance test (e.g. to add an ambiguity or distance cut-off).
 * `obs.timestamp` is the capture time (middle of the exposure) in FPGA time — pass it straight
   to `AddVisionMeasurement`. Do not subtract latency yourself.
-* `HyperionRobotState` publishes the gyro heading (enables heading-constrained solving),
+* `OrionRobotState` publishes the gyro heading (enables heading-constrained solving),
   enabled state and match name (automatic, log-synced recording), and runs the time server the
   coprocessor synchronises against.
 
@@ -53,6 +53,6 @@ A Java port with the same API lives in `java/`.
 - `SetHeading` flushes NetworkTables after publishing. ntcore otherwise forwards robot-side
   values only every 100 ms, and a heading that arrives late makes the coprocessor drop the
   heading constraint for that frame. Call it once per loop, right after reading the gyro.
-- Do not close robot-side NT publishers under `/hyperion` while the robot is running. After a
+- Do not close robot-side NT publishers under `/orion` while the robot is running. After a
   server-side publisher is closed, ntcore ignores topics that clients publish later, so a camera
   plugged in afterwards never appears on the robot.

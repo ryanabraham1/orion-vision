@@ -6,7 +6,7 @@
 #include "nt/clock_sync.h"
 #include "nt/time_sync.h"
 
-using namespace hyperion;
+using namespace orion;
 
 namespace {
 // Simulated exchange: server clock = local + offset; one-way delays d1 (to server), d2 (back).

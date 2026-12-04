@@ -1,4 +1,4 @@
-// hyperiond — Hyperion Vision coprocessor daemon.
+// oriond — Orion Vision coprocessor daemon.
 #include <signal.h>
 #include <unistd.h>
 
@@ -17,15 +17,15 @@
 #include "decode/yuv.h"
 #include "http/assets.h"
 #include "http/http_server.h"
-#include "hyperion/detector.h"
-#include "hyperion_version.h"
+#include "orion/detector.h"
+#include "orion_version.h"
 
-using namespace hyperion;
+using namespace orion;
 
 static void usage() {
   std::printf(
-      "Usage: hyperiond [options]\n"
-      "  --data-dir DIR             data directory (default ./run; production /var/lib/hyperion)\n"
+      "Usage: oriond [options]\n"
+      "  --data-dir DIR             data directory (default ./run; production /var/lib/orion)\n"
       "  --http-port N              HTTP API / dashboard port (default 5800)\n"
       "  --bind ADDR                listen address (default 0.0.0.0)\n"
       "  --log-level LEVEL          debug | info | warn | error (default info)\n"
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     auto need = [&](const char* what) -> std::string {
       if (i + 1 >= argc) {
-        std::fprintf(stderr, "hyperiond: %s needs a value\n", what);
+        std::fprintf(stderr, "oriond: %s needs a value\n", what);
         std::exit(2);
       }
       return argv[++i];
@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
       char* end = nullptr;
       long p = std::strtol(v.c_str(), &end, 10);
       if (v.empty() || *end || p < 0 || p > 65535) {
-        std::fprintf(stderr, "hyperiond: invalid port '%s'\n", v.c_str());
+        std::fprintf(stderr, "oriond: invalid port '%s'\n", v.c_str());
         return 2;
       }
       opt.http_port = int(p);
@@ -66,21 +66,21 @@ int main(int argc, char** argv) {
       LogLevel l;
       std::string v = value("--log-level");
       if (!parse_log_level(v, l)) {
-        std::fprintf(stderr, "hyperiond: invalid log level '%s'\n", v.c_str());
+        std::fprintf(stderr, "oriond: invalid log level '%s'\n", v.c_str());
         return 2;
       }
       log::set_level(l);
     } else if (key == "--enable-fault-injection") {
       opt.fault_injection = true;
     } else if (key == "--version") {
-      std::printf("hyperiond %s (%s) detector-simd=%s yuv=%s dashboard=%s\n", HYPERION_VERSION, HYPERION_GIT_SHA,
+      std::printf("oriond %s (%s) detector-simd=%s yuv=%s dashboard=%s\n", ORION_VERSION, ORION_GIT_SHA,
                   Detector::simd_backend(), yuv_backend(), assets::kDashboardSource);
       return 0;
     } else if (key == "--help" || key == "-h") {
       usage();
       return 0;
     } else {
-      std::fprintf(stderr, "hyperiond: unknown option '%s'\n", a.c_str());
+      std::fprintf(stderr, "oriond: unknown option '%s'\n", a.c_str());
       usage();
       return 2;
     }
@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
   if (restart) usleep(300'000);   // let the 202 response go out
   http.stop();
   app.stop();
-  log::info("hyperiond stopped");
+  log::info("oriond stopped");
   if (restart) {
     std::vector<char*> args;
     for (auto& a : opt.argv) args.push_back(a.data());

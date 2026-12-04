@@ -1,4 +1,4 @@
-// Hyperion Vision — AprilTag detector public API.
+// Orion Vision — AprilTag detector public API.
 //
 // THIS HEADER IS A CONTRACT between the detector library and the daemon. Additive changes
 // (new config fields with defaults, new timing fields) are fine; anything that changes the
@@ -10,7 +10,7 @@
 #include <memory>
 #include <vector>
 
-namespace hyperion {
+namespace orion {
 
 /// Non-owning view of an 8-bit grayscale image. Rows are `stride` bytes apart.
 /// The detector never writes to `data` and never retains the pointer after detect() returns.
@@ -30,8 +30,8 @@ enum class TagFamily : uint8_t {
 };
 
 /// Which implementation runs detect(). `Default` = the build's default (CMake
-/// HYPERION_DETECTOR_DEFAULT_BACKEND, normally Fast); the environment variable
-/// HYPERION_DETECTOR_BACKEND=fast|reference overrides `Default` at runtime.
+/// ORION_DETECTOR_DEFAULT_BACKEND, normally Fast); the environment variable
+/// ORION_DETECTOR_BACKEND=fast|reference overrides `Default` at runtime.
 /// `Reference` wraps unmodified upstream AprilTag 3 and is kept as the accuracy oracle / fallback.
 enum class DetectorBackend : uint8_t {
   Default = 0,
@@ -171,4 +171,4 @@ class Detector {
   std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace hyperion
+}  // namespace orion

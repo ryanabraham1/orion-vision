@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for tools/hyperion-sync against a synthetic recording with known ground truth.
+"""Tests for tools/orion-sync against a synthetic recording with known ground truth.
 
-A variable-frame-rate MJPEG MKV (µs timestamps, like hyperiond's) is written where frame k is a flat gray image of level
+A variable-frame-rate MJPEG MKV (µs timestamps, like oriond's) is written where frame k is a flat gray image of level
 20 + 3k, with jittered capture times, a burst of dropped frames and three unsynced frames at the
-start. The sidecars are written exactly like hyperiond writes them, plus a .wpilog (written with
+start. The sidecars are written exactly like oriond writes them, plus a .wpilog (written with
 robotpy's wpiutil) containing the NT frame_index entries. Checks: the offset, the log cross-check,
 sample-and-hold correctness of every frame of the constant-frame-rate export, zip input, errors.
 
-    .deps/py/venv/bin/python tools/tests/test_hyperion_sync.py
+    .deps/py/venv/bin/python tools/tests/test_orion_sync.py
 """
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ import tempfile
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL = os.path.join(HERE, "..", "hyperion-sync")
-loader = importlib.machinery.SourceFileLoader("hyperion_sync", TOOL)
-spec = importlib.util.spec_from_loader("hyperion_sync", loader)
+TOOL = os.path.join(HERE, "..", "orion-sync")
+loader = importlib.machinery.SourceFileLoader("orion_sync", TOOL)
+spec = importlib.util.spec_from_loader("orion_sync", loader)
 hs = importlib.util.module_from_spec(spec)
 loader.exec_module(hs)
 
@@ -56,7 +56,7 @@ def _uint(eid, v):
 
 
 def write_mkv(path, jpegs, pts_us, w, h):
-    """Minimal Matroska writer (1 µs TimestampScale, one cluster per frame, like hyperiond)."""
+    """Minimal Matroska writer (1 µs TimestampScale, one cluster per frame, like oriond)."""
     head = _el(0x1A45DFA3, _uint(0x4286, 1) + _uint(0x42F7, 1) + _uint(0x42F2, 4) + _uint(0x42F3, 8)
                + _el(0x4282, b"matroska") + _uint(0x4287, 4) + _uint(0x4285, 2))
     info = _el(0x1549A966, _uint(0x2AD7B1, 1000) + _el(0x4D80, b"test") + _el(0x5741, b"test"))
@@ -107,10 +107,10 @@ def build_recording(d, n=70, seed=1):
 def write_wpilog(path, rows, skip_first=10):
     from wpiutil import DataLogWriter
     from wpiutil.log import IntegerLogEntry, StringLogEntry
-    log = DataLogWriter(path, "hyperion-sync test")
-    e = IntegerLogEntry(log, "NT:/hyperion/front/recording/frame_index")
-    other = IntegerLogEntry(log, "NT:/hyperion/back/recording/frame_index")
-    s = StringLogEntry(log, "NT:/hyperion/front/recording/file")
+    log = DataLogWriter(path, "orion-sync test")
+    e = IntegerLogEntry(log, "NT:/orion/front/recording/frame_index")
+    other = IntegerLogEntry(log, "NT:/orion/back/recording/frame_index")
+    s = StringLogEntry(log, "NT:/orion/front/recording/file")
     s.append("20261203-120000/front.mkv", rows[0][2])
     for r in rows[skip_first:]:        # the log started late: frame 0 is not in it
         e.append(r[0], r[2])
@@ -127,7 +127,7 @@ def decode_levels(path):
 
 
 def main():
-    work = tempfile.mkdtemp(prefix="hyperion-sync-test-")
+    work = tempfile.mkdtemp(prefix="orion-sync-test-")
     try:
         rec = os.path.join(work, "20261203-120000")
         os.makedirs(rec)
@@ -146,7 +146,7 @@ def main():
         info = hs.summarize(tracks[0], log)
         check(info["log_frames_matched"] == 60, f"frame_index values matched: {info['log_frames_matched']}")
         check(info["log_vs_csv_us"] == 0, f"log and CSV agree ({info['log_vs_csv_us']} µs)")
-        check(info["log_entries"] == ["NT:/hyperion/front/recording/frame_index"], "only this camera's entry used")
+        check(info["log_entries"] == ["NT:/orion/front/recording/frame_index"], "only this camera's entry used")
         r = subprocess.run([sys.executable, TOOL, "info", rec, "--log", log], capture_output=True, text=True)
         check(r.returncode == 0 and f"log time {want_offset:.6f} s" in r.stdout, "CLI info output")
 

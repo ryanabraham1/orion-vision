@@ -1,4 +1,4 @@
-# Hyperion Vision
+# Orion Vision
 
 High-frame-rate AprilTag localisation for FRC, built for the Orange Pi 5 and the ThriftyCam.
 

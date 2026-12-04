@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-namespace hyperion::discovery {
+namespace orion::discovery {
 
 constexpr int kNtPort = 5810;
 
@@ -90,4 +90,4 @@ class Resolver {
   std::shared_ptr<State> st_;
 };
 
-}  // namespace hyperion::discovery
+}  // namespace orion::discovery

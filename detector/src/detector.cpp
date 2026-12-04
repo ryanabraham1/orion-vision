@@ -1,4 +1,4 @@
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -7,7 +7,7 @@
 #include "backend.h"
 #include "fast/kernels.h"
 
-namespace hyperion {
+namespace orion {
 
 namespace detail {
 
@@ -24,19 +24,19 @@ namespace {
 
 DetectorBackend resolve_backend(DetectorBackend requested) {
   if (requested != DetectorBackend::Default) {
-#ifndef HYPERION_DETECTOR_HAVE_FAST
+#ifndef ORION_DETECTOR_HAVE_FAST
     return DetectorBackend::Reference;
 #else
     return requested;
 #endif
   }
-  if (const char* env = std::getenv("HYPERION_DETECTOR_BACKEND")) {
+  if (const char* env = std::getenv("ORION_DETECTOR_BACKEND")) {
     if (std::strcmp(env, "reference") == 0) return DetectorBackend::Reference;
-#ifdef HYPERION_DETECTOR_HAVE_FAST
+#ifdef ORION_DETECTOR_HAVE_FAST
     if (std::strcmp(env, "fast") == 0) return DetectorBackend::Fast;
 #endif
   }
-#if defined(HYPERION_DETECTOR_DEFAULT_REFERENCE) || !defined(HYPERION_DETECTOR_HAVE_FAST)
+#if defined(ORION_DETECTOR_DEFAULT_REFERENCE) || !defined(ORION_DETECTOR_HAVE_FAST)
   return DetectorBackend::Reference;
 #else
   return DetectorBackend::Fast;
@@ -109,11 +109,11 @@ const char* Detector::backend_name() const {
   return impl_->kind == DetectorBackend::Fast ? "fast" : "reference";
 }
 
-}  // namespace hyperion
+}  // namespace orion
 
-#ifndef HYPERION_DETECTOR_HAVE_FAST
-namespace hyperion::detail {
+#ifndef ORION_DETECTOR_HAVE_FAST
+namespace orion::detail {
 std::unique_ptr<Backend> make_fast_backend() { return nullptr; }
 const char* simd_name() { return "scalar"; }
-}  // namespace hyperion::detail
+}  // namespace orion::detail
 #endif

@@ -7,4 +7,4 @@ for a in "$@"; do
     *) set -- "$@" "$a" ;;
   esac
 done
-exec zig cc -target "${HYPERION_ZIG_TARGET:-aarch64-linux-musl}" -mcpu="${HYPERION_ZIG_CPU:-cortex_a76}" "$@"
+exec zig cc -target "${ORION_ZIG_TARGET:-aarch64-linux-musl}" -mcpu="${ORION_ZIG_CPU:-cortex_a76}" "$@"

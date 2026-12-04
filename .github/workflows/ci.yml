@@ -28,7 +28,7 @@ jobs:
           path: .deps/host
           key: deps-${{ matrix.name }}-${{ hashFiles('scripts/bootstrap-deps.sh') }}
       - name: Bootstrap deps
-        run: HYPERION_OPT=/nonexistent scripts/bootstrap-deps.sh host
+        run: ORION_OPT=/nonexistent scripts/bootstrap-deps.sh host
       - name: Build dashboard
         run: |
           if [ -f web/package.json ]; then cd web && npm ci && npm run build; fi
@@ -46,7 +46,7 @@ jobs:
       - name: Benchmark (informational)
         if: always()
         run: |
-          B=$(find build/ci -name hyperion-bench -type f | head -1)
+          B=$(find build/ci -name orion-bench -type f | head -1)
           if [ -n "$B" ]; then
             nproc; lscpu | grep -E "Model name|BogoMIPS" || true
             "$B" --threads 1 --scene typical --frames 300 || true

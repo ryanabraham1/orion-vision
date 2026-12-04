@@ -8,7 +8,7 @@
 #include "check.h"
 #include "detmath.h"
 
-namespace dm = hyperion::detmath;
+namespace dm = orion::detmath;
 
 static double ulps(double a, double b) {
   if (a == b) return 0;

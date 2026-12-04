@@ -1,4 +1,4 @@
-// Hyperion Vision robot library — WPILib version shim.
+// Orion Vision robot library — WPILib version shim.
 //
 // WPILib 2027 (SystemCore) moved every header and namespace (frc:: → wpi::math::, nt:: →
 // wpi::nt::, units:: → wpi::units::, wpi::array → wpi::util::array). The library is written
@@ -7,7 +7,7 @@
 
 #if __has_include(<wpi/nt/NetworkTableInstance.hpp>)
 // ---- WPILib 2027+ (SystemCore) ----
-#define HYPERION_WPILIB_2027 1
+#define ORION_WPILIB_2027 1
 #include <wpi/math/geometry/Pose2d.hpp>
 #include <wpi/math/geometry/Pose3d.hpp>
 #include <wpi/math/geometry/Quaternion.hpp>
@@ -31,18 +31,18 @@
 #include <wpi/units/time.hpp>
 #include <wpi/util/array.hpp>
 
-namespace hyperion {
+namespace orion {
 namespace geo = ::wpi::math;
 namespace ntc = ::wpi::nt;
 namespace un = ::wpi::units;
 template <typename T, size_t N>
 using Array = ::wpi::util::array<T, N>;
 inline constexpr auto kEmptyArray = ::wpi::util::empty_array;
-}  // namespace hyperion
+}  // namespace orion
 
 #else
 // ---- WPILib 2025 / 2026 (roboRIO) ----
-#define HYPERION_WPILIB_2027 0
+#define ORION_WPILIB_2027 0
 #include <frc/geometry/Pose2d.h>
 #include <frc/geometry/Pose3d.h>
 #include <frc/geometry/Quaternion.h>
@@ -66,13 +66,13 @@ inline constexpr auto kEmptyArray = ::wpi::util::empty_array;
 #include <units/time.h>
 #include <wpi/array.h>
 
-namespace hyperion {
+namespace orion {
 namespace geo = ::frc;
 namespace ntc = ::nt;
 namespace un = ::units;
 template <typename T, size_t N>
 using Array = ::wpi::array<T, N>;
 inline constexpr auto kEmptyArray = ::wpi::empty_array;
-}  // namespace hyperion
+}  // namespace orion
 
 #endif

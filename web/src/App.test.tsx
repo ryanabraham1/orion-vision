@@ -85,18 +85,18 @@ describe('theme', () => {
     expect(screen.getByRole('button', { name: 'System' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByRole('button', { name: 'Dark' }));
     expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(localStorage.getItem('hyperion.theme')).toBe('dark');
+    expect(localStorage.getItem('orion.theme')).toBe('dark');
     expect(screen.getByRole('button', { name: 'Dark' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByRole('button', { name: 'Light' }));
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect(localStorage.getItem('hyperion.theme')).toBe('light');
+    expect(localStorage.getItem('orion.theme')).toBe('light');
     await user.click(screen.getByRole('button', { name: 'System' }));
     expect(document.documentElement.dataset.theme).toBeUndefined();
-    expect(localStorage.getItem('hyperion.theme')).toBeNull();
+    expect(localStorage.getItem('orion.theme')).toBeNull();
   });
 
   it('restores a stored choice on load', async () => {
-    localStorage.setItem('hyperion.theme', 'dark');
+    localStorage.setItem('orion.theme', 'dark');
     await setup();
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(screen.getByRole('button', { name: 'Dark' })).toHaveAttribute('aria-pressed', 'true');
@@ -116,7 +116,7 @@ describe('settings', () => {
     await user.click(save);
     await waitFor(() => expect(daemon.settings.teamNumber).toBe(254));
     expect(await screen.findByText('Settings saved')).toBeInTheDocument();
-    expect(callsTo(daemon, 'PUT', '/settings')[0]!.body).toEqual({ teamNumber: 254, ntServer: null, hostname: 'hyperion-1', fieldLayout: '2026-welded' });
+    expect(callsTo(daemon, 'PUT', '/settings')[0]!.body).toEqual({ teamNumber: 254, ntServer: null, hostname: 'orion-1', fieldLayout: '2026-welded' });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument());
   });
 

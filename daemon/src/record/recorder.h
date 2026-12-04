@@ -19,7 +19,7 @@
 #include "json.hpp"
 #include "record/mkv_writer.h"
 
-namespace hyperion {
+namespace orion {
 
 struct RecFrame {
   FrameRef jpeg;            // compressed frame (MJPEG passthrough) — or empty
@@ -118,4 +118,4 @@ class Recorder {
   static constexpr size_t kQueue = 12;
 };
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,4 +1,4 @@
-#include "hyperion/tag_family.h"
+#include "orion/tag_family.h"
 
 #include "tag_family_internal.h"
 
@@ -9,7 +9,7 @@ extern "C" {
 #include "tag36h11.h"
 }
 
-namespace hyperion {
+namespace orion {
 namespace detail {
 
 namespace {
@@ -72,4 +72,4 @@ bool tag_cells(TagFamily family, int id, int& grid_size, std::vector<uint8_t>& c
   return true;
 }
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,9 +1,9 @@
 {
-  "name": "hyperion-dashboard",
+  "name": "orion-dashboard",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Hyperion Vision dashboard (Vite + React + TypeScript), embedded into hyperiond",
+  "description": "Orion Vision dashboard (Vite + React + TypeScript), embedded into oriond",
   "scripts": {
     "dev": "vite",
     "dev:mock": "tsx mock/dev.ts",

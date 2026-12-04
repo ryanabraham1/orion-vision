@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import edu.wpi.first.math.geometry.Quaternion;
 import edu.wpi.first.math.geometry.Rotation3d;
@@ -7,7 +7,7 @@ import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.geometry.Translation3d;
 
 /** One AprilTag seen in a frame. */
-public record HyperionTag(
+public record OrionTag(
     int id,
     int hamming,
     double decisionMargin,
@@ -21,12 +21,12 @@ public record HyperionTag(
     Transform3d altCameraToTag,
     double altReprojErrorPx) {
 
-  static HyperionTag from(ObservationPacket.Tag t) {
+  static OrionTag from(ObservationPacket.Tag t) {
     Translation2d[] corners = new Translation2d[4];
     for (int i = 0; i < 4; i++) {
       corners[i] = new Translation2d(t.corners[2 * i], t.corners[2 * i + 1]);
     }
-    return new HyperionTag(
+    return new OrionTag(
         t.id,
         t.hamming,
         t.decisionMargin,

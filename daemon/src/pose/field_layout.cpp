@@ -8,7 +8,7 @@
 #include "core/log.h"
 #include "http/assets.h"
 
-namespace hyperion {
+namespace orion {
 
 static double jnum(const json& j, const char* k, const std::string& ctx) {
   auto it = j.find(k);
@@ -174,4 +174,4 @@ bool FieldLayoutStore::remove(const std::string& name, std::string& err) {
   return true;
 }
 
-}  // namespace hyperion
+}  // namespace orion

@@ -1,4 +1,4 @@
-# hyperiond — third-party components
+# oriond — third-party components
 
 All dependencies are permissively licensed and pinned. Vendored sources live in
 `daemon/third_party/` with their license files next to them; OpenCV and libjpeg-turbo are built
@@ -9,7 +9,7 @@ from pinned release tarballs by `scripts/bootstrap-deps.sh` and linked staticall
 | cpp-httplib | 0.18.3 | MIT | `third_party/httplib/` (single header) | HTTP API, dashboard, MJPEG / SSE streaming |
 | nlohmann/json | 3.11.3 | MIT | `third_party/nlohmann/` (single header) | config, API and NT4 control-message JSON |
 | miniz | 3.0.0 (single-file release; `MZ_VERSION` reports the zlib-compatible "11.0.2") | MIT | `third_party/miniz/` | config export / import zips (`/system/export`, `/system/import`, in memory); recording downloads use our own streaming store-only writer in `src/http/http_server.cpp` |
-| doctest | 2.4.11 | MIT | `third_party/doctest/` | unit tests only (not linked into `hyperiond`) |
+| doctest | 2.4.11 | MIT | `third_party/doctest/` | unit tests only (not linked into `oriond`) |
 | OpenCV (core, imgproc, calib3d; objdetect via `calib/`) | 4.12.0 | Apache-2.0 | `.deps/src/opencv-4.12.0`, static | calibration solve, undistortion helpers, preview resize |
 | libjpeg-turbo (TurboJPEG API) | 3.1.0 | BSD-3-Clause / IJG / zlib | `.deps/src/libjpeg-turbo-3.1.0`, static | MJPEG decode (DC-scaled and full), preview and recording JPEG encode |
 

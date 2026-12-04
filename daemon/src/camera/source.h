@@ -10,7 +10,7 @@
 #include "config/types.h"
 #include "core/frame_pool.h"
 
-namespace hyperion {
+namespace orion {
 
 /// Where the frame timestamp came from (V4L2_BUF_FLAG_TSTAMP_SRC_*), which decides how the
 /// capture instant is derived (see capture_time_us()).
@@ -128,4 +128,4 @@ std::unique_ptr<FrameSource> make_file_source(const std::string& path, std::stri
 PixelFormat parse_pixel_format(const std::string& fourcc);
 const char* pixel_format_name(PixelFormat f);
 
-}  // namespace hyperion
+}  // namespace orion

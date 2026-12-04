@@ -3,7 +3,7 @@ plugins {
     id 'maven-publish'
 }
 
-group = 'com.hyperion'
+group = 'com.orion'
 version = '0.1.0'
 
 def wpilibVersion = '2026.2.2'

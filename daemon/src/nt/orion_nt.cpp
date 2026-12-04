@@ -1,4 +1,4 @@
-#include "nt/hyperion_nt.h"
+#include "nt/orion_nt.h"
 
 #include <cmath>
 #include <cstring>
@@ -6,7 +6,7 @@
 #include "core/log.h"
 #include "core/time.h"
 
-namespace hyperion {
+namespace orion {
 
 // ---- heading buffer ---------------------------------------------------------------------------
 
@@ -60,26 +60,26 @@ std::optional<double> HeadingBuffer::at(int64_t t) const {
 
 // ---- schema -----------------------------------------------------------------------------------
 
-HyperionNt::HyperionNt(Nt4Client& nt, ClockSync& clock) : nt_(nt), clock_(clock) {}
+OrionNt::OrionNt(Nt4Client& nt, ClockSync& clock) : nt_(nt), clock_(clock) {}
 
-void HyperionNt::setup(const std::string& version) {
+void OrionNt::setup(const std::string& version) {
   version_ = version;
   using nlohmann::json;
   json retained = {{"retained", true}};
-  t_version_ = nt_.publish("/hyperion/status/version", "string", retained);
-  t_rtt_ = nt_.publish("/hyperion/status/time_sync_rtt_us", "int");
-  t_temp_ = nt_.publish("/hyperion/status/cpu_temp_c", "double");
-  t_heartbeat_ = nt_.publish("/hyperion/status/heartbeat", "int");
+  t_version_ = nt_.publish("/orion/status/version", "string", retained);
+  t_rtt_ = nt_.publish("/orion/status/time_sync_rtt_us", "int");
+  t_temp_ = nt_.publish("/orion/status/cpu_temp_c", "double");
+  t_heartbeat_ = nt_.publish("/orion/status/heartbeat", "int");
   s_pose3d_ = nt_.publish("/.schema/struct:Pose3d", "structschema", retained);
   s_translation3d_ = nt_.publish("/.schema/struct:Translation3d", "structschema", retained);
   s_rotation3d_ = nt_.publish("/.schema/struct:Rotation3d", "structschema", retained);
   s_quaternion_ = nt_.publish("/.schema/struct:Quaternion", "structschema", retained);
-  nt_.subscribe({"/hyperion/robot/", "/hyperion/control/"}, true, true,
+  nt_.subscribe({"/orion/robot/", "/orion/control/"}, true, true,
                 [this](const std::string& t, const NtValue& v) { on_value(t, v); });
   nt_.on_connect([this] { send_schemas(); });
 }
 
-void HyperionNt::send_schemas() {
+void OrionNt::send_schemas() {
   NtBatch b;
   const int64_t ts = 0;   // 0 = server assigns its current time
   auto add = [&](int h, const char* s) { b.add_raw(h, ts, reinterpret_cast<const uint8_t*>(s), std::strlen(s)); };
@@ -91,16 +91,16 @@ void HyperionNt::send_schemas() {
   nt_.send(b);
 }
 
-CamTopics HyperionNt::camera(const std::string& nick) {
+CamTopics OrionNt::camera(const std::string& nick) {
   {
     std::lock_guard lk(mu_);
     auto it = cams_.find(nick);
     if (it != cams_.end()) return it->second;
   }
   using nlohmann::json;
-  const std::string p = "/hyperion/" + nick + "/";
+  const std::string p = "/orion/" + nick + "/";
   CamTopics c;
-  c.obs = nt_.publish(p + "observation", "hyperion.obs.v1");
+  c.obs = nt_.publish(p + "observation", "orion.obs.v1");
   c.pose = nt_.publish(p + "pose", "struct:Pose3d");
   c.tag_ids = nt_.publish(p + "tag_ids", "int[]");
   c.tag_poses = nt_.publish(p + "tag_poses", "struct:Pose3d[]");
@@ -117,8 +117,8 @@ CamTopics HyperionNt::camera(const std::string& nick) {
   return c;
 }
 
-void HyperionNt::on_value(const std::string& topic, const NtValue& v) {
-  if (topic == "/hyperion/robot/heading") {
+void OrionNt::on_value(const std::string& topic, const NtValue& v) {
+  if (topic == "/orion/robot/heading") {
     if ((v.type != NtType::DoubleArray && v.type != NtType::FloatArray) || v.da.empty()) return;
     int64_t local;
     if (!clock_.to_local(v.server_ts, local)) return;   // can't place it in time without sync
@@ -129,21 +129,22 @@ void HyperionNt::on_value(const std::string& topic, const NtValue& v) {
     return;
   }
   std::lock_guard lk(mu_);
-  if (topic == "/hyperion/robot/enabled" && v.type == NtType::Boolean) {
+  if (topic == "/orion/robot/enabled" && v.type == NtType::Boolean) {
     enabled_ = v.b;
-  } else if (topic == "/hyperion/control/record" && v.type == NtType::Boolean) {
+  } else if (topic == "/orion/control/record" && v.type == NtType::Boolean) {
     record_ = v.b;
-  } else if (topic == "/hyperion/robot/match" && v.type == NtType::String) {
+  } else if (topic == "/orion/robot/match" && v.type == NtType::String) {
     match_ = v.s.substr(0, 64);
-  } else if (topic == "/hyperion/robot/alliance" && v.type == NtType::String) {
+  } else if (topic == "/orion/robot/alliance" && v.type == NtType::String) {
     alliance_ = v.s.substr(0, 8);
-  } else if (topic == "/hyperion/control/allowed_tag_ids" && v.type == NtType::IntArray) {
+  } else if (topic == "/orion/control/allowed_tag_ids" && v.type == NtType::IntArray) {
     allowed_ids_.clear();
     for (int64_t i : v.ia)
       if (i >= 0 && i < 4096) allowed_ids_.push_back(int(i));
   } else if (topic.size() > 16 && topic.compare(topic.size() - 16, 16, "/robot_to_camera") == 0 &&
              (v.type == NtType::DoubleArray || v.type == NtType::FloatArray)) {
-    std::string nick = topic.substr(10, topic.size() - 16 - 10);
+    // 7 == strlen("/orion/")
+    std::string nick = topic.substr(7, topic.size() - 16 - 7);
     if (v.da.size() == 7) {
       bool finite = true;
       for (double d : v.da) finite = finite && std::isfinite(d) && std::fabs(d) < 100;
@@ -157,34 +158,34 @@ void HyperionNt::on_value(const std::string& topic, const NtValue& v) {
   }
 }
 
-bool HyperionNt::robot_enabled() const {
+bool OrionNt::robot_enabled() const {
   std::lock_guard lk(mu_);
   return enabled_ && nt_.connected();
 }
-bool HyperionNt::record_requested() const {
+bool OrionNt::record_requested() const {
   std::lock_guard lk(mu_);
   return record_ && nt_.connected();
 }
-std::string HyperionNt::match() const {
+std::string OrionNt::match() const {
   std::lock_guard lk(mu_);
   return match_;
 }
-std::string HyperionNt::alliance() const {
+std::string OrionNt::alliance() const {
   std::lock_guard lk(mu_);
   return alliance_;
 }
-std::vector<int> HyperionNt::allowed_tag_ids() const {
+std::vector<int> OrionNt::allowed_tag_ids() const {
   std::lock_guard lk(mu_);
   return allowed_ids_;
 }
-std::optional<Pose3> HyperionNt::robot_to_camera_override(const std::string& nick) const {
+std::optional<Pose3> OrionNt::robot_to_camera_override(const std::string& nick) const {
   std::lock_guard lk(mu_);
   auto it = r2c_override_.find(nick);
   if (it == r2c_override_.end()) return std::nullopt;
   return it->second;
 }
 
-void HyperionNt::publish_status(double cpu_temp_c) {
+void OrionNt::publish_status(double cpu_temp_c) {
   if (!nt_.connected()) return;
   NtBatch b;
   int64_t ts;
@@ -195,4 +196,4 @@ void HyperionNt::publish_status(double cpu_temp_c) {
   nt_.send(b);
 }
 
-}  // namespace hyperion
+}  // namespace orion

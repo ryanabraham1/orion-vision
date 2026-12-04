@@ -7,7 +7,7 @@
 #include <sched.h>
 #endif
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 ThreadPool::~ThreadPool() { shutdown(); }
 
@@ -107,4 +107,4 @@ void ThreadPool::run_impl(int ntasks, Fn fn, void* ctx) {
   }
 }
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

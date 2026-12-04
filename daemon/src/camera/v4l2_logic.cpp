@@ -11,7 +11,7 @@
 
 #include "core/fs.h"
 
-namespace hyperion::v4l2 {
+namespace orion::v4l2 {
 
 uint32_t fourcc_from_string(const std::string& s) {
   char c[4] = {' ', ' ', ' ', ' '};
@@ -184,4 +184,4 @@ std::vector<DeviceNode> list_devices(const std::string& dir) {
   return out;
 }
 
-}  // namespace hyperion::v4l2
+}  // namespace orion::v4l2

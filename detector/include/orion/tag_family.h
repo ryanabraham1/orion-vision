@@ -1,12 +1,12 @@
-// Hyperion Vision — tag family helpers (for rendering synthetic tags, tests, overlays).
+// Orion Vision — tag family helpers (for rendering synthetic tags, tests, overlays).
 #pragma once
 
 #include <cstdint>
 #include <vector>
 
-#include "hyperion/detector.h"
+#include "orion/detector.h"
 
-namespace hyperion {
+namespace orion {
 
 /// Number of valid ids in the family (587 for 36h11, 30 for 16h5, 35 for 25h9).
 int tag_count(TagFamily family);
@@ -21,4 +21,4 @@ bool tag_cells(TagFamily family, int id, int& grid_size, std::vector<uint8_t>& c
 /// Short name: "tag36h11", "tag16h5", "tag25h9".
 const char* tag_family_name(TagFamily family);
 
-}  // namespace hyperion
+}  // namespace orion

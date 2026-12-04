@@ -11,7 +11,7 @@
 #include "camera/source.h"
 #include "camera/v4l2_logic.h"
 
-namespace hyperion::v4l2 {
+namespace orion::v4l2 {
 
 struct MappedBuffer {
   void* start = nullptr;
@@ -54,4 +54,4 @@ class Device {
   int fd_ = -1;
 };
 
-}  // namespace hyperion::v4l2
+}  // namespace orion::v4l2

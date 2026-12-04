@@ -1,7 +1,7 @@
 # Cross-compile for the Orange Pi 5 (RK3588, Cortex-A76/A55) using zig as the C/C++ compiler.
 #   . scripts/env.sh
 #   cmake -S . -B build/arm64 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-zig.cmake
-# HYPERION_ZIG_TARGET env: aarch64-linux-musl (default, static, runs under qemu-aarch64 with no sysroot)
+# ORION_ZIG_TARGET env: aarch64-linux-musl (default, static, runs under qemu-aarch64 with no sysroot)
 #                          aarch64-linux-gnu.2.31 (dynamic glibc, for release builds that dlopen vendor libs)
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)

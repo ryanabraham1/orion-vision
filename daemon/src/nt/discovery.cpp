@@ -14,7 +14,7 @@
 
 #include "core/time.h"
 
-namespace hyperion::discovery {
+namespace orion::discovery {
 
 std::string Target::str() const {
   if (host.find(':') != std::string::npos) return "[" + host + "]:" + std::to_string(port);
@@ -315,4 +315,4 @@ Resolver::Result Resolver::lookup(const std::string& host, int wait_ms) {
   return r;
 }
 
-}  // namespace hyperion::discovery
+}  // namespace orion::discovery

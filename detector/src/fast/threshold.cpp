@@ -5,7 +5,7 @@
 
 #include "fast/pipeline.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 void SegState::ensure(int w_, int h_) {
   w = w_;
@@ -248,4 +248,4 @@ void resolve_strip(SegState& seg, int y0, int y1) {
   }
 }
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

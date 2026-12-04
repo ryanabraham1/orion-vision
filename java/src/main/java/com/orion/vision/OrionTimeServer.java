@@ -1,4 +1,4 @@
-package com.hyperion.vision;
+package com.orion.vision;
 
 import edu.wpi.first.networktables.NetworkTablesJNI;
 import java.net.DatagramPacket;
@@ -9,18 +9,18 @@ import java.nio.ByteOrder;
 import java.util.function.LongSupplier;
 
 /**
- * UDP time responder the Hyperion coprocessor synchronises its clock against (see
+ * UDP time responder the Orion coprocessor synchronises its clock against (see
  * docs/NT_SCHEMA.md). It answers each ping with the robot time at the moment the ping arrived.
- * Started automatically by {@link HyperionRobotState}; it is safe to call {@link #start()} more
+ * Started automatically by {@link OrionRobotState}; it is safe to call {@link #start()} more
  * than once.
  */
-public final class HyperionTimeServer {
+public final class OrionTimeServer {
   public static final int PORT = 5809;
   static final int PING_BYTES = 16;
   static final int PONG_BYTES = 32;
-  static final byte[] MAGIC = {'H', 'Y', 'T', 'S'};
+  static final byte[] MAGIC = {'O', 'R', 'T', 'S'};
 
-  private static HyperionTimeServer instance;
+  private static OrionTimeServer instance;
 
   private final LongSupplier clockMicros;
   private final int epoch;
@@ -29,23 +29,23 @@ public final class HyperionTimeServer {
   private volatile long pings;
 
   /** Starts the shared responder on the default port using the robot (FPGA / NT) clock. */
-  public static synchronized HyperionTimeServer start() {
+  public static synchronized OrionTimeServer start() {
     if (instance == null) {
       try {
-        instance = new HyperionTimeServer(PORT, NetworkTablesJNI::now);
+        instance = new OrionTimeServer(PORT, NetworkTablesJNI::now);
       } catch (SocketException e) {
-        System.err.println("[hyperion] could not start time server on UDP " + PORT + ": " + e);
+        System.err.println("[orion] could not start time server on UDP " + PORT + ": " + e);
         return null;
       }
     }
     return instance;
   }
 
-  HyperionTimeServer(int port, LongSupplier clockMicros) throws SocketException {
+  OrionTimeServer(int port, LongSupplier clockMicros) throws SocketException {
     this.clockMicros = clockMicros;
     this.epoch = (int) (System.nanoTime() ^ (System.currentTimeMillis() * 0x9E3779B97F4A7C15L));
     this.socket = new DatagramSocket(port);
-    this.thread = new Thread(this::run, "HyperionTimeServer");
+    this.thread = new Thread(this::run, "OrionTimeServer");
     thread.setDaemon(true);
     thread.setPriority(Thread.MAX_PRIORITY);
     thread.start();

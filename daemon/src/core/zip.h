@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace hyperion::zip {
+namespace orion::zip {
 
 struct Entry {
   std::string name;
@@ -19,4 +19,4 @@ bool write(const std::vector<Entry>& entries, std::string& out, int level = 6, s
 bool read(const std::string& archive, std::map<std::string, std::string>& out, size_t max_total,
           std::string* err = nullptr);
 
-}  // namespace hyperion::zip
+}  // namespace orion::zip

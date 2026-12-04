@@ -9,12 +9,12 @@ it passes our accuracy gate.
 
 Evidence comes from three tools in this directory:
 
-* **Gate**: `hyperion-eval --gate` over the 2000-frame synthetic dataset (8317 tags; lens
+* **Gate**: `orion-eval --gate` over the 2000-frame synthetic dataset (8317 tags; lens
   pinhole 70° / 55° / wide 100° with distortion; clean, clutter, defocus, exposure, JPEG,
   lighting, low contrast, motion, noise, occlusion; size and tilt buckets). Fast must not be worse
   than reference in any bucket (recall −0.2 %, false positives, wrong ids, corner RMSE +0.01 px).
 * **Differential**: `test_robust_differential`, 2000 random scenes / 6991 tags, per-tag comparison (0 divergences either way; scenes are rendered identically on every platform).
-* **Bench**: `hyperion-bench`, 1600x1200, per-stage p50 / p95 (host Ryzen 9 8945HS; ARM numbers
+* **Bench**: `orion-bench`, 1600x1200, per-stage p50 / p95 (host Ryzen 9 8945HS; ARM numbers
   are instruction counts under qemu, see `DESIGN.md` §7).
 
 ## Decision on the sparse-grid candidate search
@@ -37,7 +37,7 @@ raised the estimate from 4.1-6.2 / 11.6-17.4 ms; see `DESIGN.md` §2 item 2 and 
 
 The estimate's uncertainty (IPC 1.2-1.8 assumed, no hardware available) is larger than the miss,
 so we have not built the sparse-grid mode yet: it is the only change on the table that costs
-accuracy, and the decision should be made on a measured Orange Pi 5 number (`hyperion-bench
+accuracy, and the decision should be made on a measured Orange Pi 5 number (`orion-bench
 --scene clutter --threads 2 --pin 4,5`). If the measurement confirms the miss, the design we would
 build is in "If the sparse grid is needed" below. The numbers for that mode do not exist yet;
 nothing here claims them.
@@ -99,7 +99,7 @@ than upstream's, at the same recall.
 
 ## NAPA's published numbers vs ours (not like for like)
 
-| | NAPA (README, i7-12700H, 1 core, their corpus) | Hyperion fast (Ryzen 8945HS host, 1 thread, 1600x1200) |
+| | NAPA (README, i7-12700H, 1 core, their corpus) | Orion fast (Ryzen 8945HS host, 1 thread, 1600x1200) |
 |---|---|---|
 | median latency | 0.315 ms (default `min_tag_px=22`), 0.569 ms (`min_tag_px=16`) | 2.9 ms typical, 10.1 ms clutter (p50) |
 | upstream full resolution on the same machine | 54.6 ms median (173x NAPA default, 96x `min_tag_px=16`) | 97 ms typical, 66 ms clutter (33x / 6.5x slower than fast) |

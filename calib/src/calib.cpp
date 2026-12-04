@@ -1,4 +1,4 @@
-#include "hyperion/calib.h"
+#include "orion/calib.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,7 +9,7 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/objdetect/charuco_detector.hpp>
 
-namespace hyperion::calib {
+namespace orion::calib {
 
 namespace {
 
@@ -372,4 +372,4 @@ bool Session::remove(int id) {
   return true;
 }
 
-}  // namespace hyperion::calib
+}  // namespace orion::calib

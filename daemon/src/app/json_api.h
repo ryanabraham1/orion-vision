@@ -9,7 +9,7 @@
 #include "pipeline/camera_pipeline.h"
 #include "record/recorder.h"
 
-namespace hyperion::api {
+namespace orion::api {
 
 json error_body(const std::string& code, const std::string& message);
 json video_mode(const VideoMode& m);
@@ -22,4 +22,4 @@ json log_line(const LogLine& l);
 /// Replace NaN / inf by null everywhere (JSON cannot carry them, and they must never leak).
 void sanitize_numbers(json& j);
 
-}  // namespace hyperion::api
+}  // namespace orion::api

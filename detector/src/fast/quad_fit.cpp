@@ -22,7 +22,7 @@
 #include "detmath.h"
 #include "fast/fast_internal.h"
 
-namespace hyperion::detail::fast {
+namespace orion::detail::fast {
 
 void QuadScratch::ensure(size_t n) {
   if (seg.capacity() == 0) {
@@ -614,4 +614,4 @@ bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch&
   return true;
 }
 
-}  // namespace hyperion::detail::fast
+}  // namespace orion::detail::fast

@@ -1,4 +1,4 @@
-// The Hyperion NT schema (docs/NT_SCHEMA.md) on top of Nt4Client: per-camera publishers,
+// The Orion NT schema (docs/NT_SCHEMA.md) on top of Nt4Client: per-camera publishers,
 // status topics, struct schemas, and the robot -> coprocessor state (heading buffer etc.).
 #pragma once
 
@@ -12,7 +12,7 @@
 #include "nt/nt4_client.h"
 #include "pose/geometry.h"
 
-namespace hyperion {
+namespace orion {
 
 struct CamTopics {
   int obs = 0, pose = 0, tag_ids = 0, tag_poses = 0, fps = 0, latency = 0, connected = 0, rec_index = 0, rec_file = 0;
@@ -37,9 +37,9 @@ class HeadingBuffer {
   size_t n_ = 0, head_ = 0;
 };
 
-class HyperionNt {
+class OrionNt {
  public:
-  HyperionNt(Nt4Client& nt, ClockSync& clock);
+  OrionNt(Nt4Client& nt, ClockSync& clock);
   void setup(const std::string& version);
   CamTopics camera(const std::string& nickname);
 
@@ -78,4 +78,4 @@ class HyperionNt {
   std::atomic<uint64_t> heading_samples_{0};
 };
 
-}  // namespace hyperion
+}  // namespace orion

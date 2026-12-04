@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-namespace hyperion::detail {
+namespace orion::detail {
 
 class ThreadPool {
  public:
@@ -59,4 +59,4 @@ class ThreadPool {
   bool stop_ = false;
 };
 
-}  // namespace hyperion::detail
+}  // namespace orion::detail

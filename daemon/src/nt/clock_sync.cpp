@@ -14,7 +14,7 @@
 #include "core/time.h"
 #include "nt/discovery.h"
 
-namespace hyperion {
+namespace orion {
 
 const char* sync_source_name(SyncSource s) {
   switch (s) {
@@ -224,7 +224,7 @@ void UdpTimeClient::run() {
       continue;
     }
     if (now >= next_ping) {
-      uint8_t ping[16] = {'H', 'Y', 'T', 'S', 1, 1, 0, 0};
+      uint8_t ping[16] = {'O', 'R', 'T', 'S', 1, 1, 0, 0};
       for (const auto& t : targets) {
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
@@ -246,7 +246,7 @@ void UdpTimeClient::run() {
       ssize_t n = ::recvfrom(fd, buf, sizeof buf, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &fl);
       const int64_t t_recv = mono_us();
       if (n < 0) break;
-      if (n != 32 || std::memcmp(buf, "HYTS", 4) != 0 || buf[4] != 1 || buf[5] != 2) continue;   // ignore junk
+      if (n != 32 || std::memcmp(buf, "ORTS", 4) != 0 || buf[4] != 1 || buf[5] != 2) continue;   // ignore junk
       char fa[INET_ADDRSTRLEN] = {};
       inet_ntop(AF_INET, &from.sin_addr, fa, sizeof fa);
       const std::string src = fa;
@@ -272,4 +272,4 @@ void UdpTimeClient::run() {
   ::close(fd);
 }
 
-}  // namespace hyperion
+}  // namespace orion

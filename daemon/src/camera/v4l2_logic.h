@@ -9,7 +9,7 @@
 #include "camera/source.h"
 #include "config/types.h"
 
-namespace hyperion::v4l2 {
+namespace orion::v4l2 {
 
 uint32_t fourcc_from_string(const std::string& s);
 std::string fourcc_to_string(uint32_t f);
@@ -56,4 +56,4 @@ struct DeviceNode {
 /// Lists capture devices (video-index0 nodes) under `by_path_dir` (default /dev/v4l/by-path).
 std::vector<DeviceNode> list_devices(const std::string& by_path_dir = "/dev/v4l/by-path");
 
-}  // namespace hyperion::v4l2
+}  // namespace orion::v4l2
