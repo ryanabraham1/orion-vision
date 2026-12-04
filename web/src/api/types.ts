@@ -95,7 +95,15 @@ export type MapGuidedStatus = {
   confirmed: boolean;
   suspended: number;
   hintedFraction: number | null;
+  /** Additive (experimental map-trusted mode); absent on an older daemon. */
+  trusted?: boolean;
+  lastFrameTrusted?: boolean;
+  trustedFraction?: number | null;
+  lastBreakReason?: TrustBreakReason | string;
+  trustBreaks?: number;
 };
+
+export type TrustBreakReason = 'none' | 'unhinted_tag' | 'hint_wrong' | 'no_hints';
 
 export type Control = {
   id: string;
@@ -163,6 +171,9 @@ export type TrackingConfig = {
   hintSuspendFrames?: number;
   mapPosSigmaM?: number;
   mapYawSigmaDeg?: number;
+  /** Additive, experimental: skip the background sweep while the map's predictions hold (safety scan every trustedFullScanInterval frames). */
+  mapTrusted?: boolean;
+  trustedFullScanInterval?: number;
 };
 
 /** Named upper bounds for previews of a camera (docs/API.md CameraConfig.stream). Setting maxFps / scale / quality directly makes it "custom". */
@@ -247,6 +258,8 @@ export type FrameMapGuided = {
   residualPx: number | null;
   confirmed: boolean;
   suspended: number;
+  trusted?: boolean;
+  breakReason?: TrustBreakReason | string;
 };
 
 export type FrameResult = {

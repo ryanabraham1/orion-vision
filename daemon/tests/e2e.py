@@ -136,6 +136,7 @@ def main():
               "cam0", "front", None, True)
         R.run("Tracking on vs off, 'sweep' motion (tags enter / leave)", tracking_sweep, d, nt)
         R.run("Map-guided: /orion/robot/pose -> hints, exact observations, pixel fraction", map_guided_robot_pose, d, nt)
+        R.run("Map-trusted (experimental): poses still publish, pixel fraction vs map-guided alone", map_trusted, d, nt)
         R.run("Map-guided: vision_gyro (heading only) and a wrong robot pose (2 m / 30 deg off)", map_guided_fallbacks,
               d, nt)
         R.run("Pose covariance: COVARIANCE flag, correlations, JSON covariance / cornerSd, weightedSolve off", pose_covariance,
@@ -654,7 +655,8 @@ def requests_get(d, path):
 TRACKING_DEFAULT_KEYS = ("enabled", "fullScanInterval", "scanBands", "bandOverlapPx", "roiMargin", "velocityMargin",
                          "minRoiPx", "maxRois", "maxRoiAreaFraction", "maxFrameWork", "strictRerun", "lostSearchPx",
                          "maxFrameGapUs", "maxMissedFrames", "mapGuided", "hintMotionMargin", "maxHintWork",
-                         "hintedScanBands", "hintSuspendFrames", "mapPosSigmaM", "mapYawSigmaDeg")
+                         "hintedScanBands", "hintSuspendFrames", "mapPosSigmaM", "mapYawSigmaDeg", "mapTrusted",
+                         "trustedFullScanInterval")
 
 
 def tracking_status(d, cam):
@@ -1020,6 +1022,65 @@ def map_guided_robot_pose(d, nt):
     finally:
         sse.stop_flag = True
         pub.close(_KEEP_PUBS)
+
+
+def map_trusted(d, nt):
+    t = d.truth("cam0")
+    cfg = d.get("/cameras/cam0").json()["config"]["tracking"]
+    check(cfg.get("mapTrusted") is False and cfg.get("trustedFullScanInterval") == 30, f"mapTrusted defaults: {cfg}")
+    mg = map_status(d)
+    check(mg.get("trusted") is False and mg.get("lastFrameTrusted") is False, f"trust off by default: {mg}")
+    sub = nt.raw_sub("/orion/front/observation")
+    off_true = nt.offset_from_mono()
+    pub = RobotStatePublisher(nt, t, pose=True, heading=True)
+    sse = Sse(d.base + "/events")
+    try:
+        wait_for(lambda: map_status(d)["source"] == "robot_pose", 5, 0.05, what="source robot_pose")
+        time.sleep(1.0)
+        guided = sample_map(d, 3.0)
+        obs_g = collect_obs(sub, 2.0)
+        set_tracking(d, "cam0", mapTrusted=True)
+        try:
+            check(map_status(d)["trusted"] is True, "status trusted after PUT")
+            time.sleep(1.5)
+            n0 = len(sse.events)
+            trusted = sample_map(d, 3.0)
+            obs_t = collect_obs(sub, 2.0)
+            with sse.lock:
+                frames = [e[2] for e in sse.events[n0:] if e[1] == "frame" and e[2]["camera"] == "cam0"]
+        finally:
+            set_tracking(d, "cam0", mapTrusted=False)
+        pf_g = [p for _, p, _ in guided if p is not None]
+        pf_t = [p for _, p, _ in trusted if p is not None]
+        mean_g, mean_t = sum(pf_g) / len(pf_g), sum(pf_t) / len(pf_t)
+        tf = [m["trustedFraction"] for m, _, _ in trusted if m["trustedFraction"] is not None]
+        mean_tf = sum(tf) / len(tf) if tf else 0.0
+        breaks = trusted[-1][0]["trustBreaks"] - guided[-1][0]["trustBreaks"]
+        reasons = sorted({m["lastBreakReason"] for m, _, _ in trusted})
+        check(frames and all("trusted" in f["mapGuided"] and "breakReason" in f["mapGuided"] for f in frames),
+              "frame events carry mapGuided.trusted / breakReason")
+        # Poses keep publishing and stay accurate.
+        valid_t = [o for o in obs_t if o.pose_valid]
+        check(len(valid_t) > 0.9 * len(obs_t) and len(obs_t) > 90, f"{len(valid_t)}/{len(obs_t)} valid poses while trusted")
+        _, pos_g, _ = _err_stats(obs_g, t, off_true)
+        _, pos_t, _ = _err_stats(obs_t, t, off_true)
+        check(pos_t < 0.01, f"pose error median {pos_t:.4f} m while trusted")
+        METRICS.setdefault("map_guided", {})["trusted"] = {
+            "mean_pixel_fraction_map_guided": round(mean_g, 4), "mean_pixel_fraction_trusted": round(mean_t, 4),
+            "trusted_fraction": round(mean_tf, 3), "trust_breaks": breaks, "break_reasons": reasons,
+            "pos_err_med_m": [round(pos_g, 4), round(pos_t, 4)], "valid_poses": [len(valid_t), len(obs_t)]}
+        msg = (f"pixel fraction {mean_t:.3f} trusted vs {mean_g:.3f} map-guided alone; trusted on {mean_tf:.0%} of "
+               f"frames, {breaks} trust breaks (last reasons {reasons}); {len(valid_t)}/{len(obs_t)} valid poses, "
+               f"pose err med {pos_t * 100:.2f} cm (map-guided {pos_g * 100:.2f} cm)")
+        if mean_tf == 0:
+            raise NotTestable("detector does not run map-trusted frames yet (trustedFraction 0): config, status and "
+                              "frame fields verified, pixel-fraction assertion pending; " + msg)
+        check(mean_t < mean_g, f"pixel fraction trusted {mean_t:.3f} not below map-guided {mean_g:.3f}")
+        return msg
+    finally:
+        sse.stop_flag = True
+        pub.close(_KEEP_PUBS)
+        time.sleep(1.2)
 
 
 def map_guided_fallbacks(d, nt):

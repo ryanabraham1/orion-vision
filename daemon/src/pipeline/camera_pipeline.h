@@ -27,6 +27,17 @@ class OrionNt;
 class ClockSync;
 class Recorder;
 
+/// docs/API.md names of TrackingFrameInfo::trust_break_reason.
+inline const char* trust_break_name(TrustBreak r) {
+  switch (r) {
+    case TrustBreak::None: return "none";
+    case TrustBreak::UnhintedTag: return "unhinted_tag";
+    case TrustBreak::HintWrong: return "hint_wrong";
+    case TrustBreak::NoHints: return "no_hints";
+  }
+  return "none";
+}
+
 /// Latest processed frame, for SSE `frame` events, the snapshot overlay and tests.
 struct FrameResultData {
   bool valid = false;
@@ -86,6 +97,12 @@ struct TrackingStatusData {
     bool confirmed = false;
     uint32_t suspended = 0;
     std::optional<double> hinted_fraction;   // frames with hints / all frames, last 1 s
+    // map-trusted mode (experimental)
+    bool trusted = false;            // config: mapGuided && mapTrusted (and tracking enabled)
+    bool last_frame_trusted = false;
+    std::optional<double> trusted_fraction;  // trusted frames / all frames, last 1 s
+    std::string last_break_reason = "none";
+    uint64_t trust_breaks = 0;
   } map;
 };
 
@@ -235,6 +252,7 @@ class CameraPipeline {
     float pixel_fraction = 0;
     TrackingMode mode = TrackingMode::Full;
     bool hinted = false;
+    bool trusted = false;
   };
   void note_tracking_reset(const char* reason);
   mutable std::mutex trk_mu_;
@@ -245,6 +263,8 @@ class CameraPipeline {
   uint64_t trk_new_tags_ = 0, trk_resets_ = 0;
   uint64_t trk_lost_tags_ = 0, trk_research_rois_ = 0;
   uint64_t trk_hint_new_tags_ = 0;
+  uint64_t trk_trust_breaks_ = 0;
+  TrustBreak trk_last_break_ = TrustBreak::None;   // latest non-None break reason
   std::string trk_map_source_ = "none";
   uint32_t trk_hints_ = 0;
   TrackingFrameInfo trk_last_info_;

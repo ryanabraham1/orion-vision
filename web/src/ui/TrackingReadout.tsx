@@ -100,6 +100,8 @@ export function TrackingReadout({ tracking, streaming, searchWindows, onSearchWi
   );
 }
 
+const BREAK_REASON: Record<string, string> = { unhinted_tag: 'unpredicted tag seen', hint_wrong: 'predicted tag missing', no_hints: 'no predictions' };
+
 const MAP_SOURCE: Record<string, string> = { robot_pose: 'robot pose', vision_gyro: 'last pose + gyro', none: 'no pose' };
 
 function MapGuidedLine({ m }: { m: MapGuidedStatus }) {
@@ -113,6 +115,7 @@ function MapGuidedLine({ m }: { m: MapGuidedStatus }) {
         </>
       )}
       {m.suspended > 0 && <span className="muted"> · paused</span>}
+      {m.trusted && (m.lastFrameTrusted ? <> · trusted</> : <span className="muted"> · not trusted{m.lastBreakReason && m.lastBreakReason !== 'none' ? ` (${BREAK_REASON[m.lastBreakReason] ?? m.lastBreakReason})` : ''}</span>)}
     </span>
   );
 }

@@ -91,6 +91,10 @@ struct TrackingCfg {
   int hint_suspend_frames = TrackingConfig{}.hint_suspend_frames;
   double map_pos_sigma_m = 0.10;     // assumed error of /orion/robot/pose (hint window size)
   double map_yaw_sigma_deg = 1.5;
+  // Map-trusted mode (experimental, default off; only effective with map_guided): skip the scan
+  // bands while the hints hold, safety full scan every trusted_full_scan_interval frames.
+  bool map_trusted = TrackingConfig{}.trust_hints;
+  int trusted_full_scan_interval = TrackingConfig{}.trusted_full_scan_interval;
   bool operator==(const TrackingCfg&) const = default;
   TrackingConfig to_library() const;
 };

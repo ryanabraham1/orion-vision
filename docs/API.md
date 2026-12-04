@@ -209,6 +209,15 @@ type TrackingStatus = {
     confirmed: boolean;                   // the hints agreed with the latest frame
     suspended: number;                    // frames left with hints ignored after a miss
     hintedFraction: number | null;        // frames with hints / all frames, last 1 s
+    // additive: map-trusted mode (tracking.mapTrusted, experimental)
+    trusted: boolean;                     // tracking.mapTrusted effective (also needs mapGuided)
+    lastFrameTrusted: boolean;            // the latest frame skipped the scan bands on the hints' word
+    trustedFraction: number | null;       // trusted frames / all frames, last 1 s
+    lastBreakReason: "none" | "unhinted_tag" | "hint_wrong" | "no_hints";   // why trust was last
+                                          // dropped (full scan + trust suspended): a tag the hints did
+                                          // not predict was seen; a hinted tag was missing / off its
+                                          // hint; no or stale hints
+    trustBreaks: number;                  // times trust was dropped, since start
   };
 };
 
@@ -313,6 +322,15 @@ type CameraConfig = {
     hintSuspendFrames: number;            // 0..10000 (default 30) frames hints are ignored after a miss
     mapPosSigmaM: number;                 // 0..5 (default 0.10) assumed error of the robot pose, m
     mapYawSigmaDeg: number;               // 0..45 (default 1.5) assumed error of its yaw, degrees
+    // additive, EXPERIMENTAL (test mode): map-trusted tracking. While the hints are confirmed the
+    // tracker searches only the hinted / tracked windows and skips the rotating scan bands; a full
+    // "safety" scan runs every trustedFullScanInterval frames, and any surprise (a tag the hints
+    // did not predict, a hinted tag missing) drops trust for a while. Only effective with
+    // mapGuided on. WARNING: a tag the field layout does not predict (not in the layout, moved,
+    // or the robot pose is wrong) can go unseen until the next safety scan, i.e. for up to
+    // trustedFullScanInterval frames. Leave off on a robot that competes.
+    mapTrusted: boolean;                  // default false
+    trustedFullScanInterval: number;      // 1..10000 (default 30) frames between safety full scans while trusted
   };
 };
 
@@ -367,6 +385,8 @@ type FrameResult = {
     hintUs: number;                       // time spent generating them
     hintsAccepted: number; hintedTracks: number; hintRois: number; hintNewTags: number;
     residualPx: number | null; confirmed: boolean; suspended: number;   // see TrackingStatus.mapGuided
+    trusted: boolean;                     // this frame ran map-trusted (scan bands skipped)
+    breakReason: "none" | "unhinted_tag" | "hint_wrong" | "no_hints";   // trust dropped on this frame
   };
 };
 

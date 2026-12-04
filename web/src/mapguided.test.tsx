@@ -54,3 +54,40 @@ describe('map-guided detection and weighted pose settings', () => {
     await waitFor(() => expect(card.querySelector('.pose-sd')?.textContent).toMatch(/±1\.2 cm x, ±1\.8 cm y, ±0\.5° heading \(from corner accuracy\)/));
   });
 });
+
+describe('map-trusted mode (experimental)', () => {
+  it('is off by default, shown under Map-guided, and saves tracking.mapTrusted', async () => {
+    const { daemon, user } = await setup({ hash: HASH });
+    const sw = await screen.findByRole('switch', { name: 'Trust the map (experimental)' });
+    expect(sw).not.toBeChecked();
+    await user.click(sw);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(putsTo(daemon, '/config')).toHaveLength(1));
+    expect(putsTo(daemon, '/config')[0]!.body).toEqual({ tracking: { mapTrusted: true } });
+  });
+
+  it('the readout line shows whether the last frame ran trusted', async () => {
+    const { pump } = await setup({
+      hash: HASH,
+      before: (d) => {
+        d.trackingPin = 'tracked';
+        for (const c of d.cams) c.config.tracking!.mapTrusted = true;
+      },
+    });
+    await pump(500);
+    const card = await screen.findByRole('region', { name: 'Tag tracking status' });
+    const row = within(card).getByText('Map-guided').closest('.kv') as HTMLElement;
+    expect(row.textContent).toMatch(/· trusted/);
+  });
+
+  it('an older daemon without mapTrusted shows no switch', async () => {
+    await setup({
+      hash: HASH,
+      before: (d) => {
+        for (const c of d.cams) delete c.config.tracking!.mapTrusted;
+      },
+    });
+    await screen.findByRole('switch', { name: 'Map-guided' });
+    expect(screen.queryByRole('switch', { name: 'Trust the map (experimental)' })).not.toBeInTheDocument();
+  });
+});

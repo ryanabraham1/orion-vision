@@ -95,6 +95,7 @@ const TRACKING_RANGES: Record<string, [number, number, boolean]> = {
   hintSuspendFrames: [0, 10000, true],
   mapPosSigmaM: [0, 5, false],
   mapYawSigmaDeg: [0, 45, false],
+  trustedFullScanInterval: [1, 10000, true],
 };
 
 function defaultConfig(nick: string, source: string, enabled: boolean): CameraConfig {
@@ -123,7 +124,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
     },
     pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6, weightedSolve: true, modelSigmaPx: 0.25, headingSigmaDeg: 0.5 },
     stream: { maxFps: 30, scale: 2, quality: 70, overlay: false, preset: 'high' as StreamPreset },
-    tracking: { enabled: true, fullScanInterval: 0, scanBands: 6, bandOverlapPx: 128, roiMargin: 0.25, velocityMargin: 0.25, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.5, maxFrameWork: 0.85, strictRerun: false, lostSearchPx: 256, maxFrameGapUs: 100000, maxMissedFrames: 3, mapGuided: true, hintMotionMargin: 0.1, maxHintWork: 0.15, hintedScanBands: 12, hintSuspendFrames: 30, mapPosSigmaM: 0.1, mapYawSigmaDeg: 1.5 },
+    tracking: { enabled: true, fullScanInterval: 0, scanBands: 6, bandOverlapPx: 128, roiMargin: 0.25, velocityMargin: 0.25, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.5, maxFrameWork: 0.85, strictRerun: false, lostSearchPx: 256, maxFrameGapUs: 100000, maxMissedFrames: 3, mapGuided: true, hintMotionMargin: 0.1, maxHintWork: 0.15, hintedScanBands: 12, hintSuspendFrames: 30, mapPosSigmaM: 0.1, mapYawSigmaDeg: 1.5, mapTrusted: false, trustedFullScanInterval: 30 },
   };
 }
 
@@ -401,6 +402,11 @@ export class MockDaemon {
         confirmed: tags > 0,
         suspended: 0,
         hintedFraction: t.enabled && t.mapGuided !== false ? 1 : null,
+        trusted: t.enabled && t.mapGuided !== false && t.mapTrusted === true,
+        lastFrameTrusted: t.enabled && t.mapGuided !== false && t.mapTrusted === true && tags > 0,
+        trustedFraction: t.enabled && t.mapGuided !== false && t.mapTrusted === true ? 0.9 : null,
+        lastBreakReason: t.enabled && t.mapGuided !== false && t.mapTrusted === true && tags === 0 ? 'no_hints' : 'none',
+        trustBreaks: 0,
       },
     };
   }
@@ -1135,7 +1141,7 @@ export class MockDaemon {
       for (const k of Object.keys(raw)) {
         if (k === 'enabled') {
           if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.enabled: must be a boolean');
-        } else if (k === 'strictRerun' || k === 'mapGuided') {
+        } else if (k === 'strictRerun' || k === 'mapGuided' || k === 'mapTrusted') {
           if (typeof raw[k] !== 'boolean') return err(400, 'invalid', `tracking.${k}: must be a boolean`);
         } else if (TRACKING_RANGES[k]) {
           const [lo, hi, int] = TRACKING_RANGES[k]!;

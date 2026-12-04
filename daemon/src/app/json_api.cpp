@@ -88,7 +88,12 @@ json camera_status(const CameraStatusData& s) {
                      {"residualPx", opt(t.map.residual_px)},
                      {"confirmed", t.map.confirmed},
                      {"suspended", t.map.suspended},
-                     {"hintedFraction", opt(t.map.hinted_fraction)}}}};
+                     {"hintedFraction", opt(t.map.hinted_fraction)},
+                     {"trusted", t.map.trusted},
+                     {"lastFrameTrusted", t.map.last_frame_trusted},
+                     {"trustedFraction", opt(t.map.trusted_fraction)},
+                     {"lastBreakReason", t.map.last_break_reason},
+                     {"trustBreaks", t.map.trust_breaks}}}};
   return j;
 }
 
@@ -190,7 +195,9 @@ json frame_result(const FrameResultData& r) {
               {"hintNewTags", r.tinfo.hint_new_tags},
               {"residualPx", r.tinfo.hinted_tracks > 0 ? json(r.tinfo.hint_residual_px) : json(nullptr)},
               {"confirmed", r.tinfo.hints_confirmed},
-              {"suspended", r.tinfo.hints_suspended}}}};
+              {"suspended", r.tinfo.hints_suspended},
+              {"trusted", r.tinfo.hints_trusted},
+              {"breakReason", trust_break_name(r.tinfo.trust_break_reason)}}}};
   sanitize_numbers(j);
   return j;
 }

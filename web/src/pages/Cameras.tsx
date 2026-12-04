@@ -278,6 +278,16 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                 hint="Uses the field layout and the robot's pose (or this camera's last pose turned by the gyro) to predict where tags will appear, so tags entering the view are found at once. It only decides where to look: reported tags are unchanged, and a wrong robot pose costs time, not accuracy."
               />
             )}
+            {supportsTracking && draft.tracking?.mapTrusted !== undefined && (
+              <RowSwitch
+                className="map-trust-switch"
+                label="Trust the map (experimental)"
+                checked={tr.mapTrusted ?? false}
+                disabled={!tr.enabled || tr.mapGuided === false}
+                onChange={(v) => set(['tracking', 'mapTrusted'], v)}
+                hint="Test mode. While the map's predictions match what the camera sees, skip the background sweep and look only where tags are predicted or followed, with a full safety scan every few frames. A tag the field layout does not predict can go unseen until the next safety scan. Needs Map-guided on. Leave off for competition."
+              />
+            )}
             <RowSelect
               label="Tag family"
               value={d.family}

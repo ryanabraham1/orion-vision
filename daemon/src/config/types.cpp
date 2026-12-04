@@ -144,6 +144,8 @@ TrackingConfig TrackingCfg::to_library() const {
   t.max_hint_work = float(max_hint_work);
   t.hinted_scan_bands = hinted_scan_bands;
   t.hint_suspend_frames = hint_suspend_frames;
+  t.trust_hints = map_guided && map_trusted;
+  t.trusted_full_scan_interval = trusted_full_scan_interval;
   return t;
 }
 
@@ -187,7 +189,9 @@ json to_json(const TrackingCfg& t) {
           {"hintedScanBands", t.hinted_scan_bands},
           {"hintSuspendFrames", t.hint_suspend_frames},
           {"mapPosSigmaM", t.map_pos_sigma_m},
-          {"mapYawSigmaDeg", t.map_yaw_sigma_deg}};
+          {"mapYawSigmaDeg", t.map_yaw_sigma_deg},
+          {"mapTrusted", t.map_trusted},
+          {"trustedFullScanInterval", t.trusted_full_scan_interval}};
 }
 
 json to_json(const CameraConfig& c) {
@@ -322,6 +326,9 @@ CameraConfig camera_config_from_json(const json& j) {
     o.hint_suspend_frames = integer(*t, "hintSuspendFrames", o.hint_suspend_frames, 0, 10000, ctx);
     o.map_pos_sigma_m = num(*t, "mapPosSigmaM", o.map_pos_sigma_m, 0, 5, ctx);
     o.map_yaw_sigma_deg = num(*t, "mapYawSigmaDeg", o.map_yaw_sigma_deg, 0, 45, ctx);
+    o.map_trusted = boolean(*t, "mapTrusted", o.map_trusted, ctx);
+    o.trusted_full_scan_interval =
+        integer(*t, "trustedFullScanInterval", o.trusted_full_scan_interval, 1, 10000, ctx);
   }
   return c;
 }

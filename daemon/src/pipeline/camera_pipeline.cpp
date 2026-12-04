@@ -761,6 +761,7 @@ void CameraPipeline::process_loop() {
     // time. Only with tracking + mapGuided on, a calibration for this mode, a layout and a synced
     // clock (the robot's samples are placed in time through it). Otherwise no hint work at all.
     int n_hints = 0;
+    bool field_robot_known = false;   // a pose source produced a camera pose for this frame
     const char* map_source = "none";
     uint32_t hint_us = 0;
     const bool synced_now = deps_.clock && deps_.clock->state().synced;
@@ -792,13 +793,17 @@ void CameraPipeline::process_loop() {
         }
       }
       if (field_robot) {
+        field_robot_known = true;
         n_hints = projector.project(*field_robot * r2c, hp, allowed.data(), allowed.size(), hints.data(), kMaxHints);
       }
       hint_us = uint32_t(mono_us() - th0);
     }
     ImageU8 img{pf.gray->pixels(), m.width, m.height, m.stride};
-    int n = n_hints > 0 ? det->detect(img, pf.t_cap, hints.data(), size_t(n_hints), dets)
-                        : det->detect(img, pf.t_cap, dets);
+    // A pose source means a non-null hints pointer even with no tag predicted in view ("pose known,
+    // nothing expected": keeps map-trusted mode); no pose source = the no-hint overload (nullptr).
+    // `hints` is fixed-capacity, so data() is never null. Without mapTrusted the two are the same.
+    const bool have_pose = field_robot_known;
+    int n = have_pose ? det->detect(img, pf.t_cap, hints.data(), size_t(n_hints), dets) : det->detect(img, pf.t_cap, dets);
     const TrackingFrameInfo tinfo = det->last_frame_info();
     const int64_t t1 = mono_us();
     int nt_ = 0;
@@ -962,6 +967,11 @@ void CameraPipeline::process_loop() {
       r.pixel_fraction = tinfo.pixel_fraction;
       r.mode = tinfo.mode;
       r.hinted = n_hints > 0;
+      r.trusted = tinfo.hints_trusted;
+      // The library keeps the reason set while trust is suspended: count a break on its first frame.
+      if (tinfo.trust_break_reason != TrustBreak::None && trk_last_info_.trust_break_reason == TrustBreak::None)
+        ++trk_trust_breaks_;
+      if (tinfo.trust_break_reason != TrustBreak::None) trk_last_break_ = tinfo.trust_break_reason;
       trk_head_ = (trk_head_ + 1) % trk_ring_.size();
       trk_count_ = std::min(trk_count_ + 1, trk_ring_.size());
       trk_mode_ = tracking_mode_name(tinfo.mode);
@@ -1085,9 +1095,10 @@ CameraStatusData CameraPipeline::status() const {
     {
       std::lock_guard lk(cfg_mu_);
       t.map.enabled = cfg_.tracking.enabled && cfg_.tracking.map_guided;
+      t.map.trusted = t.map.enabled && cfg_.tracking.map_trusted;
     }
     std::vector<uint32_t> full, tracked, fallback;
-    int n1 = 0, tr1 = 0, full1 = 0, hinted1 = 0;
+    int n1 = 0, tr1 = 0, full1 = 0, hinted1 = 0, trusted1 = 0;
     double pf_sum = 0;
     {
       std::lock_guard lk(trk_mu_);
@@ -1101,6 +1112,8 @@ CameraStatusData CameraPipeline::status() const {
       t.last_reset_reason = trk_reset_reason_;
       auto& mg = t.map;
       mg.hint_new_tags = trk_hint_new_tags_;
+      mg.trust_breaks = trk_trust_breaks_;
+      mg.last_break_reason = trust_break_name(trk_last_break_);
       if (s.streaming) {
         const TrackingFrameInfo& li = trk_last_info_;
         mg.source = trk_map_source_;
@@ -1111,6 +1124,7 @@ CameraStatusData CameraPipeline::status() const {
         if (li.hinted_tracks > 0) mg.residual_px = li.hint_residual_px;
         mg.confirmed = li.hints_confirmed;
         mg.suspended = li.hints_suspended;
+        mg.last_frame_trusted = li.hints_trusted;
       }
       for (size_t k = 0; k < trk_count_; ++k) {
         const TrkRec& r = trk_ring_[(trk_head_ + trk_ring_.size() - 1 - k) % trk_ring_.size()];
@@ -1123,6 +1137,7 @@ CameraStatusData CameraPipeline::status() const {
           if (r.mode == TrackingMode::Tracked) ++tr1;
           else ++full1;
           if (r.hinted) ++hinted1;
+          if (r.trusted) ++trusted1;
         }
       }
     }
@@ -1131,6 +1146,7 @@ CameraStatusData CameraPipeline::status() const {
       t.mean_pixel_fraction = pf_sum / n1;
       t.full_scans_per_s = double(full1);
       t.map.hinted_fraction = double(hinted1) / n1;
+      if (t.map.trusted) t.map.trusted_fraction = double(trusted1) / n1;
     }
     auto pct = [](std::vector<uint32_t>& v, TrackingStatusData::Pct& o) {
       if (v.empty()) return;
