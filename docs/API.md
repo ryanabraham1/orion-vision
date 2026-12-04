@@ -3,7 +3,17 @@
 Contract between `hyperiond` and the dashboard. Base path `/api/v1`. JSON everywhere
 (`application/json`, UTF-8, camelCase keys). Default port **5800**. No authentication (robot
 network only). Errors: non-2xx with `{"error": {"code": "string", "message": "human text"}}`.
-Anything not under `/api/` serves the embedded dashboard (SPA fallback to `index.html`).
+Anything not under `/api/` serves the embedded dashboard (SPA fallback to `index.html` for paths
+without a file extension); unknown `/api/` paths are a JSON 404.
+
+Status codes used besides 200/202/204: 400 invalid input (`bad_json`, `invalid`, …), 403
+forbidden (builtin layouts, reboot without permission), 404, 409 conflict (state does not allow
+it: already recording, board not visible, layout in use, duplicate nickname, …), 413 body too
+large (JSON bodies ≤ 1 MB, uploads ≤ 64 MB), 502 `control_write_failed` (the camera driver
+rejected a control write), 503 `busy` (too many concurrent streams, max 32), 507 `storage` (the
+change was **applied but could not be saved** — disk full or read-only — or the disk is below the
+recording reserve). Fields marked *additive* below were added by the daemon after the first
+version of this contract; clients must ignore fields they do not know.
 
 If the daemon needs to change this contract it must update this file in the same commit.
 
@@ -31,11 +41,17 @@ type Status = {
     connected: boolean; server: string; teamNumber: number | null;
     timeSynced: boolean; syncSource: "udp" | "nt" | null; rttUs: number; offsetUs: number; jitterUs: number;
     lastSyncAgeMs: number; syncSteps: number;
+    // additive:
+    protocol: string;             // negotiated WebSocket subprotocol ("v4.1.networktables.first.wpi.edu" | "networktables.first.wpi.edu" | "")
+    lastError: string | null;     // why the last connection attempt / session ended
+    connects: number; malformed: number;   // sessions established; malformed messages dropped
+    udpAlive: boolean;            // the UDP time server answered in the last 3 s
   };
   system: {
     cpuTempC: number | null; cpuLoad: number[];   // per core, 0..1
     cpuFreqMHz: number[]; memUsedMb: number; memTotalMb: number;
     diskFreeMb: number; diskTotalMb: number; throttled: boolean;
+    rssKb: number; openFds: number;              // additive: daemon process memory / descriptors
   };
   cameras: CameraStatus[];
   recording: RecordingState;
@@ -56,6 +72,13 @@ type CameraStatus = {
   latencyMs: { exposure: number; transfer: number; decode: number; detect: number;
                pose: number; publish: number; total: number };   // rolling medians
   latencyP99Ms: number;
+  // additive:
+  timestampDetail: "kernel-soe" | "kernel-eof" | "dequeue";   // which stamp the capture time came from
+  warnings: string[];         // human-readable, e.g. "NOT CALIBRATED for the current mode 1280x720 …",
+                              // "CAMERA MOVED PORTS …", "camera delivers 21 fps, mode is 60 fps …"
+  counters: { framesCaptured: number; framesProcessed: number; corruptFrames: number; badTimestamps: number;
+              reconnects: number; stalls: number; published: number };
+  decoder: string;            // JPEG decoder backend, e.g. "libjpeg-turbo" ("mpp" if a hardware decoder is added)
 };
 
 type VideoMode = { width: number; height: number; fps: number; format: "MJPG"|"YUYV"|"GREY"|"NV12"|"UYVY"|string };
@@ -66,6 +89,7 @@ type Control = {
   min: number; max: number; step: number; default: number; value: number;
   menu?: { value: number; label: string }[];
   inactive: boolean;          // e.g. exposure while auto-exposure is on
+  unit: string;               // additive: "us", "" …
 };
 
 type Transform3d = { x: number; y: number; z: number; rollDeg: number; pitchDeg: number; yawDeg: number };
@@ -78,6 +102,8 @@ type CameraConfig = {
   controls: Record<string, number>;       // persisted control values
   robotToCamera: Transform3d;             // WPILib convention
   sensorLatencyMs: number;                // see ARCHITECTURE "Time synchronisation"
+  transferTimeMs: number;                 // additive: readout + USB transfer; used for EOF / dequeue stamps
+  lastDevice: { name: string; usbPath: string };   // additive: identity last seen (model / port change warnings)
   cpuAffinity: number[];                  // empty = automatic plan
   detector: {
     family: "tag36h11" | "tag16h5" | "tag25h9";
@@ -105,14 +131,18 @@ type TagObservation = {
   center: [number, number];
   distanceM: number | null; ambiguity: number | null;
   cameraToTag: Transform3d | null;
+  usedInPose: boolean; inLayout: boolean;   // additive
 };
 
 type FrameResult = {
   camera: string; frameSeq: number; captureTimeUs: number;   // local monotonic
   width: number; height: number;
   tags: TagObservation[];
-  robotPose: (Transform3d & { reprojErrorPx: number; tagsUsed: number; multiTag: boolean }) | null;
+  robotPose: (Transform3d & { reprojErrorPx: number; tagsUsed: number; multiTag: boolean;
+               headingConstrained: boolean; ambiguity: number; stdDevs: [number, number, number] }) | null;
+               // (headingConstrained / ambiguity / stdDevs [x m, y m, θ rad] are additive)
   timingsUs: { decode: number; detect: number; pose: number; total: number };
+  captureServerTimeUs: number; timeSynced: boolean;   // additive: robot-time capture stamp (as on NT)
 };
 
 type Settings = {
@@ -130,12 +160,15 @@ type RecordingState = {
   active: boolean; label: string | null; startedAtUs: number | null; durationS: number;
   trigger: "manual" | "nt" | "auto" | null;
   files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number }[];
+  error: string | null;       // additive: why the last recording stopped on its own (disk full, reserve, write error)
+  id: string | null;          // additive: id of the current / last recording (for GET /recordings/{id})
 };
 
 type Recording = {
   id: string; label: string; match: string | null; startedAt: string | null;   // ISO if wall time known
   durationS: number; sizeBytes: number; timeSynced: boolean;
-  files: { camera: string; video: string; index: string; meta: string; frames: number; width: number; height: number }[];
+  files: { camera: string; video: string; index: string; meta: string; frames: number; width: number; height: number;
+           complete: boolean; interrupted: boolean }[];   // additive: interrupted = cut by a crash / power loss
 };
 
 type CalibrationBoard =
@@ -171,7 +204,7 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 ### Status & settings
 * `GET /status` → `Status`
 * `GET /settings` → `Settings`; `PUT /settings` (full or partial object, merged) → `Settings`
-* `GET /logs?limit=500` → `{ lines: LogLine[] }`
+* `GET /logs?limit=500` → `{ lines: LogLine[] }` (each line also carries an additive `seq`)
 * `POST /system/restart` → 202 (restarts the daemon process)
 * `POST /system/reboot` → 202 (reboots the device; 403 if not permitted)
 * `GET /system/export` → `application/zip` of the whole config (settings, cameras, calibrations, layouts)
@@ -180,10 +213,10 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 ### Cameras
 * `GET /cameras` → `Camera[]` (configured cameras + any newly detected, unconfigured devices with `config.enabled = false`)
 * `GET /cameras/{id}` → `Camera`
-* `PUT /cameras/{id}/config` (partial `CameraConfig`, deep-merged; applied live — restarts the stream only if `source`/`mode` changed) → `Camera`
-* `PUT /cameras/{id}/controls` `{ [controlId]: number }` → `Control[]` (applied immediately and persisted)
+* `PUT /cameras/{id}/config` (partial `CameraConfig`, deep-merged; applied live — restarts the stream only if `source`/`mode`/`enabled` changed) → `Camera`. On an unknown id it creates the camera (the body must then contain `source`). 409 if the nickname is used by another camera; 507 if applied but not saved.
+* `PUT /cameras/{id}/controls` `{ [controlId]: number }` → `Control[]` (applied immediately and persisted; 400 unknown control / out of range, 502 if the driver rejects the write)
 * `DELETE /cameras/{id}` → 204 (forget a camera's config)
-* `GET /cameras/{id}/stream.mjpg?overlay=1&scale=2&fps=20` → `multipart/x-mixed-replace` JPEG stream (gray preview with optional tag overlay drawn server-side; the dashboard normally draws its own overlay from `frame` events and requests `overlay=0`)
+* `GET /cameras/{id}/stream.mjpg?overlay=1&scale=2&fps=20` → `multipart/x-mixed-replace` JPEG stream (503 `busy` beyond 32 concurrent streams) (gray preview with optional tag overlay drawn server-side; the dashboard normally draws its own overlay from `frame` events and requests `overlay=0`)
 * `GET /cameras/{id}/snapshot.jpg?full=1` → single JPEG (full resolution when `full=1`)
 
 ### Calibration
@@ -207,10 +240,18 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 
 ### Recording
 * `GET /recording` → `RecordingState`
-* `POST /recording/start` `{ label?: string, cameras?: string[] }` → `RecordingState`
+* `POST /recording/start` `{ label?: string, cameras?: string[] }` → `RecordingState` (409 already recording / nothing streaming, 404 unknown camera, 507 free disk below the reserve)
 * `POST /recording/stop` → `RecordingState`
 * `GET /recordings` → `Recording[]`
 * `GET /recordings/{id}` → `Recording`
 * `GET /recordings/{id}/files/{file}` → the file, with HTTP Range support (video playback/seek in the browser)
 * `GET /recordings/{id}/download` → `application/zip` (video + sidecars)
 * `DELETE /recordings/{id}` → 204
+
+### Test only
+* `GET /debug/fault`, `POST /debug/fault` exist only when the daemon runs with
+  `--enable-fault-injection` (404 otherwise). Body: `{ camera?: string, unplugged?, stallMs?,
+  fpsDivisor?, corrupt?: "none"|"corrupt"|"truncate"|"zero"|"wrongsize", corruptEvery?,
+  corruptCount?, timestamps?: "none"|"zero"|"backwards"|"jump", timestampJumpUs?, failOpen?,
+  failControls?, extraDelayMs?, identity?: { name?, usbPath? }, storage?: { enospc?: boolean,
+  diskFreeMb?: number | null }, clearAll?: boolean }`. Used by `daemon/tests/faults.py`.

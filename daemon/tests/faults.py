@@ -809,6 +809,7 @@ def storage_readonly(srig):
 
 def storage_enospc_recording(srig):
     d = srig.d
+    settle(d, ["cam0"])
     r = d.post("/recording/start", {"label": "enospc"})
     check(r.status_code == 200, r.text)
     time.sleep(2.0)
@@ -817,7 +818,8 @@ def storage_enospc_recording(srig):
         st = wait_for(lambda: (lambda j: not j["active"] and j)(d.get("/recording").json()), 10, 0.1,
                       what="recording stopped on ENOSPC")
         check(st.get("error") and "write failed" in st["error"], st)
-        check(d.cam_status("cam0")["fps"] > 55, "vision unaffected")
+        fps = d.cam_status("cam0")["fps"]
+        check(fps > 55, f"vision unaffected (fps {fps})")
         rid = st["id"]
     finally:
         d.fault(storage={"enospc": False})
@@ -956,7 +958,8 @@ def storage_retention(srig):
         check("reserve" in (st.get("error") or ""), st)
         r = d.post("/recording/start", {})
         check(r.status_code == 507, f"start below the reserve -> {r.status_code}")
-        check(d.status()["system"]["diskFreeMb"] == 500, "status reports the (simulated) free space")
+        wait_for(lambda: d.status()["system"]["diskFreeMb"] == 500, 5, 0.2,
+                 what="status reports the (simulated) free space")
     finally:
         d.fault(storage={"diskFreeMb": None})
     return out + f"; below reserve: recording stopped ('{st['error'][:50]}'), start -> 507, oldest recordings purged"
