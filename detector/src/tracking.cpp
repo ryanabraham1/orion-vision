@@ -655,6 +655,12 @@ int TrackingDetector::detect(const ImageU8& image, int64_t timestamp_us, std::ve
   return static_cast<int>(out.size());
 }
 
+// STUB (map-guided hints not implemented yet): ignores the hints.
+int TrackingDetector::detect(const ImageU8& image, int64_t timestamp_us, const TagHint* /*hints*/,
+                             size_t /*num_hints*/, std::vector<Detection>& out) {
+  return detect(image, timestamp_us, out);
+}
+
 void TrackingDetector::reset() { impl_->reset_state(); }
 
 const DetectorTimings& TrackingDetector::last_timings() const { return impl_->timings; }

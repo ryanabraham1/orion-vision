@@ -109,6 +109,41 @@ struct TrackingConfig {
   /// it reappears instead of waiting for a band / full scan. Missing such a "coasting" track never
   /// triggers a fallback. 0 = drop immediately.
   int max_missed_frames = 3;
+
+  // ---- Map-guided prediction (TagHint; see detect() with hints). Appended after the initial
+  // contract. None of these has any effect when detect() is called without hints.
+  /// false: hints passed to detect() are ignored.
+  bool use_hints = true;
+  /// Window growth for a track predicted from hints: this fraction of the hint-predicted motion
+  /// (covers timing error between the hint source and the frame), in place of velocity_margin *
+  /// motion, which then applies only to the residual motion the hints do not explain.
+  float hint_motion_margin = 0.1f;
+  /// Speculative windows (hinted tags that are not tracked) may add at most this fraction of the
+  /// image's pixels per frame; the ones that do not fit (largest uncertainty first) are skipped.
+  /// They never force a full scan and never count as lost tags.
+  float max_hint_work = 0.15f;
+  /// Rotating-band count used instead of scan_bands while the hints are confirmed (see
+  /// TrackingFrameInfo::hints_confirmed): the map then predicts new tags, so the band is only the
+  /// safety net and may be thinner. 0 = always scan_bands.
+  int hinted_scan_bands = 12;
+  /// After a hint-predicted track was not found in its window, hints are ignored for this many
+  /// frames (a wrong pose / map must cost no more than tracking without hints).
+  int hint_suspend_frames = 30;
+};
+
+/// Where the caller expects a tag in this frame (map-guided detection): the daemon projects the
+/// field layout through its best estimate of the camera pose at the frame's capture time.
+/// Hints only choose where the exact pipeline is run. They never change what is reported: every
+/// reported tag is still bit-identical to the full-frame result, and a wrong hint costs time only.
+struct TagHint {
+  int id = -1;
+  /// Predicted corners, full-resolution pixels, same order and convention as Detection::corners.
+  /// May lie outside the image (a tag about to enter the view).
+  double corners[4][2] = {};
+  /// 1-sigma error expected of the ABSOLUTE position of these corners (px): pose and calibration
+  /// error. Sizes the speculative window of an untracked tag. A tracked tag instead uses the
+  /// CHANGE of its hint between frames, which cancels constant pose / calibration error.
+  float uncertainty_px = 16.0f;
 };
 
 /// How a frame was processed.
@@ -165,6 +200,24 @@ struct TrackingFrameInfo {
   uint32_t research_rois = 0;
   /// Wall-clock time of the whole call (windows + band + any re-run), microseconds.
   uint32_t total_us = 0;
+  // ---- Map-guided prediction (all 0 / false when no hints were given or they were ignored).
+  /// Hints accepted for this frame (0 while suspended or use_hints == false).
+  uint32_t num_hints = 0;
+  /// Tracks whose window was predicted from hints on this frame.
+  uint32_t hinted_tracks = 0;
+  /// Speculative windows searched for hinted, untracked tags (also in last_rois(), before the
+  /// re-search windows).
+  uint32_t hint_rois = 0;
+  /// Tags in the result that were first found through a speculative window (subset of new_tags).
+  uint32_t hint_new_tags = 0;
+  /// Median over hint-predicted tracks found on this frame of |observed - predicted| corner
+  /// position (px): how well the hints explained the motion. 0 if none.
+  float hint_residual_px = 0.0f;
+  /// The hints agreed with this frame: at least one hinted tag was found, every reported tag had
+  /// a hint, and none was lost. The NEXT tracked frame then uses hinted_scan_bands.
+  bool hints_confirmed = false;
+  /// Hints are being ignored after a miss (frames left).
+  uint32_t hints_suspended = 0;
 };
 
 class TrackingDetector {
@@ -185,6 +238,21 @@ class TrackingDetector {
   /// sensor timestamp). Same output contract as Detector::detect(): `out` is cleared and filled,
   /// sorted by id then decision margin descending; no heap allocation after warm-up.
   int detect(const ImageU8& image, int64_t timestamp_us, std::vector<Detection>& out);
+
+  /// As above, with map-guided hints for this frame (at most one per tag id; `hints` is not
+  /// retained). On a tracked frame:
+  ///   * a tracked tag with a hint now and a hint on the frame it was last seen is predicted as
+  ///       last corners + (hint now - hint then) + residual velocity * dt,
+  ///     the residual velocity being what the hints did not explain over the previous interval
+  ///     (constant-velocity prediction is the special case of no hints);
+  ///   * a hinted tag that is not tracked gets a speculative window (hint box grown by
+  ///     roi_margin * side + 3 * uncertainty_px + the exactness pad), so a tag entering the view
+  ///     is found on its first frame instead of by the rotating band / next full scan.
+  /// Hints never decide whether a frame is a full scan (no tracks => full scan as before) and
+  /// have no effect on full-scan frames beyond being remembered for the next prediction.
+  /// num_hints == 0 behaves exactly like the overload above.
+  int detect(const ImageU8& image, int64_t timestamp_us, const TagHint* hints, size_t num_hints,
+             std::vector<Detection>& out);
 
   /// Forget all tracks; the next frame is a full scan.
   void reset();

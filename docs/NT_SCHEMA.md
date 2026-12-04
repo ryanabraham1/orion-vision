@@ -22,7 +22,10 @@ setting it.
 Header (40 bytes)
   u8   version            = 1
   u8   flags              bit0 TIME_SYNCED, bit1 POSE_VALID, bit2 MULTI_TAG,
-                          bit3 HEADING_CONSTRAINED, bit4 CALIBRATED
+                          bit3 HEADING_CONSTRAINED, bit4 CALIBRATED,
+                          bit5 COVARIANCE (std_x / std_y / std_theta and corr_* below are the
+                          measurement covariance propagated from the per-corner uncertainty;
+                          clear = distance heuristic, corr_* = 0)
   u16  num_tags
   u32  frame_seq          increments per captured frame (gaps = dropped frames)
   i64  capture_time_us    server time base (same as the NT timestamp)
@@ -31,8 +34,10 @@ Header (40 bytes)
   u16  image_width
   u16  image_height
   f32  fps                measured processing rate
-  u32  reserved           = 0
-  u32  reserved2          = 0
+  i16  corr_xy            correlation of the robot pose errors, x 32767 (-32767..32767):
+  i16  corr_xtheta        cov(a,b) = corr_ab / 32767 * std_a * std_b. 0 unless COVARIANCE.
+  i16  corr_ytheta        (These 8 bytes were reserved = 0 before 0.3; an older reader ignores them.)
+  u16  reserved           = 0
 
 Robot pose block (100 bytes, present always; meaningful only if POSE_VALID)
   f64  x, y, z                    field → robot translation
@@ -41,7 +46,9 @@ Robot pose block (100 bytes, present always; meaningful only if POSE_VALID)
   f32  ambiguity                  0..1 (single-tag: best_err / alt_err; multi-tag: 0)
   f32  avg_tag_distance_m
   f32  tag_area_fraction          sum of tag areas / image area
-  f32  std_x, std_y, std_theta    suggested measurement std devs (m, m, rad)
+  f32  std_x, std_y, std_theta    measurement std devs (m, m, rad) in the field frame, ready for
+                                  addVisionMeasurement. With COVARIANCE: sqrt of the diagonal of
+                                  the planar pose covariance (see "Uncertainty" below)
   f32  alt_x, alt_y, alt_yaw      second-best planar pose (single-tag only; NaN otherwise)
   u16  num_tags_used
   u16  reserved                   = 0
@@ -122,6 +129,7 @@ carries everything oriond publishes.
 |---|---|---|
 | `/orion/robot/fms_attached` | `boolean` | optional; `DriverStation.isFMSAttached()`. While true (and `network.fieldMode` is `auto`), oriond enforces the competition bandwidth budget on its HTTP traffic (see `docs/API.md` Settings.network) |
 | `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
+| `/orion/robot/pose` | `double[]` `{x_m, y_m, yaw_rad, vx_mps, vy_mps, omega_rad_s}` | optional; the robot's fused pose estimate (WPILib blue-origin field frame) and field-relative velocity, `sendAll`, ≥ 50 Hz, NT timestamp = sample time, flushed like `heading`. A 3-element value means zero velocity. Used only to predict where tags will appear in the image (map-guided detection, `docs/API.md` Tracking); it never enters the pose solve. Kept in a 1 s buffer, interpolated at capture time, extrapolated at most 50 ms with the velocity. Without it oriond falls back to its own last vision pose advanced by the gyro heading. |
 | `/orion/robot/enabled` | `boolean` | drives auto-record |
 | `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown |
 | `/orion/robot/alliance` | `string` | `red` / `blue` / `` |

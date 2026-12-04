@@ -111,6 +111,19 @@ struct Detection {
   double center[2] = {};
   /// Row-major 3x3 homography mapping tag coordinates (-1..1, y down as in upstream) to pixels.
   double homography[9] = {};
+
+  /// Uncertainty of each corner position (same order as `corners`) as a 2x2 covariance in
+  /// full-resolution px^2, stored {xx, xy, yy}. Always symmetric positive definite and finite.
+  /// When the sub-pixel edge fit produced the corner (bit k of `corner_cov_fitted` set) this is
+  /// the covariance of the intersection of the two fitted edges, propagated from the edge-fit
+  /// parameter covariance and calibrated against ground truth on the synthetic set so that the
+  /// squared Mahalanobis error of a corner averages about 2. Otherwise (corner kept at its
+  /// refine_edges position, sub-pixel refinement off or failed, reference backend) it is an
+  /// isotropic fallback from an empirical model. Appended after the initial contract; the corner
+  /// positions and every other field are unchanged by its presence.
+  double corner_cov[4][3] = {};
+  /// Bit k set: corner_cov[k] comes from the sub-pixel edge fit (see above).
+  uint8_t corner_cov_fitted = 0;
 };
 
 /// Per-stage wall-clock timings of the most recent detect() call, in microseconds.
