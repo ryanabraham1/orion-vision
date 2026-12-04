@@ -142,12 +142,22 @@ class FramePool {
 
 inline void FrameRef::reset() {
   if (!b_) return;
-  if (b_->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-    if (b_->ext_release) {
-      auto fn = b_->ext_release;
-      b_->ext_release = nullptr;
-      fn(b_->ext_ctx, b_->ext_index);
+  // The count must not reach 0 before the external buffer is released: at 0 the pool may hand
+  // the FrameBuf to the capture thread, which rewrites ext_* (TSan-found race). A holder that
+  // sees 1 is the sole owner (new references come only from existing ones, or from acquire()
+  // at 0), so it cleans up and then publishes the buffer as free.
+  int r = b_->refs.load(std::memory_order_acquire);
+  for (;;) {
+    if (r == 1) {
+      if (b_->ext_release) {
+        auto fn = b_->ext_release;
+        b_->ext_release = nullptr;
+        fn(b_->ext_ctx, b_->ext_index);
+      }
+      b_->refs.store(0, std::memory_order_release);
+      break;
     }
+    if (b_->refs.compare_exchange_weak(r, r - 1, std::memory_order_acq_rel, std::memory_order_acquire)) break;
   }
   b_ = nullptr;
 }

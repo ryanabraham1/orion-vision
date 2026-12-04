@@ -30,6 +30,7 @@ bool write(const std::vector<Entry>& entries, std::string& out, int level, std::
   size_t size = 0;
   if (ok && mz_zip_writer_finalize_heap_archive(&z, &buf, &size)) {
     out.assign(static_cast<const char*>(buf), size);
+    mz_free(buf);   // finalize hands the heap buffer to the caller; mz_zip_writer_end does not free it
   } else if (ok) {
     if (err) *err = "zip finalize failed";
     ok = false;
