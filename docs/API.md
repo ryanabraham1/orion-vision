@@ -82,6 +82,43 @@ type Status = {
   };
   cameras: CameraStatus[];
   recording: RecordingState;
+  network: NetworkStatus;     // additive: bandwidth use and the budget in force (see Settings.network)
+};
+
+// additive. Rates are bytes actually written to sockets, averaged over the last `windowS` seconds,
+// in Mbit/s (1e6 bit/s). "Radio" traffic = HTTP to non-loopback clients (dashboard on the driver
+// station): previews + SSE + other API responses. Only radio traffic counts against a budget.
+type NetworkStatus = {
+  fieldMode: {
+    active: boolean;                      // true = the competition budget is in force
+    setting: "auto" | "on" | "off";       // = Settings.network.fieldMode
+    fmsAttached: boolean | null;          // last value of /orion/robot/fms_attached; null = never
+                                          // received (robot code does not publish it) or NT down
+    reason: "fms_attached" | "fms_not_attached" | "no_fms_topic" | "forced_on" | "forced_off";
+  };
+  budgetMbps: number | null;              // budget in force: competitionBudgetMbps while field mode is
+                                          // active, else homeBudgetMbps; null = unlimited
+  usage: {
+    windowS: number;                      // averaging window (2 s)
+    totalMbps: number;                    // radio total = previewMbps + sseMbps + apiMbps
+    previewMbps: number; sseMbps: number; apiMbps: number;
+    loopbackMbps: number;                 // HTTP to loopback clients (not budgeted)
+    ntMbps: number;                       // NT4 bytes oriond sends to the NT server (robot Ethernet; never
+                                          // limited; what reaches the driver station depends on what
+                                          // its NT clients subscribe to, see docs/NT_SCHEMA.md)
+    totalBytes: { preview: number; sse: number; api: number; nt: number; loopback: number };   // since start
+  };
+  limited: boolean;                       // true = the governor is degrading previews below their settings
+  limitedReason: string | null;           // e.g. "budget 4.0 Mbit/s (field mode: FMS attached): 3 previews
+                                          // reduced to 15 fps / scale 4 / quality 60"; "at floor: refusing new
+                                          // streams"; null when not limited
+  streams: {                              // open MJPEG previews
+    camera: string; client: string;       // client address
+    loopback: boolean;                    // loopback clients are never limited
+    requested: { fps: number; scale: number; quality: number };   // after clamping to the camera's preset
+    effective: { fps: number; scale: number; quality: number };   // what the governor currently allows
+    mbps: number;                         // measured
+  }[];
 };
 
 type CameraStatus = {
@@ -183,7 +220,13 @@ type CameraConfig = {
     maxAmbiguity: number;                 // single-tag poses above this are flagged invalid
     maxTagDistanceM: number;
   };
-  stream: { maxFps: number; scale: number; quality: number; overlay: boolean };
+  stream: { maxFps: number; scale: number; quality: number; overlay: boolean;
+            // additive: preset = named upper bounds for previews of this camera. Setting a preset fills
+            // maxFps / scale / quality; setting any of those directly makes it "custom".
+            //   low: 10 fps, scale 4, quality 50    medium: 15 fps, scale 2, quality 60
+            //   high (default; = the previous defaults): 30 fps, scale 2, quality 70
+            //   full: 30 fps, scale 1, quality 85
+            preset: "low" | "medium" | "high" | "full" | "custom" };
   // additive: temporal tag tracking. Results are identical to full-frame detection for every tag
   // already being tracked; only the first sighting of a NEW tag can come a few frames later. A
   // config without this object loads with the defaults below. Applied live (no stream restart;
@@ -251,6 +294,17 @@ type Settings = {
                                           // roboRIO-TEAM-FRC.frc-field.local (2026 list), then 172.26.0.1,
                                           // 172.27.0.1, 172.30.0.1, robot.local (added by the 2027 list);
                                           // the first to answer wins and is kept until it fails.
+  network: {                              // additive: bandwidth (FRC field radios cap a team at 7 Mbit/s)
+    fieldMode: "auto" | "on" | "off";     // auto (default): competition budget while the robot reports
+                                          // FMS-attached (/orion/robot/fms_attached); on / off: forced
+    competitionBudgetMbps: number;        // 0.5..100, default 4.0: radio budget in field mode
+    homeBudgetMbps: number | null;        // 0.5..1000 or null = unlimited (default null): budget otherwise
+    sseFrameHz: number;                   // 1..30, default 10: max `frame` events per camera per SSE client
+                                          // (latest wins; status / log / recording events unaffected)
+    ntConvenienceHz: number | null;       // null (default) = convenience NT topics every frame; 0 = off;
+                                          // else at most this rate. /orion/<cam>/observation is always
+                                          // published every frame.
+  };
   ntServer: string | null;                // overrides teamNumber when set (null or "" = use teamNumber):
                                           // "host", "a.b.c.d", "[v6]", each with optional ":port"
                                           // (default 5810). Stored normalised: IPv4 leading zeros are
@@ -332,7 +386,7 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 * `PUT /cameras/{id}/config` (partial `CameraConfig`, deep-merged; applied live — restarts the stream only if `source`/`mode`/`enabled` changed) → `Camera`. On an unknown id it creates the camera (the body must then contain `source`). 409 if the nickname is used by another camera; 507 if applied but not saved.
 * `PUT /cameras/{id}/controls` `{ [controlId]: number }` → `Control[]` (applied immediately and persisted; 400 unknown control / out of range, 502 if the driver rejects the write)
 * `DELETE /cameras/{id}` → 204 (forget a camera's config)
-* `GET /cameras/{id}/stream.mjpg?overlay=1&scale=2&fps=20` → `multipart/x-mixed-replace` JPEG stream (503 `busy` beyond 32 concurrent streams) (gray preview with optional tag overlay drawn server-side; the dashboard normally draws its own overlay from `frame` events and requests `overlay=0`)
+* `GET /cameras/{id}/stream.mjpg?overlay=1&scale=2&fps=20&quality=70` → `multipart/x-mixed-replace` JPEG stream (503 `busy` beyond 32 concurrent streams; additive: 503 `bandwidth` when a budget is in force and the previews already open are at the floor of 160x120 @ 2 fps — the message says so). Query values above the camera's `stream` settings are clamped to them while a budget is in force (unlimited: allowed up to full resolution / the camera fps). While a budget is in force the governor lowers each radio stream's fps, then scale, then quality (fair share per stream) and raises them again when there is headroom; the vision pipeline, NT and recording are never affected. (gray preview with optional tag overlay drawn server-side; the dashboard normally draws its own overlay from `frame` events and requests `overlay=0`)
 * `GET /cameras/{id}/snapshot.jpg?full=1` → single JPEG (full resolution when `full=1`)
 
 ### Calibration
@@ -373,6 +427,9 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
   failControls?, extraDelayMs?, identity?: { name?, usbPath? }, storage?: { enospc?: boolean,
   diskFreeMb?: number | null }, clearAll?: boolean, nt?: { candidates: string[] | null },
   resolver?: { hang?: string[], fail?: string[], map?: { [name: string]: string[] } } | null }`.
+  additive: `network?: { fmsAttached: boolean | null }` overrides what the daemon believes the robot
+  published on /orion/robot/fms_attached (null = back to NT), `network?: { treatLoopbackAsRadio: boolean }`
+  counts loopback clients as radio clients (so budgets can be tested on one machine).
   `nt.candidates` replaces the team-number candidate list (`discovery: "team-test"`; null restores
   it); `resolver` makes the named hosts hang forever, fail, or resolve to the given addresses
   (null removes the override). Used by `daemon/tests/faults.py`.

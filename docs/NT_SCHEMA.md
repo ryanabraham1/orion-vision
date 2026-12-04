@@ -92,6 +92,7 @@ length does not match or whose version is unknown.
 
 | Topic | Type | Notes |
 |---|---|---|
+| `/orion/robot/fms_attached` | `boolean` | optional; `DriverStation.isFMSAttached()`. While true (and `network.fieldMode` is `auto`), oriond enforces the competition bandwidth budget on its HTTP traffic (see `docs/API.md` Settings.network) |
 | `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
 | `/orion/robot/enabled` | `boolean` | drives auto-record |
 | `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown |
