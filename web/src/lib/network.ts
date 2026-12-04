@@ -19,12 +19,12 @@ export const NETWORK_DEFAULTS: NetworkSettings = {
   ntConvenienceHz: null,
 };
 
-/** Ranges from docs/API.md Settings.network. ntConvenienceHz has no documented upper bound: 1000 is this dashboard's own sanity limit. */
+/** Ranges from docs/API.md Settings.network. ntConvenienceHz: the docs give no upper bound; the daemon answers 400 "must be in [0, 120]", so 120 is the limit here. */
 export const NETWORK_RANGES = {
   competitionBudgetMbps: { min: 0.5, max: 100 },
   homeBudgetMbps: { min: 0.5, max: 1000 },
   sseFrameHz: { min: 1, max: 30 },
-  ntConvenienceHz: { min: 0, max: 1000 },
+  ntConvenienceHz: { min: 0, max: 120 },
 } as const;
 
 export const FIELD_MODES: { value: FieldModeSetting; label: string; help: string }[] = [

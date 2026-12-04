@@ -8,18 +8,21 @@ import { fmtNum } from './format';
 export const TRACKING_DEFAULTS: TrackingConfig = {
   enabled: true,
   fullScanInterval: 0,
-  scanBands: 4,
-  bandOverlapPx: 192,
-  roiMargin: 0.5,
-  velocityMargin: 1.5,
+  scanBands: 6,
+  bandOverlapPx: 128,
+  roiMargin: 0.25,
+  velocityMargin: 0.25,
   minRoiPx: 64,
   maxRois: 32,
-  maxRoiAreaFraction: 0.6,
+  maxRoiAreaFraction: 0.5,
+  maxFrameWork: 0.85,
+  strictRerun: false,
+  lostSearchPx: 256,
   maxFrameGapUs: 100_000,
   maxMissedFrames: 3,
 };
 
-export type TrackingTuningKey = Exclude<keyof TrackingConfig, 'enabled'>;
+export type TrackingTuningKey = Exclude<keyof TrackingConfig, 'enabled' | 'strictRerun'>;
 
 export type TrackingField = {
   key: TrackingTuningKey;
@@ -43,9 +46,13 @@ export const TRACKING_FIELDS: readonly TrackingField[] = [
   { key: 'minRoiPx', label: 'Smallest window', unit: 'px', min: 8, max: 4096, integer: true, hint: 'Narrowest search window.' },
   { key: 'maxRois', label: 'Most windows', min: 1, max: 256, integer: true, hint: 'With more windows than this, a full scan runs instead.' },
   { key: 'maxRoiAreaFraction', label: 'Largest window area', unit: 'fraction', min: 0.01, max: 1, decimals: 2, hint: 'If the windows cover more of the frame than this, a full scan runs instead.' },
+  { key: 'maxFrameWork', label: 'Most work per frame', unit: 'fraction', min: 0.05, max: 1, decimals: 2, hint: 'Windows, sweep band and lost-tag searches together may cover at most this much of the frame. Above it, a full scan runs instead.' },
+  { key: 'lostSearchPx', label: 'Lost tag search margin', unit: 'px', min: 0, max: 4096, integer: true, hint: 'How far around where a lost tag should be to look for it again. Sized for a 1600 px wide image.' },
   { key: 'maxFrameGapUs', label: 'Longest frame gap', unit: 'µs', min: 1000, max: 10_000_000, integer: true, hint: 'A longer gap between frames forces a full scan.' },
   { key: 'maxMissedFrames', label: 'Keep a lost tag', unit: 'frames', min: 0, max: 1000, integer: true, hint: 'Frames a vanished tag keeps its window.' },
 ];
+
+export const STRICT_RERUN_HINT = 'A tracked tag that is not found triggers a full re-scan of the same frame, so it is never missed, but worst-case latency is higher.';
 
 /** The tracking config with defaults for anything an older daemon did not send. */
 export function trackingOf(cfg: { tracking?: Partial<TrackingConfig> } | undefined): TrackingConfig {

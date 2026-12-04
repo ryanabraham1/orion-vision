@@ -49,7 +49,7 @@ const NETWORK_RANGES: Record<string, [number, number, boolean]> = {
   competitionBudgetMbps: [0.5, 100, false],
   homeBudgetMbps: [0.5, 1000, false],
   sseFrameHz: [1, 30, true],
-  ntConvenienceHz: [0, 1000, false],
+  ntConvenienceHz: [0, 120, false],
 };
 
 /** Stream presets (docs/API.md CameraConfig.stream.preset). */
@@ -85,6 +85,8 @@ const TRACKING_RANGES: Record<string, [number, number, boolean]> = {
   minRoiPx: [8, 4096, true],
   maxRois: [1, 256, true],
   maxRoiAreaFraction: [0.01, 1, false],
+  maxFrameWork: [0.05, 1, false],
+  lostSearchPx: [0, 4096, true],
   maxFrameGapUs: [1000, 10_000_000, true],
   maxMissedFrames: [0, 1000, true],
 };
@@ -115,7 +117,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
     },
     pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6 },
     stream: { maxFps: 30, scale: 2, quality: 70, overlay: false, preset: 'high' as StreamPreset },
-    tracking: { enabled: true, fullScanInterval: 0, scanBands: 4, bandOverlapPx: 192, roiMargin: 0.5, velocityMargin: 1.5, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.6, maxFrameGapUs: 100000, maxMissedFrames: 3 },
+    tracking: { enabled: true, fullScanInterval: 0, scanBands: 6, bandOverlapPx: 128, roiMargin: 0.25, velocityMargin: 0.25, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.5, maxFrameWork: 0.85, strictRerun: false, lostSearchPx: 256, maxFrameGapUs: 100000, maxMissedFrames: 3 },
   };
 }
 
@@ -358,7 +360,7 @@ export class MockDaemon {
     const resets = (c.trackResets ?? 1) + Math.floor(this.now / 60000);
     const resetReason = c.trackResetReason ?? 'stream_start';
     if (!live) {
-      return { enabled: t.enabled, mode: null, lastFallbackReason: null, trackedFraction: null, meanPixelFraction: null, numTracks: 0, fullScansPerS: null, newTags: 0, resets: 0, lastResetReason: null, detectUs: { full: null, tracked: null, fallbackFull: null } };
+      return { enabled: t.enabled, mode: null, lastFallbackReason: null, trackedFraction: null, meanPixelFraction: null, numTracks: 0, fullScansPerS: null, newTags: 0, lostTags: 0, researchRois: 0, resets: 0, lastResetReason: null, detectUs: { full: null, tracked: null, fallbackFull: null } };
     }
     const n = this.trackNow(c, tags);
     const frames5 = Math.round(fps * 5);
@@ -372,6 +374,8 @@ export class MockDaemon {
       numTracks: t.enabled ? tags : 0,
       fullScansPerS: fps * (1 - n.tracked),
       newTags: Math.floor(this.now / 3000) % 40,
+      lostTags: Math.floor(this.now / 20000) * (t.strictRerun ? 0 : 1),
+      researchRois: Math.floor(this.now / 20000) * 2,
       resets,
       lastResetReason: resetReason,
       detectUs: {
@@ -595,7 +599,7 @@ export class MockDaemon {
       const floorT: Triple = { fps: 2, scale: Math.ceil(w / FLOOR_W), quality: 40 };
       const floors = [...this.radio().map((s) => this.camDims(s.camera)), { w, h }].reduce((a, d) => a + previewMbps(d.w, d.h, floorT), 0);
       if (budget - this.sseMbps() - this.apiMbps() < floors) {
-        return { error: err(503, 'bandwidth', `bandwidth budget ${budget.toFixed(1)} Mbit/s is used up: the previews already open are at the floor of 160x120 @ 2 fps`) };
+        return { error: err(503, 'bandwidth', `bandwidth budget ${budget.toFixed(1)} Mbit/s is used up: the open previews are already at the floor (160x120 @ 2 fps); close a preview or raise the budget`) };
       }
     }
     const stream: MockStream = { id: this.streamSeq++, camera, client, loopback: false, requested, effective: { ...requested } };
@@ -1111,7 +1115,9 @@ export class MockDaemon {
       const raw = tp as Record<string, unknown>;
       for (const k of Object.keys(raw)) {
         if (k === 'enabled') {
-          if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.enabled: must be true or false');
+          if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.enabled: must be a boolean');
+        } else if (k === 'strictRerun') {
+          if (typeof raw[k] !== 'boolean') return err(400, 'invalid', 'tracking.strictRerun: must be a boolean');
         } else if (TRACKING_RANGES[k]) {
           const [lo, hi, int] = TRACKING_RANGES[k]!;
           const v = raw[k];

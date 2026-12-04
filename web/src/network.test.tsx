@@ -193,6 +193,7 @@ describe('Settings: network bandwidth card', () => {
       ['sseFrameHz', 0],
       ['sseFrameHz', 2.5],
       ['ntConvenienceHz', -1],
+      ['ntConvenienceHz', 121],
       ['fieldMode', 'maybe'],
     ] as const) {
       const r = put({ [k]: v });
@@ -406,7 +407,7 @@ describe('preview: refused with 503', () => {
     expect(first).toContain('quality=70');
     fireEvent.error(img); // what the browser reports for any failed <img>
     expect(await screen.findByText('Preview paused to protect the bandwidth budget')).toBeInTheDocument();
-    expect(screen.getByText(/used up: the previews already open are at the floor of 160x120 @ 2 fps/)).toBeInTheDocument();
+    expect(screen.getByText(/used up: the open previews are already at the floor \(160x120 @ 2 fps\)/)).toBeInTheDocument();
     expect(screen.queryByText(/Preview unavailable, retrying/)).not.toBeInTheDocument();
     // the budget is lifted, then Try again
     daemon.settings.network!.fieldMode = 'off';

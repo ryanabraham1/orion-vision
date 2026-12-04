@@ -43,6 +43,8 @@ export function TrackingReadout({ tracking, streaming, searchWindows, onSearchWi
                 {reason}
               </Kv>
             )}
+            {t.lostTags != null && <Kv k="Tags lost, since start">{t.lostTags}</Kv>}
+            {t.researchRois != null && <Kv k="Lost-tag searches, since start">{t.researchRois}</Kv>}
             <Kv k="Restarts" ui>
               {t.resets}
               {lastReset && <span className="muted"> · last: {lastReset}</span>}

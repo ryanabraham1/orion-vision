@@ -17,7 +17,7 @@ import { DirtyBar } from '../ui/DirtyBar';
 import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
 import { TrackingReadout } from '../ui/TrackingReadout';
-import { TRACKING_FIELDS, trackingOf } from '../lib/tracking';
+import { STRICT_RERUN_HINT, TRACKING_FIELDS, trackingOf } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -326,6 +326,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                       onChange={(v) => set(['tracking', f.key], v)}
                     />
                   ))}
+                  <RowSwitch label="Always re-scan a lost tag" checked={tr.strictRerun} onChange={(v) => set(['tracking', 'strictRerun'], v)} disabled={!tr.enabled} hint={STRICT_RERUN_HINT} />
                 </div>
               )}
             </Disclosure>

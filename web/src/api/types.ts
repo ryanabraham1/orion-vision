@@ -69,6 +69,10 @@ export type TrackingStatus = {
   numTracks: number;
   fullScansPerS: number | null;
   newTags: number;
+  /** Additive: tracked tags not re-found on their frame, since the daemon started. */
+  lostTags?: number;
+  /** Additive: lost-tag re-search windows run, since the daemon started. */
+  researchRois?: number;
   resets: number;
   lastResetReason: string | null;
   detectUs: { full: DetectTimes | null; tracked: DetectTimes | null; fallbackFull: DetectTimes | null };
@@ -120,6 +124,12 @@ export type TrackingConfig = {
   minRoiPx: number;
   maxRois: number;
   maxRoiAreaFraction: number;
+  /** 0.05..1: hard per-frame work bound (fraction of the image); above it the frame is a plain full scan. */
+  maxFrameWork: number;
+  /** false: bounded same-frame re-search of a lost tag, then a full scan next frame; true: same-frame full re-run. */
+  strictRerun: boolean;
+  /** 0..4096: lost-tag re-search margin, px at 1600 px width. */
+  lostSearchPx: number;
   maxFrameGapUs: number;
   maxMissedFrames: number;
 };
@@ -207,6 +217,8 @@ export type FrameResult = {
   trackingNumRois?: number; // additive: = trackingRois.length
   trackingBandIndex?: number | null; // additive: band index 0..scanBands-1, null if none
   trackingTracks?: number; // additive: tags tracked after this frame
+  trackingLostTags?: number; // additive: tracked tags not re-found on this frame
+  trackingResearchRois?: number; // additive: lost-tag re-search windows on this frame (the last entries of trackingRois)
 };
 
 /** [x, y, w, h] in full-resolution pixels. */

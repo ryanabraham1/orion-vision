@@ -117,6 +117,28 @@ describe('camera setup: tag tracking switch', () => {
     expect(putsTo(daemon, '/config')[0]!.body).toEqual({ tracking: { scanBands: 8 } });
   });
 
+  it('has the work bound, lost-tag search margin and always-re-scan switch, and saves them as a minimal patch', async () => {
+    const { daemon, user } = await setup({ hash: HASH });
+    await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
+    const group = screen.getByRole('group', { name: 'Tag tracking' });
+    expect(within(group).getByLabelText(/Most work per frame/)).toHaveValue('0.85');
+    expect(within(group).getByLabelText(/Lost tag search margin/)).toHaveValue('256');
+    expect(within(group).getByText(/Range 0.05–1/)).toBeInTheDocument();
+    expect(within(group).getAllByText(/Range 0–4096/)).toHaveLength(2); // band overlap and lost tag margin
+    const strict = within(group).getByRole('switch', { name: 'Always re-scan a lost tag' });
+    expect(strict).not.toBeChecked();
+    expect(within(group).getByText(/never missed, but worst-case latency is higher/)).toBeInTheDocument();
+    const work = within(group).getByLabelText(/Most work per frame/);
+    await user.clear(work);
+    await user.type(work, '0.5');
+    await user.click(strict);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(putsTo(daemon, '/config')).toHaveLength(1));
+    expect(putsTo(daemon, '/config')[0]!.body).toEqual({ tracking: { maxFrameWork: 0.5, strictRerun: true } });
+    await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());
+    expect(within(screen.getByRole('group', { name: 'Tag tracking' })).getByRole('switch', { name: 'Always re-scan a lost tag' })).toBeChecked();
+  });
+
   it('refuses an out-of-range advanced value before it is sent', async () => {
     const { daemon, user } = await setup({ hash: HASH });
     await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
@@ -152,6 +174,10 @@ describe('camera setup: tag tracking switch', () => {
       ['scanBands', 65],
       ['roiMargin', 11],
       ['maxRoiAreaFraction', 0],
+      ['maxFrameWork', 0.01],
+      ['maxFrameWork', 1.5],
+      ['lostSearchPx', 5000],
+      ['lostSearchPx', 1.5],
       ['maxFrameGapUs', 10],
       ['fullScanInterval', 1.5],
     ] as const) {
@@ -160,6 +186,8 @@ describe('camera setup: tag tracking switch', () => {
       expect(JSON.stringify(r.json)).toContain(`tracking.${k}`);
     }
     expect(put({ enabled: 'yes' }).status).toBe(400);
+    expect(put({ strictRerun: 'yes' }).status).toBe(400);
+    expect(put({ strictRerun: true, maxFrameWork: 0.5, lostSearchPx: 100 }).status).toBe(200);
     expect(put({ maxRois: 64, enabled: false }).status).toBe(200);
   });
 });
@@ -225,6 +253,40 @@ describe('camera setup: tracking readout', () => {
     });
     await pump(500);
     expect(within(await readout()).getByText('cosmic_ray')).toBeInTheDocument();
+  });
+
+  it('shows the lost-tag totals when the daemon reports them', async () => {
+    const { pump } = await setup({
+      hash: HASH,
+      before: (d) => {
+        d.trackingPin = 'tracked';
+        const orig = (d as unknown as { trackingStatus: (...a: unknown[]) => TrackingStatus }).trackingStatus.bind(d);
+        (d as unknown as { trackingStatus: unknown }).trackingStatus = (...a: unknown[]) => ({ ...orig(...a), lostTags: 5, researchRois: 7 });
+      },
+    });
+    await pump(500);
+    const card = await readout();
+    expect(within(card).getByText('Tags lost, since start').nextElementSibling).toHaveTextContent('5');
+    expect(within(card).getByText('Lost-tag searches, since start').nextElementSibling).toHaveTextContent('7');
+  });
+
+  it('shows no lost-tag rows when the daemon does not report them', async () => {
+    const { pump } = await setup({
+      hash: HASH,
+      before: (d) => {
+        d.trackingPin = 'tracked';
+        const orig = (d as unknown as { trackingStatus: (...a: unknown[]) => TrackingStatus }).trackingStatus.bind(d);
+        (d as unknown as { trackingStatus: unknown }).trackingStatus = (...a: unknown[]) => {
+          const { lostTags: _l, researchRois: _r, ...rest } = orig(...a);
+          return rest;
+        };
+      },
+    });
+    await pump(500);
+    const card = await readout();
+    expect(within(card).getByText('Tags followed')).toBeInTheDocument();
+    expect(within(card).queryByText('Tags lost, since start')).not.toBeInTheDocument();
+    expect(within(card).queryByText('Lost-tag searches, since start')).not.toBeInTheDocument();
   });
 
   it('renders without any tracking fields (older daemon): no readout, no switch, a plain note, and saving still works', async () => {
