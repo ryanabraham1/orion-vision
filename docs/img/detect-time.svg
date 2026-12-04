@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 370" width="860" height="370" role="img" aria-label="Detection time per 1600×1200 frame">
+<rect width="860" height="370" rx="10" fill="#ffffff" stroke="#e6e6e6"/>
+<text x="24" y="34" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#191919">Detection time per 1600×1200 frame</text>
+<text x="24" y="55" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#666666">Milliseconds at p50, detection only, lower is better. Ryzen 9 PRO 8945HS (desktop CPU, not the Orange Pi).</text>
+<rect x="190" y="68" width="12" height="12" rx="3" fill="#f47230"/><text x="208" y="78" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#191919">Orion</text>
+<rect x="264" y="68" width="12" height="12" rx="3" fill="#8c8c8c"/><text x="282" y="78" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#191919">AprilTag 3 (upstream, same settings)</text>
+<line x1="190.0" y1="90" x2="190.0" y2="340" stroke="#e6e6e6"/>
+<text x="190.0" y="358" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="296.7" y1="90" x2="296.7" y2="340" stroke="#e6e6e6"/>
+<text x="296.7" y="358" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">20 ms</text>
+<line x1="403.3" y1="90" x2="403.3" y2="340" stroke="#e6e6e6"/>
+<text x="403.3" y="358" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">40 ms</text>
+<line x1="510.0" y1="90" x2="510.0" y2="340" stroke="#e6e6e6"/>
+<text x="510.0" y="358" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">60 ms</text>
+<line x1="616.7" y1="90" x2="616.7" y2="340" stroke="#e6e6e6"/>
+<text x="616.7" y="358" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">80 ms</text>
+<line x1="723.3" y1="90" x2="723.3" y2="340" stroke="#e6e6e6"/>
+<text x="723.3" y="358" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">100 ms</text>
+<line x1="279.1" y1="90" x2="279.1" y2="340" stroke="#191919" stroke-dasharray="4 3"/>
+<text x="285.1" y="100" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#191919">60 fps frame (16.7 ms)</text>
+<text x="176" y="111" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Typical scene</text>
+<text x="176" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">1 thread</text>
+<path d="M190,96 h11.5 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-11.5 z" fill="#f47230"/>
+<text x="212.5" y="109" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">2.9 ms</text>
+<path d="M190,116 h509.1 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-509.1 z" fill="#8c8c8c"/>
+<text x="710.1" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">96.2 ms</text>
+<text x="176" y="171" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Typical scene</text>
+<text x="176" y="189" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">2 threads</text>
+<path d="M190,156 h5.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-5.0 z" fill="#f47230"/>
+<text x="206.0" y="169" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">1.7 ms</text>
+<path d="M190,176 h270.7 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-270.7 z" fill="#8c8c8c"/>
+<text x="471.7" y="189" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">51.5 ms</text>
+<text x="176" y="231" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Clutter scene</text>
+<text x="176" y="249" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">1 thread</text>
+<path d="M190,216 h49.3 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-49.3 z" fill="#f47230"/>
+<text x="250.3" y="229" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">10.0 ms</text>
+<path d="M190,236 h342.1 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-342.1 z" fill="#8c8c8c"/>
+<text x="543.1" y="249" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">64.9 ms</text>
+<text x="176" y="291" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Clutter scene</text>
+<text x="176" y="309" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">2 threads</text>
+<path d="M190,276 h24.8 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-24.8 z" fill="#f47230"/>
+<text x="225.8" y="289" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">5.4 ms</text>
+<path d="M190,296 h196.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-196.0 z" fill="#8c8c8c"/>
+<text x="397.0" y="309" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">37.5 ms</text>
+<line x1="190" y1="90" x2="190" y2="340" stroke="#666666"/>
+</svg>

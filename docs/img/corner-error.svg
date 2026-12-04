@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 310" width="860" height="310" role="img" aria-label="Corner error against ground truth">
+<rect width="860" height="310" rx="10" fill="#ffffff" stroke="#e6e6e6"/>
+<text x="24" y="34" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#191919">Corner error against ground truth</text>
+<text x="24" y="55" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#666666">Pixels RMS, lower is better. Synthetic frames with exact ground truth; same detector settings for both.</text>
+<rect x="190" y="68" width="12" height="12" rx="3" fill="#f47230"/><text x="208" y="78" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#191919">Orion</text>
+<rect x="264" y="68" width="12" height="12" rx="3" fill="#8c8c8c"/><text x="282" y="78" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#191919">AprilTag 3 (upstream, same settings)</text>
+<line x1="190.0" y1="90" x2="190.0" y2="280" stroke="#e6e6e6"/>
+<text x="190.0" y="298" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="302.0" y1="90" x2="302.0" y2="280" stroke="#e6e6e6"/>
+<text x="302.0" y="298" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0.15 px</text>
+<line x1="414.0" y1="90" x2="414.0" y2="280" stroke="#e6e6e6"/>
+<text x="414.0" y="298" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0.3 px</text>
+<line x1="526.0" y1="90" x2="526.0" y2="280" stroke="#e6e6e6"/>
+<text x="526.0" y="298" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0.45 px</text>
+<line x1="638.0" y1="90" x2="638.0" y2="280" stroke="#e6e6e6"/>
+<text x="638.0" y="298" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0.6 px</text>
+<line x1="750.0" y1="90" x2="750.0" y2="280" stroke="#e6e6e6"/>
+<text x="750.0" y="298" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="middle">0.75 px</text>
+<text x="176" y="111" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Typical scene</text>
+<text x="176" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">24 frames, 98 tags</text>
+<path d="M190,96 h40.8 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-40.8 z" fill="#f47230"/>
+<text x="241.8" y="109" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">0.060 px</text>
+<path d="M190,116 h59.5 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-59.5 z" fill="#8c8c8c"/>
+<text x="260.5" y="129" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">0.085 px</text>
+<text x="176" y="171" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Clutter scene</text>
+<text x="176" y="189" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">24 frames, 166 tags</text>
+<path d="M190,156 h122.2 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-122.2 z" fill="#f47230"/>
+<text x="323.2" y="169" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">0.169 px</text>
+<path d="M190,176 h149.8 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-149.8 z" fill="#8c8c8c"/>
+<text x="350.8" y="189" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">0.206 px</text>
+<text x="176" y="231" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="13" fill="#191919" text-anchor="end">Accuracy gate</text>
+<text x="176" y="249" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" fill="#666666" text-anchor="end">2000 frames, 8317 tags</text>
+<path d="M190,216 h296.2 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-296.2 z" fill="#f47230"/>
+<text x="497.2" y="229" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="600">0.402 px</text>
+<path d="M190,236 h493.3 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-493.3 z" fill="#8c8c8c"/>
+<text x="694.3" y="249" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#191919" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round" font-weight="400">0.666 px</text>
+<line x1="190" y1="90" x2="190" y2="280" stroke="#666666"/>
+</svg>

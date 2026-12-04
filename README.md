@@ -2,8 +2,150 @@
 
 High-frame-rate AprilTag localisation for FRC, built for the Orange Pi 5 and the ThriftyCam.
 
-**Goal:** full-resolution 1600x1200 detection at the camera's full 50-60 fps on two cameras at
-once, with minimal latency, accurate time sync to the roboRIO, a web dashboard for setup and
-calibration, and log-synchronised match recording.
+Orion runs the AprilTag pipeline on every pixel of a 1600x1200 frame, with no decimation, fast
+enough to keep up with a 60 fps camera. It publishes time-synchronised robot poses over
+NetworkTables, has a web dashboard for camera setup and calibration, and records match footage that
+lines up with your robot logs.
 
-Status: under construction. See `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/NT_SCHEMA.md`.
+> **Status: pre-release.** Everything below is tested on a desktop PC, in emulation and on a cloud
+> ARM machine. Nothing has run on a real Orange Pi or a real camera yet. See
+> [What is not verified yet](#what-is-not-verified-yet).
+
+## Performance
+
+Detection only, one 1600x1200 frame, same settings for both detectors (decimate 1, refine edges
+on), measured with `orion-bench` on synthetic frames with exact ground truth.
+
+![Detection time per 1600x1200 frame](docs/img/detect-time.svg)
+
+| Scene | Threads | Orion | AprilTag 3 (upstream) | Speed-up |
+|---|---|---|---|---|
+| Typical (about 4 tags) | 1 | 2.9 ms (344 fps) | 96 ms (10.4 fps) | 33x |
+| Typical | 2 | 1.7 ms (592 fps) | 52 ms (19.4 fps) | 30x |
+| Clutter (about 7 tags, 4x the edges) | 1 | 10.0 ms (100 fps) | 65 ms (15.4 fps) | 6.5x |
+| Clutter | 2 | 5.4 ms (185 fps) | 37 ms (26.7 fps) | 6.9x |
+
+Measured on a Ryzen 9 PRO 8945HS (a desktop-class CPU, p50 over 300 frames). The Orange Pi 5 is
+slower: the current estimate on two Cortex-A76 cores is 5.1-7.7 ms for a typical scene and
+14.6-21.9 ms for the clutter scene. That estimate comes from instruction counts under emulation,
+not from hardware; run `orion-bench` on your Pi for the real number.
+
+### Accuracy
+
+The speed does not come from skipping pixels. With sub-pixel refinement turned off, Orion's output
+is bit-identical to upstream AprilTag 3.4.5 on all 2000 frames of the accuracy gate, apart from one
+extra tag that only Orion finds. With refinement on, which is the default, corners are more accurate
+than upstream's.
+
+![Corner error against ground truth](docs/img/corner-error.svg)
+
+| Dataset | Tags found, Orion / upstream | Corner error RMS, Orion / upstream | False positives | Wrong IDs |
+|---|---|---|---|---|
+| Typical scene (24 frames, 98 tags) | 97 / 97 | 0.060 / 0.085 px | 0 / 0 | 0 / 0 |
+| Clutter scene (24 frames, 166 tags) | 148 / 148 | 0.169 / 0.206 px | 0 / 0 | 0 / 0 |
+| Accuracy gate (2000 frames, 8317 tags) | 48.86 % / 48.85 % | 0.402 / 0.666 px | 0 / 0 | 0 / 0 |
+
+The accuracy gate deliberately includes tags that no detector can read (8 px tags, 80 degree
+tilt, heavy blur and occlusion), which is why recall on it is around 49 % for both. It runs in CI
+on x86-64 and on ARM64, and detector results are bit-identical across the two.
+
+All of this is synthetic data. Real ThriftyCam footage has not been tested.
+
+### Where the speed comes from
+
+- **Run-based segmentation.** Pixels are classified 64 at a time with NEON or AVX2 into bitmasks,
+  and connected regions are built from runs of pixels instead of pixel by pixel.
+- **Edge-proportional work.** Boundary points are generated from overlapping run pairs, so cost
+  follows the number of edges in the image, not its area.
+- **Contrast floor.** Regions whose contrast is too low to ever produce an accepted tag are
+  dropped before segmentation. This is the largest single win and can be switched off.
+- **Fixed parallel strips.** The frame is split into strips across threads, with identical output
+  for any thread count.
+- **No allocation per frame.** Every buffer is reused after warm-up.
+
+Details, including what was taken from prior work such as NAPA and what was not, are in
+[`detector/docs/DESIGN.md`](detector/docs/DESIGN.md) and
+[`detector/docs/PRIOR_ART.md`](detector/docs/PRIOR_ART.md).
+
+### End-to-end pipeline
+
+With two synthetic 1600x1200 cameras at 60 fps on the same desktop PC, both cameras hold 60.0 fps.
+Timestamps reach the robot with a median error of about 10 microseconds against the robot clock,
+and pose error against ground truth is about 1 mm median.
+
+## What is in the box
+
+| Component | What it does |
+|---|---|
+| `oriond` | The daemon: V4L2 capture, JPEG decode, detection, pose estimation, NetworkTables 4, time sync, recording, HTTP API and the embedded dashboard |
+| Dashboard | Camera setup, live preview, calibration, recordings and settings, served by `oriond` on port 5800 |
+| `robotlib/` | Header-only C++ robot library for WPILib 2026 and the 2027 (SystemCore) alpha |
+| `java/` | Java port of the robot library |
+| `orion-bench` | Detector benchmark for measuring your own hardware |
+| `tools/orion-sync` | Aligns recorded video with a `.wpilog` for AdvantageScope |
+
+## Install on an Orange Pi 5
+
+Download the release tarball, copy it to the Pi, then:
+
+```sh
+tar xzf orion-vision-<version>-linux-arm64.tar.gz
+cd orion-vision-<version>
+sudo ./install.sh
+```
+
+The dashboard is then at `http://<pi-address>:5800`. Set your team number under Settings; Orion
+finds the robot the same way WPILib does (`10.TE.AM.2`, the USB address, then mDNS names).
+
+To measure detector speed on the Pi:
+
+```sh
+/opt/orion/bin/orion-bench --scene typical --threads 2 --pin 4,5
+/opt/orion/bin/orion-bench --scene clutter --threads 2 --pin 4,5
+```
+
+## Robot code
+
+```cpp
+#include <orion/Orion.h>
+
+orion::OrionRobotState orion;          // publishes heading, enabled state, match info
+orion::OrionCamera front{"front"};
+
+void RobotPeriodic() {
+  orion.SetHeading(gyro.GetRotation2d(), yawRate);
+  for (auto& obs : front.ReadObservations()) {
+    poseEstimator.AddVisionMeasurement(obs.robotPose.ToPose2d(), obs.timestamp);
+  }
+}
+```
+
+See [`robotlib/README.md`](robotlib/README.md) and [`docs/NT_SCHEMA.md`](docs/NT_SCHEMA.md).
+
+## Building from source
+
+```sh
+. scripts/env.sh
+scripts/bootstrap-deps.sh host        # OpenCV and libjpeg-turbo, built once
+cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=Release -DORION_BUILD_TESTS=ON
+cmake --build build/host
+(cd build/host && ctest)
+scripts/package.sh                    # cross-compiles the Orange Pi tarball
+```
+
+Architecture and contracts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
+[`docs/API.md`](docs/API.md), [`docs/NT_SCHEMA.md`](docs/NT_SCHEMA.md).
+
+## What is not verified yet
+
+- **Real hardware.** No run on an Orange Pi 5, no real ThriftyCam, no real roboRIO or SystemCore.
+  The camera's formats and controls are assumed from third-party notes.
+- **Frame rate on the Pi.** The Pi figures above are estimates. Heavily cluttered scenes are
+  expected to exceed the 12 ms detection budget on two cores.
+- **The installer.** `install.sh` has not been run on a real Pi.
+- **Calibration with a physical board.** Tested against rendered boards only.
+
+## License
+
+Orion's own code is not yet under a published licence. Third-party components and their licences
+are listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md).
