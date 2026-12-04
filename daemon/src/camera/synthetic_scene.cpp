@@ -22,12 +22,59 @@ Pose3 synthetic_robot_pose(const SceneParams& p, int k) {
   const double w = 2 * M_PI * t;
   if (p.scene == "static") return {rot_z(M_PI), {7.5, 3.86, 0}};
   if (p.scene == "far") return {rot_z(M_PI + 0.15), {12.5 + 0.2 * std::sin(w), 3.0, 0}};
+  if (p.scene == "sweep") {
+    // Temporal-tracking test motion: drive sideways across the hub face while turning hard, so
+    // tags slide across the image, enter and leave the view on both sides, and change scale.
+    const double x = 7.4 + 0.9 * std::sin(2 * w);
+    const double y = 3.86 + 2.4 * std::sin(w);
+    const double yaw = M_PI + 0.75 * std::sin(w + 0.6);
+    return {rot_z(yaw), {x, y, 0}};
+  }
   // "field": drive an ellipse 2-3.5 m in front of the blue hub face (tags 19/20 at x=5.23),
   // turning while moving.
   const double x = 7.7 + 0.8 * std::sin(w);
   const double y = 3.86 + 1.0 * std::sin(2 * w);
   const double yaw = M_PI + 0.22 * std::sin(w + 1.0);
   return {rot_z(yaw), {x, y, 0}};
+}
+
+std::vector<uint8_t> make_scene_background(const SceneParams& p) {
+  std::vector<uint8_t> bg = make_background(p.width, p.height, p.seed);
+  if (p.scene != "clutter") return bg;
+  // "clutter": a busy pit / stands background full of high-contrast edges, rectangles, checker
+  // patches and dark squares with light borders (tag-like quads that do not decode), which is
+  // what makes full-frame quad detection expensive.
+  uint32_t r = p.seed * 2654435761u + 12345u;
+  auto rnd = [&](int lo, int hi) {
+    r = r * 1664525u + 1013904223u;
+    return lo + int((r >> 8) % uint32_t(std::max(1, hi - lo)));
+  };
+  const int w = p.width, h = p.height;
+  auto fill = [&](int x0, int y0, int x1, int y1, int v) {
+    for (int y = std::max(0, y0); y < std::min(h, y1); ++y)
+      for (int x = std::max(0, x0); x < std::min(w, x1); ++x) bg[size_t(y) * size_t(w) + size_t(x)] = uint8_t(v);
+  };
+  const int scale = std::max(1, w / 400);
+  for (int i = 0; i < 260; ++i) {   // rectangles of all sizes
+    int x = rnd(0, w), y = rnd(0, h), rw = rnd(4, 60) * scale, rh = rnd(4, 60) * scale;
+    fill(x, y, x + rw, y + rh, rnd(0, 2) ? rnd(10, 60) : rnd(190, 250));
+  }
+  for (int i = 0; i < 40; ++i) {    // checker patches
+    int x = rnd(0, w), y = rnd(0, h), c = rnd(3, 10) * scale, n = rnd(3, 8);
+    for (int a = 0; a < n; ++a)
+      for (int b = 0; b < n; ++b) fill(x + a * c, y + b * c, x + (a + 1) * c, y + (b + 1) * c, (a + b) % 2 ? 20 : 235);
+  }
+  for (int i = 0; i < 120; ++i) {   // tag-like: dark square, light border, random interior
+    int x = rnd(0, w), y = rnd(0, h), s = rnd(8, 40) * scale;
+    fill(x - s / 4, y - s / 4, x + s + s / 4, y + s + s / 4, 230);
+    fill(x, y, x + s, y + s, 25);
+    int c = std::max(1, s / 8);
+    for (int k = 0; k < 10; ++k) {
+      int a = rnd(1, 7), b = rnd(1, 7);
+      fill(x + a * c, y + b * c, x + (a + 1) * c, y + (b + 1) * c, 225);
+    }
+  }
+  return bg;
 }
 
 std::vector<uint8_t> make_background(int w, int h, uint32_t seed) {

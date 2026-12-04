@@ -356,6 +356,9 @@ std::vector<std::string> CameraPipeline::set_controls(const std::map<std::string
     if (!source_->set_control(k, values.at(k), e)) errs.push_back(k + ": " + e);
   }
   controls_cache_ = source_->controls();
+  // Exposure / gain / focus / white balance … change the image: the tracked windows' content is
+  // no longer predictable, so start again from a full scan (cheap: one frame).
+  if (!values.empty()) request_tracking_reset("controls");
   return errs;
 }
 
@@ -435,6 +438,7 @@ void CameraPipeline::capture_loop() {
       if (ever_opened) {
         reconnects_.fetch_add(1);
         log::info("camera {}: reconnected", id_);
+        request_tracking_reset("reconnect");
       }
       ever_opened = true;
       set_error("");
@@ -622,7 +626,13 @@ void CameraPipeline::process_loop() {
 
   std::shared_ptr<const Params> P;
   uint64_t pgen = ~0ull;
-  std::unique_ptr<Detector> det;
+  std::unique_ptr<TrackingDetector> det;
+  TrackingCfg det_tcfg;
+  uint32_t seen_clock_steps = deps_.clock ? deps_.clock->state().steps : 0;
+  int prev_kernel_ts = -1;
+  bool prev_calib = calib_->active();
+  std::vector<int> prev_allowed;
+  bool first_frame = true;
   PoseSolver solver;
   Pose3 solver_r2c;
   uint64_t solver_gen = ~0ull;
@@ -674,19 +684,63 @@ void CameraPipeline::process_loop() {
       pgen = params_gen_.load();
     }
     if (!P) continue;
-    if (!det || !same_detector(det->config(), P->dcfg)) {
-      if (!det) det = std::make_unique<Detector>(P->dcfg);
-      else det->set_config(P->dcfg);
-    }
     const FrameMeta& m = pf.gray->meta;
-    ImageU8 img{pf.gray->pixels(), m.width, m.height, m.stride};
-    int n = det->detect(img, dets);
-    const int64_t t1 = mono_us();
-
     // Allowed ids: robot (NT) filter wins over the configured one.
     allowed.clear();
     if (deps_.nt) allowed = deps_.nt->allowed_tag_ids();
     if (allowed.empty()) allowed = P->cfg.detector.allowed_ids;
+
+    // Temporal tracking: (re)configure, and reset whenever frame-to-frame continuity is broken.
+    // Capture-time gaps (dropped frames, stalls) are seen by the detector itself through the
+    // capture timestamp (max_frame_gap_us / time_backwards).
+    if (!det) {
+      det = std::make_unique<TrackingDetector>(P->dcfg, P->cfg.tracking.to_library());
+      det_tcfg = P->cfg.tracking;
+    } else {
+      if (!same_detector(det->config(), P->dcfg)) {
+        det->set_config(P->dcfg);   // resets tracking
+        note_tracking_reset("detector_config");
+      }
+      if (!(det_tcfg == P->cfg.tracking)) {
+        det->set_tracking_config(P->cfg.tracking.to_library());   // resets tracking
+        det_tcfg = P->cfg.tracking;
+        note_tracking_reset("tracking_config");
+      }
+    }
+    {
+      const char* why = nullptr;
+      std::string requested;
+      if (first_frame) why = "stream_start";
+      if (trk_reset_req_.exchange(false)) {
+        std::lock_guard lk(trk_mu_);
+        requested = trk_req_reason_;
+      }
+      if (!why && !requested.empty()) why = requested.c_str();
+      if (deps_.clock) {
+        const uint32_t st = deps_.clock->state().steps;
+        if (st != seen_clock_steps) {
+          seen_clock_steps = st;
+          if (!why) why = "clock_step";
+        }
+      }
+      const int kts = m.kernel_timestamp ? 1 : 0;
+      if (prev_kernel_ts >= 0 && kts != prev_kernel_ts && !why) why = "timestamp_source";
+      prev_kernel_ts = kts;
+      const bool cal = calib_->active();
+      if (cal != prev_calib && !why) why = "calibration";
+      prev_calib = cal;
+      if (allowed != prev_allowed && !first_frame && !why) why = "allowed_ids";
+      prev_allowed = allowed;
+      if (why) {
+        det->reset();
+        note_tracking_reset(why);
+      }
+      first_frame = false;
+    }
+    ImageU8 img{pf.gray->pixels(), m.width, m.height, m.stride};
+    int n = det->detect(img, pf.t_cap, dets);
+    const TrackingFrameInfo tinfo = det->last_frame_info();
+    const int64_t t1 = mono_us();
     int nt_ = 0;
     std::sort(dets.begin(), dets.begin() + n, [](const Detection& a, const Detection& b) { return a.id < b.id; });
     for (int i = 0; i < n && nt_ < kMaxTags; ++i) {
@@ -760,6 +814,7 @@ void CameraPipeline::process_loop() {
       }
       batch.add_int_array(P->topics.tag_ids, ts_server, ids_buf.data(), ids_buf.size());
       batch.add_raw(P->topics.tag_poses, ts_server, poses_buf.data(), poses_buf.size());
+      batch.add_string(P->topics.tracking_mode, ts_server, tracking_mode_name(tinfo.mode));
       if (slow_tick) {
         batch.add_double(P->topics.fps, ts_server, proc_rate_.rate(now_pub));
         batch.add_double(P->topics.latency, ts_server, st_total_.count() ? st_total_.median() : 0.0);
@@ -822,6 +877,20 @@ void CameraPipeline::process_loop() {
     st_publish_.add((t3 - t2) / 1000.0);
     st_total_.add((t3 - pf.t_cap) / 1000.0);
     tags_seen_.store(nt_, std::memory_order_relaxed);
+    {
+      std::lock_guard lk(trk_mu_);
+      TrkRec& r = trk_ring_[trk_head_];
+      r.t = t3;
+      r.detect_us = uint32_t(t1 - t0);
+      r.pixel_fraction = tinfo.pixel_fraction;
+      r.mode = tinfo.mode;
+      trk_head_ = (trk_head_ + 1) % trk_ring_.size();
+      trk_count_ = std::min(trk_count_ + 1, trk_ring_.size());
+      trk_mode_ = tracking_mode_name(tinfo.mode);
+      if (tinfo.mode != TrackingMode::Tracked) trk_last_reason_ = tracking_fallback_name(tinfo.reason);
+      trk_tracks_ = tinfo.num_tracks;
+      trk_new_tags_ += tinfo.new_tags;
+    }
     pose_valid_.store(robot.valid, std::memory_order_relaxed);
 
     results_.update([&](FrameResultData& r) {
@@ -841,6 +910,8 @@ void CameraPipeline::process_loop() {
       r.detect_us = uint32_t(t1 - t0);
       r.pose_us = uint32_t(t2 - t1);
       r.total_us = uint32_t(t3 - pf.t_cap);
+      r.tracking_mode = tinfo.mode;
+      r.pixel_fraction = tinfo.pixel_fraction;
     });
     // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
     // pool buffer, or a V4L2 buffer when zero-copy).
@@ -907,7 +978,69 @@ CameraStatusData CameraPipeline::status() const {
   s.reconnects = reconnects_.load();
   s.stalls = stalls_.load();
   s.published = published_.load();
+  {
+    auto& t = s.tracking;
+    t.available = !ORION_TRACKING_FALLBACK;
+    {
+      std::lock_guard lk(cfg_mu_);
+      t.enabled = cfg_.tracking.enabled;
+    }
+    std::vector<uint32_t> full, tracked, fallback;
+    int n1 = 0, tr1 = 0, full1 = 0;
+    double pf_sum = 0;
+    {
+      std::lock_guard lk(trk_mu_);
+      t.mode = trk_mode_;
+      t.last_reason = trk_last_reason_;
+      t.num_tracks = trk_tracks_;
+      t.new_tags = trk_new_tags_;
+      t.resets = trk_resets_;
+      t.last_reset_reason = trk_reset_reason_;
+      for (size_t k = 0; k < trk_count_; ++k) {
+        const TrkRec& r = trk_ring_[(trk_head_ + trk_ring_.size() - 1 - k) % trk_ring_.size()];
+        const int64_t age = now - r.t;
+        if (age > 5'000'000) break;
+        (r.mode == TrackingMode::Tracked ? tracked : r.mode == TrackingMode::Full ? full : fallback).push_back(r.detect_us);
+        if (age <= 1'000'000) {
+          ++n1;
+          pf_sum += r.pixel_fraction;
+          if (r.mode == TrackingMode::Tracked) ++tr1;
+          else ++full1;
+        }
+      }
+    }
+    if (n1 > 0) {
+      t.tracked_fraction = double(tr1) / n1;
+      t.mean_pixel_fraction = pf_sum / n1;
+      t.full_scans_per_s = double(full1);
+    }
+    auto pct = [](std::vector<uint32_t>& v, TrackingStatusData::Pct& o) {
+      if (v.empty()) return;
+      std::sort(v.begin(), v.end());
+      o.has = true;
+      o.n = int(v.size());
+      o.p50 = v[v.size() / 2];
+      o.p99 = v[std::min(v.size() - 1, size_t(double(v.size()) * 0.99))];
+    };
+    pct(full, t.full);
+    pct(tracked, t.tracked);
+    pct(fallback, t.fallback);
+  }
   return s;
+}
+
+void CameraPipeline::request_tracking_reset(const char* reason) {
+  {
+    std::lock_guard lk(trk_mu_);
+    trk_req_reason_ = reason;
+  }
+  trk_reset_req_ = true;
+}
+
+void CameraPipeline::note_tracking_reset(const char* reason) {
+  std::lock_guard lk(trk_mu_);
+  ++trk_resets_;
+  trk_reset_reason_ = reason;
 }
 
 }  // namespace orion

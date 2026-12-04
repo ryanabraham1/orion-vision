@@ -108,6 +108,7 @@ CamTopics OrionNt::camera(const std::string& nick) {
   c.latency = nt_.publish(p + "latency_ms", "double");
   c.connected = nt_.publish(p + "connected", "boolean", json{{"retained", true}});
   c.rec_index = nt_.publish(p + "recording/frame_index", "int");
+  c.tracking_mode = nt_.publish(p + "tracking_mode", "string");
   c.rec_file = nt_.publish(p + "recording/file", "string", json{{"retained", true}});
   // Exact-name subscription (a prefix subscription would echo our own high-rate topics back).
   nt_.subscribe({p + "robot_to_camera"}, false, false,

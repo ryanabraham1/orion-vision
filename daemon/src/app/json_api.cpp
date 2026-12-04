@@ -58,6 +58,23 @@ json camera_status(const CameraStatusData& s) {
               {"stalls", s.stalls},
               {"published", s.published}}},
             {"decoder", s.decoder}};
+  const auto& t = s.tracking;
+  auto opt = [](const std::optional<double>& v) { return v ? json(r3(*v)) : json(nullptr); };
+  auto pct = [](const TrackingStatusData::Pct& p) {
+    return p.has ? json{{"p50", p.p50}, {"p99", p.p99}, {"n", p.n}} : json(nullptr);
+  };
+  j["tracking"] = {{"available", t.available},
+                   {"enabled", t.enabled},
+                   {"mode", t.mode.empty() ? json(nullptr) : json(t.mode)},
+                   {"lastFallbackReason", t.last_reason.empty() ? json(nullptr) : json(t.last_reason)},
+                   {"trackedFraction", opt(t.tracked_fraction)},
+                   {"meanPixelFraction", opt(t.mean_pixel_fraction)},
+                   {"numTracks", t.num_tracks},
+                   {"fullScansPerS", opt(t.full_scans_per_s)},
+                   {"newTags", t.new_tags},
+                   {"resets", t.resets},
+                   {"lastResetReason", t.last_reset_reason.empty() ? json(nullptr) : json(t.last_reset_reason)},
+                   {"detectUs", {{"full", pct(t.full)}, {"tracked", pct(t.tracked)}, {"fallbackFull", pct(t.fallback)}}}};
   return j;
 }
 
@@ -110,7 +127,9 @@ json frame_result(const FrameResultData& r) {
             {"height", r.height},
             {"tags", tags},
             {"robotPose", pose},
-            {"timingsUs", {{"decode", r.decode_us}, {"detect", r.detect_us}, {"pose", r.pose_us}, {"total", r.total_us}}}};
+            {"timingsUs", {{"decode", r.decode_us}, {"detect", r.detect_us}, {"pose", r.pose_us}, {"total", r.total_us}}},
+            {"trackingMode", tracking_mode_name(r.tracking_mode)},
+            {"pixelFraction", r.pixel_fraction}};
   sanitize_numbers(j);
   return j;
 }

@@ -102,6 +102,75 @@ TEST_CASE("config: strict validation names the field") {
   CHECK_FALSE(valid_camera_id(""));
 }
 
+TEST_CASE("config: tracking defaults come from the detector library; parse, validate, migrate") {
+  const TrackingConfig lib{};
+  CameraConfig def;
+  CHECK(def.tracking.enabled == lib.enabled);
+  CHECK(def.tracking.full_scan_interval == lib.full_scan_interval);
+  CHECK(def.tracking.scan_bands == lib.scan_bands);
+  CHECK(def.tracking.band_overlap_px == lib.band_overlap_px);
+  CHECK(def.tracking.roi_margin == doctest::Approx(lib.roi_margin));
+  CHECK(def.tracking.velocity_margin == doctest::Approx(lib.velocity_margin));
+  CHECK(def.tracking.min_roi_px == doctest::Approx(lib.min_roi_px));
+  CHECK(def.tracking.max_rois == lib.max_rois);
+  CHECK(def.tracking.max_roi_area_fraction == doctest::Approx(lib.max_roi_area_fraction));
+  CHECK(def.tracking.max_frame_gap_us == lib.max_frame_gap_us);
+  CHECK(def.tracking.max_missed_frames == lib.max_missed_frames);
+
+  // A config saved before tracking existed (no "tracking" key) loads with the defaults.
+  json old = to_json(CameraConfig{});
+  old.erase("tracking");
+  CHECK(camera_config_from_json(old).tracking == TrackingCfg{});
+
+  // Round trip of every field, and conversion to the library struct.
+  json j = to_json(CameraConfig{});
+  j["tracking"] = {{"enabled", false}, {"fullScanInterval", 30}, {"scanBands", 6}, {"bandOverlapPx", 100},
+                   {"roiMargin", 0.75}, {"velocityMargin", 2.0}, {"minRoiPx", 48}, {"maxRois", 12},
+                   {"maxRoiAreaFraction", 0.4}, {"maxFrameGapUs", 50000}, {"maxMissedFrames", 5}};
+  CameraConfig c = camera_config_from_json(j);
+  CHECK_FALSE(c.tracking.enabled);
+  CHECK(c.tracking.full_scan_interval == 30);
+  CHECK(c.tracking.max_frame_gap_us == 50000);
+  CHECK(to_json(c)["tracking"] == j["tracking"]);
+  TrackingConfig t = c.tracking.to_library();
+  CHECK_FALSE(t.enabled);
+  CHECK(t.scan_bands == 6);
+  CHECK(t.max_roi_area_fraction == doctest::Approx(0.4f));
+  CHECK(t.max_missed_frames == 5);
+
+  // Partial object: only the switch.
+  j = to_json(CameraConfig{});
+  j["tracking"] = {{"enabled", false}};
+  c = camera_config_from_json(j);
+  CHECK_FALSE(c.tracking.enabled);
+  CHECK(c.tracking.scan_bands == lib.scan_bands);
+
+  // Validation names the field.
+  auto rejects = [](const char* key, json v) {
+    json b = to_json(CameraConfig{});
+    b["tracking"][key] = v;
+    const std::string want = std::string("tracking.") + key;
+    CHECK_THROWS_WITH_AS(camera_config_from_json(b), doctest::Contains(want.c_str()), ConfigError);
+  };
+  rejects("enabled", "yes");
+  rejects("fullScanInterval", -1);
+  rejects("fullScanInterval", 1.5);
+  rejects("scanBands", 65);
+  rejects("bandOverlapPx", -3);
+  rejects("roiMargin", 11);
+  rejects("velocityMargin", -0.1);
+  rejects("minRoiPx", 4);
+  rejects("maxRois", 0);
+  rejects("maxRoiAreaFraction", 0.0);
+  rejects("maxRoiAreaFraction", 1.5);
+  rejects("maxFrameGapUs", 999);
+  rejects("maxFrameGapUs", 20000000);
+  rejects("maxMissedFrames", 1001);
+  json b = to_json(CameraConfig{});
+  b["tracking"] = true;
+  CHECK_THROWS_WITH_AS(camera_config_from_json(b), doctest::Contains("tracking"), ConfigError);
+}
+
 TEST_CASE("config: a failed save (disk full) keeps the previous file valid") {
   std::string d = tmpdir("enospc");
   ConfigStore s(d + "/config.json");

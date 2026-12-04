@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "json.hpp"
+#include "orion/tracking.h"
 
 namespace orion {
 
@@ -52,6 +53,24 @@ struct StreamCfg {
   bool overlay = true;
 };
 
+/// Temporal tag tracking (docs/API.md CameraConfig.tracking). Defaults are the detector
+/// library's (orion::TrackingConfig{}), so they follow it if it changes.
+struct TrackingCfg {
+  bool enabled = TrackingConfig{}.enabled;
+  int full_scan_interval = TrackingConfig{}.full_scan_interval;
+  int scan_bands = TrackingConfig{}.scan_bands;
+  int band_overlap_px = TrackingConfig{}.band_overlap_px;
+  double roi_margin = TrackingConfig{}.roi_margin;
+  double velocity_margin = TrackingConfig{}.velocity_margin;
+  double min_roi_px = TrackingConfig{}.min_roi_px;
+  int max_rois = TrackingConfig{}.max_rois;
+  double max_roi_area_fraction = TrackingConfig{}.max_roi_area_fraction;
+  int64_t max_frame_gap_us = TrackingConfig{}.max_frame_gap_us;
+  int max_missed_frames = TrackingConfig{}.max_missed_frames;
+  bool operator==(const TrackingCfg&) const = default;
+  TrackingConfig to_library() const;
+};
+
 struct CameraConfig {
   std::string nickname = "cam0";
   bool enabled = true;
@@ -68,6 +87,7 @@ struct CameraConfig {
   DetectorCfg detector;
   PoseCfg pose;
   StreamCfg stream;
+  TrackingCfg tracking;
 };
 
 struct RecordingSettings {
@@ -94,6 +114,7 @@ struct ConfigError : std::runtime_error {
 
 json to_json(const Transform3dCfg& t);
 json to_json(const VideoMode& m);
+json to_json(const TrackingCfg& t);
 json to_json(const CameraConfig& c);
 json to_json(const Settings& s);
 Transform3dCfg transform_from_json(const json& j);

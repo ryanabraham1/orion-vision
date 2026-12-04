@@ -17,6 +17,7 @@
 #include "core/latest.h"
 #include "core/stats.h"
 #include "orion/detector.h"
+#include "orion/tracking.h"
 #include "pipeline/calibration_service.h"
 #include "pose/pose_solver.h"
 
@@ -40,6 +41,26 @@ struct FrameResultData {
   RobotPoseOut robot;
   bool calibrated = false;
   uint32_t decode_us = 0, detect_us = 0, pose_us = 0, total_us = 0;
+  TrackingMode tracking_mode = TrackingMode::Full;
+  float pixel_fraction = 1.0f;
+};
+
+/// docs/API.md TrackingStatus.
+struct TrackingStatusData {
+  struct Pct {
+    bool has = false;
+    double p50 = 0, p99 = 0;
+    int n = 0;
+  };
+  bool available = true;      // false: detector library without a tracking implementation
+  bool enabled = false;
+  std::string mode;           // "" = no frame yet
+  std::string last_reason;    // "" = none yet
+  std::optional<double> tracked_fraction, mean_pixel_fraction, full_scans_per_s;
+  uint32_t num_tracks = 0;
+  uint64_t new_tags = 0, resets = 0;
+  std::string last_reset_reason;
+  Pct full, tracked, fallback;
 };
 
 struct CameraStatusData {
@@ -60,6 +81,7 @@ struct CameraStatusData {
   uint64_t frames_captured = 0, frames_processed = 0, corrupt_frames = 0, bad_timestamps = 0, reconnects = 0,
            stalls = 0, published = 0;
   std::string decoder;
+  TrackingStatusData tracking;
 };
 
 class CameraPipeline {
@@ -106,6 +128,8 @@ class CameraPipeline {
     return gray_.wait_read(out, last, t);
   }
   CalibrationService& calibration() { return *calib_; }
+  /// Break temporal tracking continuity: the next frame is a full scan. Thread-safe.
+  void request_tracking_reset(const char* reason);
 
  private:
   struct PipeFrame {
@@ -177,6 +201,23 @@ class CameraPipeline {
   std::atomic<bool> pose_valid_{false}, calibrated_{false}, connected_{false}, streaming_{false};
   std::atomic<int> ts_detail_{0};   // TsSource actually used for the last frame
   std::atomic<uint64_t> drop_base_{0};
+
+  // temporal tracking stats (process thread writes, status() reads)
+  struct TrkRec {
+    int64_t t = 0;
+    uint32_t detect_us = 0;
+    float pixel_fraction = 0;
+    TrackingMode mode = TrackingMode::Full;
+  };
+  void note_tracking_reset(const char* reason);
+  mutable std::mutex trk_mu_;
+  std::vector<TrkRec> trk_ring_ = std::vector<TrkRec>(2048);
+  size_t trk_head_ = 0, trk_count_ = 0;
+  std::string trk_mode_, trk_last_reason_, trk_reset_reason_;
+  uint32_t trk_tracks_ = 0;
+  uint64_t trk_new_tags_ = 0, trk_resets_ = 0;
+  std::atomic<bool> trk_reset_req_{false};
+  std::string trk_req_reason_;   // guarded by trk_mu_
 
   mutable std::mutex st_mu_;
   std::string error_;

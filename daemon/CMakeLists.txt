@@ -123,6 +123,23 @@ add_library(oriond_core STATIC
   ${HD_SRC}/http/http_server.cpp
   ${_assets_cpp}
 )
+# Temporal tag tracking (detector/include/orion/tracking.h). Until the detector library ships
+# its implementation, link a full-frame stand-in so the daemon builds and reports
+# tracking.available = false. Decided at configure time from the detector target's sources.
+get_target_property(_orion_det_src orion_detect SOURCES)
+set(ORION_TRACKING_FALLBACK ON)
+foreach(_f IN LISTS _orion_det_src)
+  if(_f MATCHES "track")
+    set(ORION_TRACKING_FALLBACK OFF)
+  endif()
+endforeach()
+if(ORION_TRACKING_FALLBACK)
+  message(STATUS "oriond: detector has no TrackingDetector implementation yet; using the full-frame stand-in")
+  target_sources(oriond_core PRIVATE ${HD_SRC}/pipeline/tracking_fallback.cpp)
+  target_compile_definitions(oriond_core PUBLIC ORION_TRACKING_FALLBACK=1)
+else()
+  target_compile_definitions(oriond_core PUBLIC ORION_TRACKING_FALLBACK=0)
+endif()
 target_include_directories(oriond_core PUBLIC ${HD_SRC} ${CMAKE_CURRENT_BINARY_DIR}/gen)
 target_include_directories(oriond_core SYSTEM PUBLIC third_party/httplib third_party/nlohmann)
 target_compile_features(oriond_core PUBLIC cxx_std_20)

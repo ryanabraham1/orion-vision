@@ -299,7 +299,7 @@ class SyntheticSource final : public FrameSource {
     const int n = params_.frames;
     frames_.assign(size_t(n), {});
     jpegs_.assign(fmt_ == PixelFormat::MJPG ? size_t(n) : 0, {});
-    const auto bg = make_background(params_.width, params_.height, params_.seed);
+    const auto bg = make_scene_background(params_);
     const int64_t t0 = mono_us();
     const int threads = std::max(1, std::min(8, int(std::thread::hardware_concurrency()) / 2));
     std::vector<std::thread> pool;
@@ -458,8 +458,8 @@ class SyntheticSource final : public FrameSource {
 
 std::unique_ptr<FrameSource> make_synthetic_source(const std::string& scene, const SourceContext& ctx, std::string& err) {
   std::string name = scene.substr(0, scene.find('?'));
-  if (name != "field" && name != "static" && name != "far" && name != "empty") {
-    err = "synthetic: unknown scene '" + name + "' (field, static, far, empty)";
+  if (name != "field" && name != "static" && name != "far" && name != "empty" && name != "sweep" && name != "clutter") {
+    err = "synthetic: unknown scene '" + name + "' (field, static, far, empty, sweep, clutter)";
     return nullptr;
   }
   return std::make_unique<SyntheticSource>(scene, ctx);

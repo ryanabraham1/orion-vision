@@ -112,6 +112,8 @@ type CameraStatus = {
 // additive. Rates / fractions / percentiles are over the frames of the last 1 s (detectUs: last
 // 5 s), null when there were none (camera not streaming).
 type TrackingStatus = {
+  available: boolean;                     // false = this build's detector library has no tracking
+                                          // implementation yet: every frame is full (reason "unsupported")
   enabled: boolean;                       // = config.tracking.enabled
   mode: "full" | "tracked" | "fallback_full" | null;   // how the latest frame was processed
   lastFallbackReason: "disabled" | "unsupported" | "first_frame" | "size_changed" | "time_gap" |
@@ -122,11 +124,14 @@ type TrackingStatus = {
                                           // > 1 possible on fallback_full frames)
   numTracks: number;                      // tags tracked after the latest frame
   fullScansPerS: number | null;           // frames with mode full or fallback_full, per second
-  newTags: number;                        // tags first found (not tracked before), since the stream started
-  resets: number;                         // tracking resets by the daemon since the stream started
-  lastResetReason: string | null;         // "stream_start" | "reconnect" | "mode_change" | "controls" |
-                                          // "frame_gap" | "clock_step" | "calibration" | "allowed_ids" |
-                                          // "detector_config" | "tracking_config" | …
+  newTags: number;                        // tags first found (not tracked before), since the daemon started
+  resets: number;                         // tracking resets by the daemon since the daemon started
+  lastResetReason: string | null;         // "stream_start" (also after a mode / source change) |
+                                          // "reconnect" | "controls" |
+                                          // "clock_step" | "timestamp_source" | "calibration" |
+                                          // "allowed_ids" | "detector_config" | "tracking_config" | …
+                                          // (capture-time gaps are handled by the detector itself:
+                                          // lastFallbackReason "time_gap" / "time_backwards")
   detectUs: {                             // detector wall time per frame by mode (whole call, including a
                                           // fallback's window attempt + full re-run)
     full: { p50: number; p99: number; n: number } | null;

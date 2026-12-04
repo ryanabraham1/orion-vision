@@ -123,6 +123,36 @@ VideoMode mode_from_json(const json& j) {
   return m;
 }
 
+TrackingConfig TrackingCfg::to_library() const {
+  TrackingConfig t;
+  t.enabled = enabled;
+  t.full_scan_interval = full_scan_interval;
+  t.scan_bands = scan_bands;
+  t.band_overlap_px = band_overlap_px;
+  t.roi_margin = float(roi_margin);
+  t.velocity_margin = float(velocity_margin);
+  t.min_roi_px = float(min_roi_px);
+  t.max_rois = max_rois;
+  t.max_roi_area_fraction = float(max_roi_area_fraction);
+  t.max_frame_gap_us = max_frame_gap_us;
+  t.max_missed_frames = max_missed_frames;
+  return t;
+}
+
+json to_json(const TrackingCfg& t) {
+  return {{"enabled", t.enabled},
+          {"fullScanInterval", t.full_scan_interval},
+          {"scanBands", t.scan_bands},
+          {"bandOverlapPx", t.band_overlap_px},
+          {"roiMargin", t.roi_margin},
+          {"velocityMargin", t.velocity_margin},
+          {"minRoiPx", t.min_roi_px},
+          {"maxRois", t.max_rois},
+          {"maxRoiAreaFraction", t.max_roi_area_fraction},
+          {"maxFrameGapUs", t.max_frame_gap_us},
+          {"maxMissedFrames", t.max_missed_frames}};
+}
+
 json to_json(const CameraConfig& c) {
   json controls = json::object();
   for (const auto& [k, v] : c.controls) controls[k] = v;
@@ -151,6 +181,7 @@ json to_json(const CameraConfig& c) {
       {"stream",
        {{"maxFps", c.stream.max_fps}, {"scale", c.stream.scale}, {"quality", c.stream.quality},
         {"overlay", c.stream.overlay}}},
+      {"tracking", to_json(c.tracking)},
   };
 }
 
@@ -216,6 +247,23 @@ CameraConfig camera_config_from_json(const json& j) {
     c.stream.scale = integer(*s, "scale", c.stream.scale, 1, 8, ctx);
     c.stream.quality = integer(*s, "quality", c.stream.quality, 10, 100, ctx);
     c.stream.overlay = boolean(*s, "overlay", c.stream.overlay, ctx);
+  }
+  // Configs saved before tracking existed have no "tracking": the library defaults apply.
+  if (const json* t = get(j, "tracking")) {
+    require_object(*t, "tracking.");
+    const std::string ctx = "tracking.";
+    auto& o = c.tracking;
+    o.enabled = boolean(*t, "enabled", o.enabled, ctx);
+    o.full_scan_interval = integer(*t, "fullScanInterval", o.full_scan_interval, 0, 10000, ctx);
+    o.scan_bands = integer(*t, "scanBands", o.scan_bands, 0, 64, ctx);
+    o.band_overlap_px = integer(*t, "bandOverlapPx", o.band_overlap_px, 0, 4096, ctx);
+    o.roi_margin = num(*t, "roiMargin", o.roi_margin, 0, 10, ctx);
+    o.velocity_margin = num(*t, "velocityMargin", o.velocity_margin, 0, 10, ctx);
+    o.min_roi_px = num(*t, "minRoiPx", o.min_roi_px, 8, 4096, ctx);
+    o.max_rois = integer(*t, "maxRois", o.max_rois, 1, 256, ctx);
+    o.max_roi_area_fraction = num(*t, "maxRoiAreaFraction", o.max_roi_area_fraction, 0.01, 1, ctx);
+    o.max_frame_gap_us = integer(*t, "maxFrameGapUs", int(o.max_frame_gap_us), 1000, 10'000'000, ctx);
+    o.max_missed_frames = integer(*t, "maxMissedFrames", o.max_missed_frames, 0, 1000, ctx);
   }
   return c;
 }

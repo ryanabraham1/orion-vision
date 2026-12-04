@@ -15,7 +15,8 @@
 namespace orion {
 
 struct CamTopics {
-  int obs = 0, pose = 0, tag_ids = 0, tag_poses = 0, fps = 0, latency = 0, connected = 0, rec_index = 0, rec_file = 0;
+  int obs = 0, pose = 0, tag_ids = 0, tag_poses = 0, fps = 0, latency = 0, connected = 0, rec_index = 0, rec_file = 0,
+      tracking_mode = 0;
 };
 
 /// 1 s ring of robot headings in local time, interpolated at capture time.

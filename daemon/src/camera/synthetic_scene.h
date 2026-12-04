@@ -14,7 +14,7 @@
 namespace orion {
 
 struct SceneParams {
-  std::string scene = "field";    // field | static | far | empty
+  std::string scene = "field";    // field | static | far | empty | sweep | clutter
   int width = 1600, height = 1200;
   int frames = 120;               // loop length (frames)
   double noise_sigma = 2.0;
@@ -37,6 +37,8 @@ void render_scene(const SceneParams& p, const CameraModel& cam, const FieldLayou
                   const std::vector<uint8_t>& background);
 
 std::vector<uint8_t> make_background(int width, int height, uint32_t seed);
+/// Background for a scene: make_background(), plus dense distractors for "clutter".
+std::vector<uint8_t> make_scene_background(const SceneParams& p);
 
 /// Render a single tag in front of the camera (for unit tests): tag at `cam_T_tag` (WPILib).
 void render_single_tag(int id, double tag_size, const CameraModel& cam, const Pose3& cam_T_tag,
