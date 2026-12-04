@@ -49,7 +49,8 @@ struct PlanStream {
 struct PlanResult {
   std::vector<int> level;   // chosen ladder index per stream
   bool limited = false;     // any radio stream below its requested level
-  bool at_floor = false;    // a radio stream is at the floor and still over its share
+  bool at_floor = false;    // a radio stream is at the floor (lowest level)
+  bool over_at_floor = false;   // ... and still over its share: the budget cannot be met
 };
 
 /// Bytes/s a stream would send at ladder level `l`.
@@ -102,7 +103,8 @@ class PreviewGovernor {
     double bps;
   };
   struct Info {
-    bool limited = false, at_floor = false;
+    bool limited = false, at_floor = false, over_at_floor = false;
+    int refused_recently = 0;   // previews refused (503) in the last 10 s
     std::optional<double> budget_bps;
     std::vector<StreamInfo> streams;
   };
@@ -113,7 +115,8 @@ class PreviewGovernor {
   mutable std::mutex mu_;
   std::vector<std::shared_ptr<Stream>> streams_;
   uint64_t next_id_ = 1;
-  bool limited_ = false, at_floor_ = false;
+  bool limited_ = false, at_floor_ = false, over_at_floor_ = false;
+  std::vector<int64_t> refused_;   // times of recent refusals
   std::thread th_;
   std::atomic<bool> stop_{true};
 };

@@ -109,9 +109,11 @@ type NetworkStatus = {
     totalBytes: { preview: number; sse: number; api: number; nt: number; loopback: number };   // since start
   };
   limited: boolean;                       // true = the governor is degrading previews below their settings
-  limitedReason: string | null;           // e.g. "budget 4.0 Mbit/s (field mode: FMS attached): 3 previews
-                                          // reduced to 15 fps / scale 4 / quality 60"; "at floor: refusing new
-                                          // streams"; null when not limited
+  limitedReason: string | null;           // human-readable, e.g. "budget 4.00 Mbit/s (field mode: fms_attached):
+                                          // 3 previews reduced (down to 15 fps / scale 4 / quality 60)", with
+                                          // "; previews at the floor (about 160x120 @ 2 fps)[ and still over
+                                          // the budget]" and "; N new previews refused (503 bandwidth) in the
+                                          // last 10 s" appended when they apply; null when not limited
   streams: {                              // open MJPEG previews
     camera: string; client: string;       // client address
     loopback: boolean;                    // loopback clients are never limited

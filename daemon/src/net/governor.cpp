@@ -118,7 +118,10 @@ PlanResult plan(const std::vector<PlanStream>& streams, std::optional<double> bu
     }
     r.level[i] = chosen;
     if (chosen > 0) r.limited = true;
-    if (chosen == int(L.size()) - 1 && predict_bps(s, L[size_t(chosen)]) > share[i]) r.at_floor = true;
+    if (chosen == int(L.size()) - 1) {
+      r.at_floor = true;
+      if (predict_bps(s, L[size_t(chosen)]) > share[i]) r.over_at_floor = true;
+    }
   }
   return r;
 }
@@ -182,8 +185,11 @@ std::shared_ptr<PreviewGovernor::Stream> PreviewGovernor::open(const std::string
     floors += floor_of(me);
     const double avail = std::max(0.0, *budget * kHeadroom - Traffic::instance().other_radio_bps(mono_us()));
     if (floors > avail) {
+      const int64_t now = mono_us();
+      refused_.push_back(now);
+      while (!refused_.empty() && now - refused_.front() > 10'000'000) refused_.erase(refused_.begin());
       if (why)
-        *why = "bandwidth budget " + std::to_string(*budget / 1e6).substr(0, 4) +
+        *why = "bandwidth budget " + mbit_str(*budget) +
                " Mbit/s is used up: the open previews are already at the floor (160x120 @ 2 fps); close a "
                "preview or raise the budget";
       return nullptr;
@@ -248,6 +254,7 @@ void PreviewGovernor::tick(int64_t now_us) {
   if (r.limited != limited_) log::info("bandwidth governor: previews {}", r.limited ? "limited" : "no longer limited");
   limited_ = r.limited;
   at_floor_ = r.at_floor;
+  over_at_floor_ = r.over_at_floor;
 }
 
 PreviewGovernor::Info PreviewGovernor::info() const {
@@ -256,6 +263,9 @@ PreviewGovernor::Info PreviewGovernor::info() const {
   std::lock_guard lk(mu_);
   in.limited = limited_;
   in.at_floor = at_floor_;
+  in.over_at_floor = over_at_floor_;
+  for (int64_t t : refused_)
+    if (now - t <= 10'000'000) ++in.refused_recently;
   in.budget_bps = budget_ ? budget_() : std::nullopt;
   for (const auto& sp : streams_) {
     auto& s = *sp;

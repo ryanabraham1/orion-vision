@@ -7,6 +7,7 @@
 #include <string>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 
 namespace orion::net {
@@ -42,6 +43,16 @@ class Traffic {
   int64_t start_us_ = -1;
   void roll(int64_t bucket);
 };
+
+/// "4", "0.5", "12.25": a bit rate in Mbit/s for messages (2 decimals, trailing zeros trimmed).
+inline std::string mbit_str(double bps) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.2f", bps / 1e6);
+  std::string s = b;
+  while (s.back() == '0') s.pop_back();
+  if (s.back() == '.') s.pop_back();
+  return s;
+}
 
 /// Loopback peers (127/8, ::1, ::ffff:127/104) do not cross the robot radio and are not budgeted.
 bool is_loopback(const std::string& addr);

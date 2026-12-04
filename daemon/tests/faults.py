@@ -1883,6 +1883,20 @@ def main():
         run("power.kill9-config: kill -9 during config saves (12x)", kill_during_config_save, binary, work)
         run("power.kill9-calibration: kill -9 during calibration solve", kill_during_calibration_solve, binary, work)
         run("api.abuse: oversized / malformed / traversal / slowloris / fuzz / concurrent PUTs", api_abuse, binary, work)
+        if want("bandwidth."):
+            import bandwidth_faults  # noqa: PLC0415
+            brig = None
+            try:
+                brig = bandwidth_faults.BwRig(binary, work)
+                for name, fn in bandwidth_faults.SCENARIOS:
+                    if want(name):
+                        brig.reset()
+                    run(name, fn, brig)
+            finally:
+                if brig is not None:
+                    rc = brig.close()
+                    R.add("bandwidth rig clean shutdown", "pass" if rc in (None, 0) else "fail", f"exit {rc}")
+
         # ---- main rig: two cameras, NT through a proxy, UDP time sync direct ------------------------
         main_names = ("camera.", "tracking.", "nt.restart", "nt.black", "nt.lat", "nt.clock", "nt.malformed", "pose.", "load.")
         if any(want(n) for n in main_names):

@@ -169,6 +169,7 @@ TEST_CASE("governor: 8 streams fit; the floor is reported when even it does not 
   CHECK(sim.total_radio_bps() <= 4e6);
   CHECK(r.limited);
   CHECK_FALSE(r.at_floor);
+  CHECK_FALSE(r.over_at_floor);
   for (size_t i = 1; i < 8; ++i) CHECK(sim.s[i].current == sim.s[0].current);
 
   Sim tiny;
@@ -176,6 +177,7 @@ TEST_CASE("governor: 8 streams fit; the floor is reported when even it does not 
   auto r2 = tiny.run(20e3, 60);   // 20 kbit/s: below the floor (~200x150 @ 2 fps)
   CHECK(tiny.s[0].current == int(ladder(kHigh, 1600, 1200).size()) - 1);
   CHECK(r2.at_floor);
+  CHECK(r2.over_at_floor);
 }
 
 TEST_CASE("governor: other radio traffic (SSE / API) is taken out of the budget") {
@@ -255,6 +257,7 @@ TEST_CASE("governor: runtime admission refuses a stream whose floor cannot fit")
   auto c = g.open("cam1", "10.0.0.6", true, kHigh, 1600, 1200, &why);
   CHECK_FALSE(c);
   CHECK(why.find("bandwidth budget") != std::string::npos);
+  CHECK(g.info().refused_recently == 1);
   budget = std::nullopt;
   auto d = g.open("cam1", "10.0.0.6", true, kHigh, 1600, 1200);
   REQUIRE(d);
@@ -286,6 +289,10 @@ TEST_CASE("traffic: window rate and totals per category") {
   CHECK_FALSE(is_loopback("10.12.34.5"));
   CHECK(cat_for("10.0.0.2", Cat::Sse) == Cat::Sse);
   CHECK(cat_for("127.0.0.1", Cat::Sse) == Cat::Loopback);
+  CHECK(mbit_str(4e6) == "4");
+  CHECK(mbit_str(0.5e6) == "0.5");
+  CHECK(mbit_str(100e6) == "100");
+  CHECK(mbit_str(12.25e6) == "12.25");
 }
 
 TEST_CASE("config: stream presets and network settings") {

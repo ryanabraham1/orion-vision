@@ -581,7 +581,12 @@ void HttpServer::routes() {
           st->opt.quality = st->gs->quality.load();
           const int64_t period = int64_t(1e6 / st->fps);
           const int64_t now = mono_us();
-          if (now - st->last < period) usleep(useconds_t(std::min<int64_t>(period - (now - st->last), 200'000)));
+          if (now - st->last < period) {
+            // Sleep in slices of <= 200 ms (so shutdown and governor changes are seen) and only
+            // send once the period is really over: rates below 5 fps (the 2 fps floor) included.
+            usleep(useconds_t(std::min<int64_t>(period - (now - st->last), 200'000)));
+            if (mono_us() - st->last < period) return sink.is_writable();
+          }
           FrameRef g;
           uint64_t sq = st->p->wait_gray(g, st->seq, std::chrono::milliseconds(500));
           if (sq == st->seq || !g) return sink.is_writable();

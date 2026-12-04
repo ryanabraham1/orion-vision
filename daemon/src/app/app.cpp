@@ -158,7 +158,7 @@ App::FieldModeState App::field_mode() {
     if (f.active != last_field_active_) {
       last_field_active_ = f.active;
       log::info("field mode {} ({}): HTTP budget {}", f.active ? "ON" : "off", f.reason,
-                f.budget_bps ? std::to_string(*f.budget_bps / 1e6).substr(0, 4) + " Mbit/s" : std::string("unlimited"));
+                f.budget_bps ? net::mbit_str(*f.budget_bps) + " Mbit/s" : std::string("unlimited"));
     }
   }
   return f;
@@ -195,12 +195,17 @@ json App::network_json() {
   }
   json reason = nullptr;
   if (info.limited && f.budget_bps) {
-    std::string r = "budget " + std::to_string(*f.budget_bps / 1e6).substr(0, 4) + " Mbit/s (" +
+    std::string r = "budget " + net::mbit_str(*f.budget_bps) + " Mbit/s (" +
                     (f.active ? "field mode: " + f.reason : std::string("home budget")) + "): " + std::to_string(reduced) +
                     " preview" + (reduced == 1 ? "" : "s") + " reduced (down to " +
-                    std::to_string(worst.fps).substr(0, 3) + " fps / scale " + std::to_string(worst.scale) +
+                    net::mbit_str(worst.fps * 1e6) + " fps / scale " + std::to_string(worst.scale) +
                     " / quality " + std::to_string(worst.quality) + ")";
-    if (info.at_floor) r += "; at the floor: new previews are refused";
+    if (info.at_floor)
+      r += info.over_at_floor ? "; previews at the floor (about 160x120 @ 2 fps) and still over the budget"
+                              : "; previews at the floor (about 160x120 @ 2 fps)";
+    if (info.refused_recently > 0)
+      r += "; " + std::to_string(info.refused_recently) + " new preview" + (info.refused_recently == 1 ? "" : "s") +
+           " refused (503 bandwidth) in the last 10 s";
     reason = r;
   }
   return {{"fieldMode", {{"active", f.active}, {"setting", f.setting}, {"fmsAttached", f.fms ? json(*f.fms) : json(nullptr)},
