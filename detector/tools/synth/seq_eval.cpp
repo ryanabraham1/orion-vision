@@ -36,6 +36,14 @@ void SeqStats::add(const SeqStats& o) {
   full_us.insert(full_us.end(), o.full_us.begin(), o.full_us.end());
   track_us.insert(track_us.end(), o.track_us.begin(), o.track_us.end());
   modes.insert(modes.end(), o.modes.begin(), o.modes.end());
+  hints_sum += o.hints_sum;
+  hinted_tracks_sum += o.hinted_tracks_sum;
+  hint_rois_sum += o.hint_rois_sum;
+  hint_residual_sum += o.hint_residual_sum;
+  hint_residual_n += o.hint_residual_n;
+  hint_new_tags += o.hint_new_tags;
+  confirmed_frames += o.confirmed_frames;
+  suspended_frames += o.suspended_frames;
   for (const auto& n : o.notes)
     if (notes.size() < 20) notes.push_back(n);
   for (const auto& n : o.diag)
@@ -59,12 +67,16 @@ bool covered(const Detection& f, const std::vector<Roi>& rects, int W, int H) {
 }
 }  // namespace
 
-void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const TrackingConfig& tc, SeqStats& st) {
+void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const TrackingConfig& tc, SeqStats& st,
+                   const HintSpec& hs) {
   SequenceRenderer seq(spec);
   Detector full(cfg);
   TrackingDetector trk(cfg, tc);
   Gray8 img;
   std::vector<Detection> fd, td, prev_td;
+  std::vector<TagHint> hv;
+  const bool use_hints = hs.mode != "none";
+  int ref_frame = 0;  // gyro mode: last frame with a detection (vision pose fix)
   struct Episode {
     int start = -1;
     bool done = false;
@@ -73,11 +85,14 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
   using Clock = std::chrono::steady_clock;
   for (int i = 0; i < seq.frames(); ++i) {
     seq.render(i, img);
+    if (use_hints) seq.hints(i, hs, ref_frame, hv);
     auto t0 = Clock::now();
     full.detect(img.view(), fd);
     auto t1 = Clock::now();
-    trk.detect(img.view(), seq.timestamp_us(i), td);
+    if (use_hints) trk.detect(img.view(), seq.timestamp_us(i), hv.data(), hv.size(), td);
+    else trk.detect(img.view(), seq.timestamp_us(i), td);
     auto t2 = Clock::now();
+    if (!td.empty()) ref_frame = i;
     st.full_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
     st.track_us.push_back(std::chrono::duration<double, std::micro>(t2 - t1).count());
     const TrackingFrameInfo& fi = trk.last_frame_info();
@@ -87,6 +102,16 @@ void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const Tr
     st.modes.push_back(static_cast<uint8_t>(fi.mode));
     st.pixel_fraction_sum += fi.pixel_fraction;
     st.rois_sum += fi.num_rois;
+    st.hints_sum += fi.num_hints;
+    st.hinted_tracks_sum += fi.hinted_tracks;
+    st.hint_rois_sum += fi.hint_rois;
+    st.hint_new_tags += static_cast<int>(fi.hint_new_tags);
+    if (fi.hinted_tracks > 0 && fi.mode == TrackingMode::Tracked) {
+      st.hint_residual_sum += fi.hint_residual_px;
+      ++st.hint_residual_n;
+    }
+    st.confirmed_frames += fi.hints_confirmed;
+    st.suspended_frames += fi.hints_suspended > 0;
     char note[256];
     // (b) identity of everything the tracker reports.
     for (const Detection& d : td) {

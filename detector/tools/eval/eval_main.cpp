@@ -133,6 +133,15 @@ double pctd(std::vector<double> v, double p) {
   return v[std::min(v.size() - 1, static_cast<size_t>(p * (v.size() - 1) + 0.5))];
 }
 
+void print_hint_stats(const char* name, const SeqStats& s) {
+  const double f = s.frames ? s.frames : 1;
+  std::printf("%-16s hints %.1f hinted_tracks %.2f hint_rois %.2f hint_new_tags %d residual %.2f px confirmed %.2f "
+              "suspended %.2f\n",
+              name, s.hints_sum / f, s.hinted_tracks_sum / f, s.hint_rois_sum / f, s.hint_new_tags,
+              s.hint_residual_n ? s.hint_residual_sum / s.hint_residual_n : 0.0, s.confirmed_frames / f,
+              s.suspended_frames / f);
+}
+
 void print_seq_stats(const char* name, const SeqStats& s, double fps) {
   std::printf("%-16s frames %5d | modes full %4d tracked %4d fallback %4d | px %.3f rois %.1f | tags %6d both %6d | "
               "LOST %d NOT-IDENTICAL %d | new-tag delay (frames) n %d p50 %.0f p95 %.0f max %.0f (max %.0f ms) never %d\n",
@@ -140,6 +149,10 @@ void print_seq_stats(const char* name, const SeqStats& s, double fps) {
               s.frames ? s.pixel_fraction_sum / s.frames : 0.0, s.frames ? s.rois_sum / s.frames : 0.0, s.full_tags,
               s.both_tags, s.tracked_lost, s.not_identical, static_cast<int>(s.delays.size()), pct(s.delays, 0.5),
               pct(s.delays, 0.95), pct(s.delays, 1.0), pct(s.delays, 1.0) * 1000.0 / fps, s.never_found);
+  std::printf("%-16s   reasons:", "");
+  for (int r = 1; r < 13; ++r)
+    if (s.reason_count[r]) std::printf(" %s %d", tracking_fallback_name(static_cast<TrackingFallback>(r)), s.reason_count[r]);
+  std::printf("\n");
 }
 
 int run_sequences(int argc, char** argv) {
@@ -148,6 +161,7 @@ int run_sequences(int argc, char** argv) {
   uint64_t seed = 1;
   bool gate = false;
   std::vector<std::string> scenes{"typical", "clutter"}, motions{"drive", "spin", "mixed"};
+  HintSpec hs;
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
   TrackingConfig tc;
@@ -176,14 +190,24 @@ int run_sequences(int argc, char** argv) {
     else if (a == "--seed") seed = std::strtoull(next().c_str(), nullptr, 10);
     else if (a == "--jobs") jobs = std::max(1, std::atoi(next().c_str()));
     else if (a == "--gate") gate = true;
+    else if (a == "--seq-hints") hs.mode = next();
+    else if (a == "--hint-bias") {
+      const std::string v = next();  // metres,degrees[,jitter ms]
+      double ms = hs.time_jitter_s * 1e3;
+      if (std::sscanf(v.c_str(), "%lf,%lf,%lf", &hs.pos_bias_m, &hs.yaw_bias_deg, &ms) < 2) return 2;
+      hs.time_jitter_s = ms * 1e-3;
+    }
+    else if (a == "--hint-wrong-ids") hs.wrong_ids = true;
     else if (a == "--a") { if (!tools::apply_opt(cfg, next())) return 2; }
     else if (a == "--t") { if (!tools::apply_tracking_opt(tc, next())) return 2; }
     else {
       std::fprintf(stderr,
                    "usage: %s --sequence [--seq-count N] [--seq-frames F] [--seq-scenes typical,clutter]\n"
                    "          [--seq-motions drive,spin,mixed,static] [--seed S] [--jobs J] [--gate]\n"
+                   "          [--seq-hints none|pose|gyro] [--hint-bias M,DEG[,JITTER_MS]] [--hint-wrong-ids]\n"
                    "          [--a key=val] (detector) [--t key=val] (tracking: enabled interval bands overlap\n"
-                   "          roi_margin vel_margin min_roi max_rois max_area max_gap_us max_missed)\n",
+                   "          roi_margin vel_margin min_roi max_rois max_area max_gap_us max_missed use_hints\n"
+                   "          hint_motion_margin max_hint_work hinted_bands hint_suspend)\n",
                    argv[0]);
       return 2;
     }
@@ -210,7 +234,7 @@ int run_sequences(int argc, char** argv) {
   for (int j = 0; j < jobs; ++j)
     th.emplace_back([&]() {
       for (int i; (i = nxt++) < static_cast<int>(jobs_v.size());)
-        eval_sequence(jobs_v[i].spec, cfg, tc, jobs_v[i].st);
+        eval_sequence(jobs_v[i].spec, cfg, tc, jobs_v[i].st, hs);
     });
   for (auto& t : th) t.join();
   std::printf("tracking: enabled %d interval %d bands %d overlap %d roi_margin %.2f vel_margin %.2f max_missed %d | "
@@ -219,6 +243,13 @@ int run_sequences(int argc, char** argv) {
               tc.max_missed_frames, static_cast<int>(jobs_v.size()), frames, width, height);
   std::printf("          max_area %.2f max_work %.2f strict %d lost_search %.0f\n", tc.max_roi_area_fraction,
               tc.max_frame_work, tc.strict_rerun, tc.lost_search_px);
+  std::printf("hints: %s", hs.mode.c_str());
+  if (hs.mode != "none")
+    std::printf(" (bias %.2f m %.1f deg, timing +-%.1f ms%s) | use_hints %d hint_motion_margin %.2f max_hint_work %.2f "
+                "hinted_bands %d suspend %d",
+                hs.pos_bias_m, hs.yaw_bias_deg, hs.time_jitter_s * 1e3, hs.wrong_ids ? ", WRONG IDS" : "", tc.use_hints,
+                tc.hint_motion_margin, tc.max_hint_work, tc.hinted_scan_bands, tc.hint_suspend_frames);
+  std::printf("\n");
   SeqStats total;
   for (const auto& sc : scenes)
     for (const auto& mo : motions) {
@@ -229,6 +260,16 @@ int run_sequences(int argc, char** argv) {
       total.add(s);
     }
   print_seq_stats("ALL", total, 60.0);
+  if (hs.mode != "none") {
+    for (const auto& sc : scenes)
+      for (const auto& mo : motions) {
+        SeqStats s;
+        for (const auto& j : jobs_v)
+          if (j.spec.scene == sc && j.spec.motion == mo) s.add(j.st);
+        print_hint_stats((sc + "/" + mo).c_str(), s);
+      }
+    print_hint_stats("ALL", total);
+  }
   std::printf("tag_lost/not_provable re-runs: tag really gone %d, tag present %d (outside windows %d, inside but not "
               "provable %d)\n",
               total.lost_genuine, total.lost_window, total.lost_outside, total.lost_inside);

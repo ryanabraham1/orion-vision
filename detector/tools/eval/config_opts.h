@@ -73,6 +73,11 @@ inline bool apply_tracking_opt(TrackingConfig& c, const std::string& list) {
     else if (k == "lost_search") c.lost_search_px = static_cast<float>(d);
     else if (k == "max_gap_us") c.max_frame_gap_us = static_cast<int64_t>(d);
     else if (k == "max_missed") c.max_missed_frames = static_cast<int>(d);
+    else if (k == "use_hints") c.use_hints = d != 0;
+    else if (k == "hint_motion_margin") c.hint_motion_margin = static_cast<float>(d);
+    else if (k == "max_hint_work") c.max_hint_work = static_cast<float>(d);
+    else if (k == "hinted_bands") c.hinted_scan_bands = static_cast<int>(d);
+    else if (k == "hint_suspend") c.hint_suspend_frames = static_cast<int>(d);
     else return false;
     pos = comma + 1;
   }

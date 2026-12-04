@@ -7,16 +7,22 @@
 //   3. fallback triggers (first frame, time backwards / gap, size change, config change,
 //      disabled, unsupported config, nothing tracked, interval) and search-geometry accessors;
 //   4. determinism (1 vs 2 threads, repeated runs);
-//   5. no heap allocation in detect() after warm-up.
+//   5. no heap allocation in detect() after warm-up (also with hints);
+//   6. map-guided hints: identity / never-lose with pose, gyro, adversarial and garbage hints on
+//      all motions; no-hint equivalence; a speculative window finds an entering tag on its first
+//      frame; suspension after a hint-predicted track is lost; band coverage when the band count
+//      switches.
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 
 #include "backend.h"
 #include "check.h"
 #include "dataset.h"
 #include "orion/tracking.h"
+#include "prng.h"
 #include "seq_eval.h"
 #include "sequence.h"
 
@@ -149,6 +155,7 @@ void test_sequences() {
 struct Seq {
   std::vector<synth::Gray8> frames;
   std::vector<int64_t> ts;
+  std::shared_ptr<synth::SequenceRenderer> renderer;  // for hints
 };
 
 Seq render(const char* scene, const char* motion, int n, int w, int h, uint64_t seed) {
@@ -159,12 +166,12 @@ Seq render(const char* scene, const char* motion, int n, int w, int h, uint64_t 
   sp.frames = n;
   sp.width = w;
   sp.height = h;
-  synth::SequenceRenderer r(sp);
   Seq s;
+  s.renderer = std::make_shared<synth::SequenceRenderer>(sp);
   s.frames.resize(static_cast<size_t>(n));
   for (int i = 0; i < n; ++i) {
-    r.render(i, s.frames[static_cast<size_t>(i)]);
-    s.ts.push_back(r.timestamp_us(i));
+    s.renderer->render(i, s.frames[static_cast<size_t>(i)]);
+    s.ts.push_back(s.renderer->timestamp_us(i));
   }
   return s;
 }
@@ -292,6 +299,29 @@ void test_determinism_and_alloc() {
       std::printf("alloc: %ld allocations in %zu tracking detect() calls after warm-up\n", g_allocs.load(),
                   s.frames.size());
       CHECK(g_allocs.load() == 0);
+      // With hints (pose, gyro-like stale and garbage), after a warm-up pass with each.
+      for (const char* mode : {"pose", "garbage"}) {
+        synth::HintSpec hs;
+        hs.mode = mode;
+        std::vector<std::vector<TagHint>> hv(s.frames.size());
+        for (size_t i = 0; i < s.frames.size(); ++i) s.renderer->hints(static_cast<int>(i), hs, 0, hv[i]);
+        for (int warm = 0; warm < 2; ++warm) {
+          trk.reset();
+          for (size_t i = 0; i < s.frames.size(); ++i) trk.detect(s.frames[i].view(), s.ts[i], hv[i].data(), hv[i].size(), out);
+        }
+        trk.reset();
+        uint32_t hinted = 0;
+        g_allocs = 0;
+        g_count = true;
+        for (size_t i = 0; i < s.frames.size(); ++i) {
+          trk.detect(s.frames[i].view(), s.ts[i], hv[i].data(), hv[i].size(), out);
+          hinted += trk.last_frame_info().hinted_tracks + trk.last_frame_info().hint_rois;
+        }
+        g_count = false;
+        std::printf("alloc (%s hints): %ld allocations after warm-up (%u hinted windows)\n", mode, g_allocs.load(),
+                    hinted);
+        CHECK(g_allocs.load() == 0);
+      }
     }
   }
   for (int run = 1; run < 3; ++run) {
@@ -309,6 +339,239 @@ void test_determinism_and_alloc() {
   CHECK(tracked > 0);
 }
 
+
+// 6a. Identity / never-lose with hints of every kind, on all motions and both scenes.
+void test_hint_sequences() {
+  const int count = std::max(1, static_cast<int>(2 * scale()));
+  const char* motions[] = {"drive", "spin", "mixed", "static"};
+  for (const char* mode : {"pose", "gyro", "adversarial", "garbage"}) {
+    synth::SeqStats total;
+    synth::HintSpec hs;
+    hs.mode = mode;
+    if (std::strcmp(mode, "adversarial") == 0) {
+      hs.mode = "pose";
+      hs.pos_bias_m = 1.0;
+      hs.yaw_bias_deg = 20.0;
+      hs.wrong_ids = true;
+    }
+    for (int k = 0; k < count; ++k)
+      for (const char* scene : {"typical", "clutter"})
+        for (const char* mo : motions) {
+          synth::SequenceSpec sp;
+          sp.scene = scene;
+          sp.motion = mo;
+          sp.seed = 778000 + static_cast<uint64_t>(k);
+          sp.frames = 30;
+          sp.width = 800;
+          sp.height = 600;
+          DetectorConfig cfg;
+          cfg.backend = DetectorBackend::Fast;
+          synth::SeqStats st;
+          synth::eval_sequence(sp, cfg, {}, st, hs);
+          total.add(st);
+        }
+    std::printf("hint sequences (%s): %d frames, modes full %d tracked %d fallback %d, lost %d, not identical %d, "
+                "hinted tracks %.0f, hint windows %.0f, hint new tags %d, confirmed %d, suspended %d\n",
+                mode, total.frames, total.mode_count[0], total.mode_count[1], total.mode_count[2], total.tracked_lost,
+                total.not_identical, total.hinted_tracks_sum, total.hint_rois_sum, total.hint_new_tags,
+                total.confirmed_frames, total.suspended_frames);
+    for (const auto& n : total.notes) std::printf("  %s\n", n.c_str());
+    CHECK(total.not_identical == 0);
+    CHECK(total.tracked_lost == 0);
+    CHECK(total.mode_count[1] > 0);
+    CHECK(total.mode_count[2] == 0);
+    CHECK(total.hints_sum > 0);
+    if (hs.mode == "pose" && !hs.wrong_ids) CHECK(total.hinted_tracks_sum > 0 && total.confirmed_frames > 0);
+  }
+}
+
+bool same_info(const TrackingFrameInfo& a, const TrackingFrameInfo& b) {
+  return a.mode == b.mode && a.reason == b.reason && a.num_rois == b.num_rois && a.band == b.band &&
+         a.pixel_fraction == b.pixel_fraction && a.num_tracks == b.num_tracks && a.new_tags == b.new_tags &&
+         a.frames_since_full == b.frames_since_full && a.lost_tags == b.lost_tags &&
+         a.research_rois == b.research_rois && a.num_hints == b.num_hints && a.hinted_tracks == b.hinted_tracks &&
+         a.hint_rois == b.hint_rois && a.hint_new_tags == b.hint_new_tags &&
+         a.hint_residual_px == b.hint_residual_px && a.hints_confirmed == b.hints_confirmed &&
+         a.hints_suspended == b.hints_suspended;
+}
+
+// 6b. Without hints (none passed, an empty list, or use_hints = false) the tracker is exactly the
+// hint-less tracker: same detections, frame info and search geometry on every frame.
+void test_hint_no_hint_equivalence() {
+  Seq s = render("clutter", "mixed", 40, 800, 600, 9090);
+  DetectorConfig cfg;
+  cfg.backend = DetectorBackend::Fast;
+  TrackingConfig off;
+  off.use_hints = false;
+  TrackingDetector a(cfg, {}), b(cfg, {}), c(cfg, off);
+  std::vector<Detection> oa, ob, oc;
+  synth::HintSpec hs;
+  hs.mode = "pose";
+  std::vector<TagHint> hv;
+  int tracked = 0;
+  for (size_t i = 0; i < s.frames.size(); ++i) {
+    s.renderer->hints(static_cast<int>(i), hs, 0, hv);
+    a.detect(s.frames[i].view(), s.ts[i], oa);
+    b.detect(s.frames[i].view(), s.ts[i], hv.data(), 0, ob);
+    c.detect(s.frames[i].view(), s.ts[i], hv.data(), hv.size(), oc);
+    for (TrackingDetector* t : {&b, &c}) {
+      const std::vector<Detection>& o = t == &b ? ob : oc;
+      CHECK(o.size() == oa.size());
+      for (size_t k = 0; k < std::min(o.size(), oa.size()); ++k) CHECK(same_detection(o[k], oa[k]));
+      CHECK(same_info(t->last_frame_info(), a.last_frame_info()));
+      CHECK(t->last_frame_info().num_hints == 0 && t->last_frame_info().hinted_tracks == 0);
+      const auto& ra = a.last_rois();
+      const auto& rb = t->last_rois();
+      CHECK(ra.size() == rb.size());
+      for (size_t k = 0; k < std::min(ra.size(), rb.size()); ++k)
+        CHECK(ra[k].x0 == rb[k].x0 && ra[k].y0 == rb[k].y0 && ra[k].x1 == rb[k].x1 && ra[k].y1 == rb[k].y1);
+    }
+    tracked += a.last_frame_info().mode == TrackingMode::Tracked;
+  }
+  std::printf("no-hint equivalence: %zu frames (%d tracked) identical incl. frame info and windows\n",
+              s.frames.size(), tracked);
+  CHECK(tracked > 0);
+}
+
+// 6c. Exact hints: a tag entering the view is found on its first frame by its speculative window,
+// where the hint-less tracker relies on the band. Spin sequences (tags sweep in fast).
+void test_hint_entering_tag() {
+  int first_frame_hint = 0, episodes_none = 0, episodes_hint = 0, zero_none = 0, zero_hint = 0;
+  for (uint64_t seed = 0; seed < 4; ++seed) {
+    synth::SequenceSpec sp;
+    sp.scene = "typical";
+    sp.motion = "spin";
+    sp.seed = 5150 + seed;
+    sp.frames = 40;
+    sp.width = 800;
+    sp.height = 600;
+    DetectorConfig cfg;
+    cfg.backend = DetectorBackend::Fast;
+    TrackingConfig tc;
+    tc.scan_bands = 0;  // no band: only the speculative windows can find a new tag on a tracked frame
+    synth::HintSpec exact;
+    exact.mode = "pose";
+    exact.pos_bias_m = exact.yaw_bias_deg = exact.time_jitter_s = 0;
+    synth::SeqStats none, hinted;
+    synth::eval_sequence(sp, cfg, tc, none);
+    synth::eval_sequence(sp, cfg, tc, hinted, exact);
+    CHECK(none.tracked_lost == 0 && none.not_identical == 0);
+    CHECK(hinted.tracked_lost == 0 && hinted.not_identical == 0);
+    first_frame_hint += hinted.hint_new_tags;
+    episodes_none += static_cast<int>(none.delays.size());
+    episodes_hint += static_cast<int>(hinted.delays.size());
+    for (int d : none.delays) zero_none += d == 0;
+    for (int d : hinted.delays) zero_hint += d == 0;
+  }
+  std::printf("entering tags (spin, no band): first-frame finds %d/%d without hints, %d/%d with exact hints "
+              "(%d via speculative windows)\n",
+              zero_none, episodes_none, zero_hint, episodes_hint, first_frame_hint);
+  CHECK(first_frame_hint > 0);
+  CHECK(zero_hint > zero_none);
+}
+
+// 6d. A hint jump (wrong pose): the hints disagree with the tracks (or a hint-predicted track is
+// missing from its window and re-found by the re-search). Every tag is still reported, and hints
+// are then ignored for hint_suspend_frames frames.
+void test_hint_suspension() {
+  Seq s = render("typical", "drive", 40, 800, 600, 2468);
+  DetectorConfig cfg;
+  cfg.backend = DetectorBackend::Fast;
+  TrackingConfig tc;
+  tc.hint_suspend_frames = 5;
+  tc.scan_bands = 0;
+  TrackingDetector trk(cfg, tc);
+  Detector full(cfg);
+  std::vector<Detection> out, fd, prev;
+  synth::HintSpec hs;
+  hs.mode = "pose";
+  std::vector<TagHint> hv;
+  int lost_at = -1, suspended = 0, resumed = -1;
+  for (size_t i = 0; i < s.frames.size(); ++i) {
+    s.renderer->hints(static_cast<int>(i), hs, 0, hv);
+    if (i >= 15)
+      for (TagHint& h : hv)
+        for (auto& c : h.corners) c[0] += 300, c[1] -= 120;  // the pose jumps
+    trk.detect(s.frames[i].view(), s.ts[i], hv.data(), hv.size(), out);
+    full.detect(s.frames[i].view(), fd);
+    const TrackingFrameInfo& fi = trk.last_frame_info();
+    for (const Detection& d : out) {
+      bool ok = false;
+      for (const Detection& f : fd) ok = ok || same_detection(d, f);
+      CHECK(ok);
+    }
+    for (const Detection& p : prev)
+      for (const Detection& f : fd)
+        if (f.id == p.id) {
+          bool in = false;
+          for (const Detection& d : out) in = in || d.id == f.id;
+          CHECK_MSG(in, "frame %zu: tracked tag %d lost", i, f.id);
+        }
+    prev = out;
+    if (lost_at < 0 && fi.hints_suspended == 5) {
+      lost_at = static_cast<int>(i);
+      CHECK(i >= 15);
+    } else if (lost_at >= 0 && resumed < 0) {
+      if (fi.num_hints == 0) {
+        ++suspended;
+        CHECK(fi.hints_suspended == static_cast<uint32_t>(5 - suspended));
+        CHECK(fi.hinted_tracks == 0 && fi.hint_rois == 0);
+      } else {
+        resumed = static_cast<int>(i);
+      }
+    }
+  }
+  std::printf("suspension: hint-predicted track lost at frame %d, hints ignored for %d frames, resumed at %d\n",
+              lost_at, suspended, resumed);
+  CHECK(lost_at >= 15);
+  CHECK(suspended == 5);
+  CHECK(resumed == lost_at + 6);
+}
+
+// 6e. The rotating band keeps covering the whole image while its count switches between
+// scan_bands and hinted_scan_bands (hints given / withheld in a random pattern): every row is
+// scanned within hinted_scan_bands + 1 consecutive tracked frames, and the band index is valid.
+void test_hint_band_switching() {
+  Seq s = render("typical", "static", 90, 800, 600, 1357);
+  DetectorConfig cfg;
+  cfg.backend = DetectorBackend::Fast;
+  TrackingConfig tc;
+  TrackingDetector trk(cfg, tc);
+  std::vector<Detection> out;
+  synth::HintSpec hs;
+  hs.mode = "pose";
+  hs.pos_bias_m = hs.yaw_bias_deg = hs.time_jitter_s = 0;
+  std::vector<TagHint> hv;
+  synth::Rng r(99);
+  std::vector<int> last_seen(600, -1);  // last tracked-frame index that scanned each row
+  int k = 0, switches = 0, prev_h = -1, worst = 0;
+  for (size_t i = 0; i < s.frames.size(); ++i) {
+    const bool give = synth::coin(r, 0.6);
+    s.renderer->hints(static_cast<int>(i), hs, 0, hv);
+    trk.detect(s.frames[i].view(), s.ts[i], hv.data(), give ? hv.size() : 0, out);
+    const TrackingFrameInfo& fi = trk.last_frame_info();
+    if (fi.mode != TrackingMode::Tracked) {
+      std::fill(last_seen.begin(), last_seen.end(), k);  // a full scan covers everything
+      ++k;
+      continue;
+    }
+    Roi b;
+    CHECK(trk.last_band(b));
+    const int h = b.y1 - b.y0;
+    CHECK(fi.band >= 0 && fi.band < tc.hinted_scan_bands);
+    if (prev_h >= 0 && h != prev_h) ++switches;
+    prev_h = h;
+    for (int y = std::max(0, b.y0); y < std::min(600, b.y1); ++y) last_seen[static_cast<size_t>(y)] = k;
+    if (k > tc.hinted_scan_bands + 1)
+      for (int y = 0; y < 600; ++y) worst = std::max(worst, k - last_seen[static_cast<size_t>(y)]);
+    ++k;
+  }
+  std::printf("band switching: %d tracked/full frames, %d band height switches, oldest row age %d frames\n", k,
+              switches, worst);
+  CHECK(switches >= 4);
+  CHECK(worst <= tc.hinted_scan_bands);
+}
+
 }  // namespace
 
 int main() {
@@ -316,5 +579,10 @@ int main() {
   test_sequences();
   test_triggers();
   test_determinism_and_alloc();
+  test_hint_sequences();
+  test_hint_no_hint_equivalence();
+  test_hint_entering_tag();
+  test_hint_suspension();
+  test_hint_band_switching();
   TEST_MAIN_END();
 }

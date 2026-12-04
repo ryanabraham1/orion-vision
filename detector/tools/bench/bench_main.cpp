@@ -48,6 +48,7 @@ struct Opts {
   std::string motion = "mixed";
   int seq_frames = 120;
   std::vector<std::string> tsets;
+  std::string hints = "none";
 };
 
 void usage() {
@@ -72,7 +73,9 @@ void usage() {
       "                       TrackingDetector (on) on the same frames, per tracking mode\n"
       "  --motion M           drive | spin | mixed | static (default mixed)\n"
       "  --seq-frames N       distinct sequence frames (default 120)\n"
-      "  --t key=value        tracking option (bands, overlap, interval, strict, max_work, ...)\n");
+      "  --t key=value        tracking option (bands, overlap, interval, strict, max_work, ...)\n"
+      "  --hints M            tracking with map-guided hints: none | pose | gyro (default none; see\n"
+      "                       HintSpec in tools/synth/sequence.h; computed outside the timed region)\n");
 }
 
 struct Stats {
@@ -193,7 +196,7 @@ int run_tracking(const Opts& o, const DetectorConfig& cfg) {
   std::vector<Gray8> imgs(static_cast<size_t>(sp.frames));
   {
     std::vector<std::thread> th;
-    const int nj = std::max(1u, std::thread::hardware_concurrency());
+    const int nj = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
     for (int j = 0; j < nj; ++j)
       th.emplace_back([&, j] {
         for (int i = j; i < sp.frames; i += nj) seq.render(i, imgs[static_cast<size_t>(i)]);
@@ -202,9 +205,14 @@ int run_tracking(const Opts& o, const DetectorConfig& cfg) {
   }
   std::printf("tracking: '%s' scene, '%s' motion, %d distinct frames %dx%d played forth and back, %d timed frames\n",
               sp.scene.c_str(), sp.motion.c_str(), sp.frames, sp.width, sp.height, o.frames);
-  std::printf("tracking config: bands %d overlap %d interval %d max_work %.2f strict %d lost_search %.0f\n",
+  std::printf("tracking config: bands %d overlap %d interval %d max_work %.2f strict %d lost_search %.0f | hints %s\n",
               tc.scan_bands, tc.band_overlap_px, tc.full_scan_interval, tc.max_frame_work, tc.strict_rerun,
-              tc.lost_search_px);
+              tc.lost_search_px, o.hints.c_str());
+  HintSpec hs;
+  hs.mode = o.hints;
+  std::vector<TagHint> hv;
+  hv.reserve(64);
+  int ref = 0;
   Detector off(cfg);
   TrackingDetector on(cfg, tc);
   std::vector<Detection> a, b;
@@ -219,11 +227,14 @@ int run_tracking(const Opts& o, const DetectorConfig& cfg) {
     const int i = sp.frames == 1 ? 0 : (p < sp.frames ? p : period - p);
     const int64_t ts = 1000000 + static_cast<int64_t>(std::llround(kk * 1e6 / 60.0));
     const ImageU8 v = imgs[static_cast<size_t>(i)].view();
+    if (hs.mode != "none") seq.hints(i, hs, ref, hv);
     const auto t0 = Clock::now();
     off.detect(v, a);
     const auto t1 = Clock::now();
-    on.detect(v, ts, b);
+    if (hs.mode != "none") on.detect(v, ts, hv.data(), hv.size(), b);
+    else on.detect(v, ts, b);
     const auto t2 = Clock::now();
+    if (!b.empty()) ref = i;
     if (k < 0) continue;
     const double uo = std::chrono::duration<double, std::micro>(t1 - t0).count();
     const double un = std::chrono::duration<double, std::micro>(t2 - t1).count();
@@ -307,6 +318,7 @@ int main(int argc, char** argv) {
     else if (a == "--motion") o.motion = next();
     else if (a == "--seq-frames") o.seq_frames = std::max(1, std::atoi(next().c_str()));
     else if (a == "--t") o.tsets.push_back(next());
+    else if (a == "--hints") o.hints = next();
     else if (a == "--pin") {
       std::string s = next();
       for (size_t p = 0; p < s.size();) {
@@ -355,7 +367,7 @@ int main(int argc, char** argv) {
     std::printf("frames: %d from %s (%dx%d)\n", o.distinct, o.dataset.c_str(), frames[0].img.width, frames[0].img.height);
   } else {
     std::vector<std::thread> th;
-    const int nj = std::max(1u, std::thread::hardware_concurrency());
+    const int nj = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
     for (int j = 0; j < nj; ++j)
       th.emplace_back([&, j] {
         for (int i = j; i < o.distinct; i += nj)

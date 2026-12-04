@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "dataset.h"
 #include "detmath.h"
 #include "prng.h"
+#include "synth_impl.h"
 
 namespace orion::synth {
 
@@ -188,6 +190,95 @@ void SequenceRenderer::render(int i, Gray8& out, std::vector<TagGT>* gt) const {
   Rng nr(spec_.seed * 0xD1B54A32D192ED03ull + static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ull + 99);
   out = Gray8(W, H);
   to_gray8(f, out, gain_, gamma_, 1.5, 0.01, nr);
+}
+
+void SequenceRenderer::hints(int i, const HintSpec& hs, int ref_frame, std::vector<TagHint>& out) const {
+  out.clear();
+  const int n = spec_.frames;
+  i = std::clamp(i, 0, n - 1);
+  if (hs.mode == "garbage") {
+    // Junk a broken caller could send: random boxes anywhere (also far off-image), real and unknown
+    // ids, duplicates, degenerate / huge / non-finite corners and uncertainties.
+    Rng g(spec_.seed * 0x94D049BB133111EBull + static_cast<uint64_t>(i) * 0xBF58476D1CE4E5B9ull + 0x6A7B);
+    const int m = uint_(g, 0, 300);
+    const double W = spec_.width, H = spec_.height;
+    for (int k = 0; k < m; ++k) {
+      TagHint h;
+      h.id = coin(g, 0.5) ? tags_[static_cast<size_t>(uint_(g, 0, static_cast<int>(tags_.size()) - 1))].id
+                          : uint_(g, -5, 600);
+      const double cx = uni(g, -W, 2 * W), cy = uni(g, -H, 2 * H), sz = loguni(g, 0.5, 2000);
+      for (int c = 0; c < 4; ++c) {
+        h.corners[c][0] = cx + uni(g, -sz, sz);
+        h.corners[c][1] = cy + uni(g, -sz, sz);
+      }
+      switch (uint_(g, 0, 9)) {
+        case 0: h.corners[uint_(g, 0, 3)][0] = std::numeric_limits<double>::quiet_NaN(); break;
+        case 1: h.corners[uint_(g, 0, 3)][1] = std::numeric_limits<double>::infinity(); break;
+        case 2: h.corners[uint_(g, 0, 3)][0] = 1e12; break;
+        case 3: for (auto& c : h.corners) c[0] = cx, c[1] = cy; break;  // degenerate
+        default: break;
+      }
+      switch (uint_(g, 0, 7)) {
+        case 0: h.uncertainty_px = std::numeric_limits<float>::quiet_NaN(); break;
+        case 1: h.uncertainty_px = -5.0f; break;
+        case 2: h.uncertainty_px = 1e30f; break;
+        default: h.uncertainty_px = static_cast<float>(loguni(g, 0.1, 500)); break;
+      }
+      out.push_back(h);
+    }
+    return;
+  }
+  if (hs.mode != "pose" && hs.mode != "gyro") return;
+  const int ref = hs.mode == "gyro" ? std::clamp(ref_frame, 0, n - 1) : i;
+  // Constant bias of this sequence; timing error per (reference) frame.
+  Rng br(spec_.seed * 0x2545F4914F6CDD1Dull + 0xB1A5);
+  const double bdir = uni(br, 0, 2 * M_PI);
+  const double ysign = coin(br, 0.5) ? 1.0 : -1.0;
+  Rng jr(spec_.seed * 0x9E3779B97F4A7C15ull + static_cast<uint64_t>(ref) * 0xD1B54A32D192ED03ull + 0x717);
+  const double jit = uni(jr, -hs.time_jitter_s, hs.time_jitter_s);
+  // Pose of the reference frame evaluated at the wrong time (linear in the frame's velocities).
+  const CamState& r = traj_[static_cast<size_t>(ref)];
+  // World velocity of frame ref from the trajectory itself (forward difference).
+  const CamState& r1 = traj_[static_cast<size_t>(std::min(ref + 1, n - 1))];
+  const CamState& r0 = traj_[static_cast<size_t>(std::max(ref - 1, 0))];
+  const double span = std::max(1, std::min(ref + 1, n - 1) - std::max(ref - 1, 0)) / spec_.fps;
+  double x = r.x + (r1.x - r0.x) / span * jit + hs.pos_bias_m * detmath::cos(bdir);
+  double z = r.z + (r1.z - r0.z) / span * jit + hs.pos_bias_m * detmath::sin(bdir);
+  double yaw = r.yaw + r.yaw_rate * jit + ysign * hs.yaw_bias_deg * kDeg;
+  if (ref != i) yaw += traj_[static_cast<size_t>(i)].yaw - r.yaw;  // gyro: true yaw change
+  const M3 RcT = transpose(rot_y(yaw));
+  const double W = spec_.width, H = spec_.height;
+  for (const TagSpec& tw : tags_) {
+    Pose p;
+    const double d[3] = {tw.pose.t[0] - x, tw.pose.t[1], tw.pose.t[2] - z};
+    p.R = mul(RcT, tw.pose.R);
+    for (int k = 0; k < 3; ++k) p.t[k] = RcT[3 * k] * d[0] + RcT[3 * k + 1] * d[1] + RcT[3 * k + 2] * d[2];
+    if (p.t[2] < 0.3) continue;
+    const double nx = p.R[2], ny = p.R[5], nz = p.R[8];
+    const double dn = (nx * p.t[0] + ny * p.t[1] + nz * p.t[2]) /
+                      std::sqrt(p.t[0] * p.t[0] + p.t[1] * p.t[1] + p.t[2] * p.t[2]);
+    if (dn < 0.26) continue;
+    TagHint h;
+    h.id = tw.id;
+    const double half = tw.size / 2;
+    const double tc[4][2] = {{-half, half}, {half, half}, {half, -half}, {-half, -half}};
+    bool ok = true;
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (int k = 0; k < 4 && ok; ++k) {
+      ok = detail::project_plane_point(cam_, p, tc[k][0], tc[k][1], h.corners[k][0], h.corners[k][1]);
+      x0 = std::min(x0, h.corners[k][0]), x1 = std::max(x1, h.corners[k][0]);
+      y0 = std::min(y0, h.corners[k][1]), y1 = std::max(y1, h.corners[k][1]);
+    }
+    if (!ok || x1 < -W || x0 > 2 * W || y1 < -H || y0 > 2 * H) continue;
+    const double dist = std::sqrt(p.t[0] * p.t[0] + p.t[2] * p.t[2]);
+    h.uncertainty_px = static_cast<float>(cam_.fx * (hs.claim_pos_m / dist + hs.claim_yaw_deg * kDeg) + 2.0);
+    out.push_back(h);
+  }
+  if (hs.wrong_ids && out.size() > 1) {
+    const int first = out[0].id;
+    for (size_t k = 0; k + 1 < out.size(); ++k) out[k].id = out[k + 1].id;
+    out.back().id = first;
+  }
 }
 
 }  // namespace orion::synth

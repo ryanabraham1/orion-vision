@@ -41,11 +41,16 @@ struct SeqStats {
   std::vector<uint8_t> modes;             // per frame
   std::vector<std::string> notes;         // first violations, human readable
   std::vector<std::string> diag;          // first lost_outside cases (diagnostic only)
+  // Map-guided hints (HintSpec mode != none): sums over frames of the TrackingFrameInfo fields.
+  double hints_sum = 0, hinted_tracks_sum = 0, hint_rois_sum = 0, hint_residual_sum = 0;
+  int hint_residual_n = 0;
+  int hint_new_tags = 0, confirmed_frames = 0, suspended_frames = 0;
   void add(const SeqStats& o);
 };
 
 /// Render the sequence and run Detector (full frame) and TrackingDetector side by side.
-void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const TrackingConfig& tc, SeqStats& st);
+void eval_sequence(const SequenceSpec& spec, const DetectorConfig& cfg, const TrackingConfig& tc, SeqStats& st,
+                   const HintSpec& hints = {});
 
 /// Bit-identical detections (all fields).
 bool same_detection(const Detection& a, const Detection& b);

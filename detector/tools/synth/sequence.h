@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "orion/tracking.h"
 #include "synth.h"
 
 namespace orion::synth {
@@ -31,6 +32,25 @@ struct SequenceSpec {
   double exposure_s = 0.001;
 };
 
+/// Map-guided hints (TagHint) for a sequence, as the daemon would derive them from the robot's
+/// pose estimate and the field layout:
+///   none : no hints
+///   pose : the true camera pose of frame i, perturbed by a constant position bias (pos_bias_m,
+///          random direction), a constant yaw bias (+-yaw_bias_deg) and a per-frame timing error
+///          (uniform +-time_jitter_s: the pose is evaluated at a slightly wrong time)
+///   gyro : the perturbed pose of the reference frame (the last frame with a detection: vision
+///          is the only position source), rotated by the TRUE yaw change since then (gyro)
+///   garbage: random junk (off-image, unknown / duplicate ids, non-finite values), per frame
+/// Each hint's uncertainty_px is derived from the CLAIMED errors (claim_pos_m, claim_yaw_deg), so
+/// an adversarial run (large bias, wrong ids) lies about its accuracy like a bad pose would.
+/// Tags just outside the view (within one image width / height) are included.
+struct HintSpec {
+  std::string mode = "none";  // none | pose | gyro | garbage
+  double pos_bias_m = 0.05, yaw_bias_deg = 1.0, time_jitter_s = 0.001;
+  double claim_pos_m = 0.05, claim_yaw_deg = 1.0;
+  bool wrong_ids = false;  // adversarial: every hint carries another tag's id
+};
+
 class SequenceRenderer {
  public:
   explicit SequenceRenderer(const SequenceSpec& spec);
@@ -40,6 +60,9 @@ class SequenceRenderer {
   int64_t timestamp_us(int i) const;
   /// Render frame i (any order). `gt` (optional) receives the rendered tags.
   void render(int i, Gray8& out, std::vector<TagGT>* gt = nullptr) const;
+  /// Hints for frame i (see HintSpec). `ref_frame` = frame of the last pose fix (gyro mode; pose
+  /// mode ignores it). Deterministic in (spec, hs, i, ref_frame).
+  void hints(int i, const HintSpec& hs, int ref_frame, std::vector<TagHint>& out) const;
 
  private:
   struct CamState {
