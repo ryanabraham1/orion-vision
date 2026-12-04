@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Runs a heavy command (build, test suite, benchmark) while holding a machine-wide lock, so that
+# only one heavy job runs at a time on a small dev machine:
+#   scripts/heavy ninja -C build/daemon-host -j8
+# Waits for the lock; prints who holds it. Set HYPERION_HEAVY_LOCK to change the lock file.
+set -euo pipefail
+LOCK="${HYPERION_HEAVY_LOCK:-$HOME/.cache/hyperion-heavy.lock}"
+mkdir -p "$(dirname "$LOCK")"
+exec 9>>"$LOCK"
+if ! flock -n 9; then
+  echo "heavy: waiting for lock (held by: $(cat "$LOCK.owner" 2>/dev/null || echo unknown))" >&2
+  flock 9
+fi
+echo "pid $$: $*" > "$LOCK.owner"
+"$@" 9>&-
