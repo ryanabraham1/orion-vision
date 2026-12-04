@@ -13,7 +13,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "screenshots": "tsx scripts/screenshots.ts"
+    "screenshots": "tsx scripts/screenshots.ts",
+    "check:layout": "tsx scripts/layout-check.ts"
   },
   "dependencies": {
     "@fontsource/geist-mono": "^5.3.0",

@@ -73,3 +73,8 @@ export const Logo = () => (
     <rect x="10.5" y="10.5" width="3.5" height="3.5" />
   </svg>
 );
+export const IconChevron = ({ open }: { open: boolean }) => (
+  <Svg size={14} stroke={1.8}>
+    <path d={open ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5'} />
+  </Svg>
+);

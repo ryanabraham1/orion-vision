@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
 import type { Calibration, CalibrationBoard, CalibrationSession, Camera } from '../api/types';
-import { MIN_VIEWS, TARGET_VIEWS, calibrationStep, canSolve, coveragePercent, defaultBoard, describeBoard, rmsQuality, sessionPhase, usableViews, validateBoard, type Step } from '../lib/calibration';
+import { COVERAGE_TARGET, MIN_VIEWS, TARGET_VIEWS, calibrationStep, canSolve, coveragePercent, defaultBoard, describeBoard, rmsQuality, sessionPhase, usableViews, validateBoard, type Step } from '../lib/calibration';
 import { fmtDate, fmtNum, fmtRes } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { navigate } from '../lib/route';
@@ -220,6 +220,9 @@ function liveText(s: CalibrationSession): string {
   return `Board found · ${l.corners.length} corners · ${l.steady ? 'holding steady' : 'hold still'}`;
 }
 
+/** How many captured views are visible before the list scrolls. */
+const VISIBLE_VIEWS = 6;
+
 function CollectingView({ camera, session, onError }: { camera: Camera; session: CalibrationSession; onError: (m: string | undefined) => void }) {
   const store = useLiveStore();
   const [capture, cap] = useAction(async () => store.setCalibrationSession(camera.id, await api.captureCalibration(camera.id)));
@@ -230,57 +233,65 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
   const pct = coveragePercent(session.coverage);
   const rejected = session.captures.filter((c) => c.rejected);
   const found = !!session.live?.boardFound;
+  const reached = pct >= COVERAGE_TARGET;
   return (
-    <div className="cols">
-      <section className="stack-24" style={{ flex: '2.4 1 520px', gap: 16 }} aria-label="Live view">
-        <Preview camera={camera.id} streaming={camera.status.streaming} offlineReason={camera.status.error} scale={2} fps={15} overlay="calibration" className="calib-video">
-          {camera.status.streaming && <CoverageOverlay cov={session.coverage} mode={session.mode} />}
-          <div className="corner tl" style={{ color: '#d4d4d4' }}>Move the board into the dark cells, especially the corners</div>
-          <div className="chip" role="status" style={{ fontFamily: 'var(--font-ui)' }}>
-            <span aria-hidden="true" className="dot" style={{ background: found ? 'var(--video-ok)' : '#9a9a9a' }} />
-            {liveText(session)}
-          </div>
-        </Preview>
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px 16px' }}>
-          <div>
+    <div className="cols calib-cols">
+      <section className="stack-24 calib-live" aria-label="Live view">
+        <div className="calib-stage">
+          <Preview camera={camera.id} streaming={camera.status.streaming} offlineReason={camera.status.error} scale={2} fps={15} overlay="calibration" className="calib-video">
+            {camera.status.streaming && <CoverageOverlay cov={session.coverage} mode={session.mode} />}
+            <div className="corner tl" style={{ color: '#d4d4d4' }}>Move the board into the dark cells, especially the corners</div>
+            <div className="chip" role="status" style={{ fontFamily: 'var(--font-ui)' }}>
+              <span aria-hidden="true" className="dot" style={{ background: found ? 'var(--video-ok)' : '#9a9a9a' }} />
+              {liveText(session)}
+            </div>
+          </Preview>
+          <div className="capture-bar">
+            <Button onClick={() => capture()} busy={cap.pending} disabled={!found}>
+              Capture now
+            </Button>
             <label className="check left">
               <input type="checkbox" checked={session.autoCapture} disabled readOnly aria-describedby="auto-hint" />
               Capture automatically when steady
             </label>
-            <div id="auto-hint" className="small muted">
+            <div id="auto-hint" className="small muted capture-hint">
               {session.autoCapture ? 'On for this session.' : 'Off for this session.'} Set when the session starts.
             </div>
           </div>
-          <Button onClick={() => capture()} busy={cap.pending} disabled={!found}>
-            Capture now
-          </Button>
         </div>
         <InlineError error={cap.error} />
       </section>
-      <aside className="stack-24" style={{ flex: '1 1 300px' }}>
-        <Card title="Progress" stack>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 8 }}>
+      <aside className="stack-24 calib-side">
+        <Card title="Coverage" stack>
+          <div className="coverage-head">
             <div className="metric">
-              <div className="cap">Views</div>
-              <div className="big">
-                {usable}
-                <small> / {TARGET_VIEWS}</small>
-              </div>
-            </div>
-            <div className="metric">
-              <div className="cap">Coverage</div>
               <div className="big">
                 {pct}
                 <small> %</small>
               </div>
+              <div className="cap">of the picture covered</div>
             </div>
+            <Status tone={reached ? 'ok' : 'neutral'}>{reached ? 'Target reached' : `${COVERAGE_TARGET - pct} points to go`}</Status>
           </div>
-          <div className="bar" role="progressbar" aria-label="Coverage" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-            <div style={{ width: `${pct}%`, background: 'var(--text)' }} />
+          <div className="progress" role="progressbar" aria-label="Coverage" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={`${pct} percent, target ${COVERAGE_TARGET} percent`}>
+            <div className="progress-fill" style={{ width: `${pct}%`, background: reached ? 'var(--ok)' : 'var(--text)' }} />
+            <span className="progress-marker" aria-hidden="true" style={{ left: `${COVERAGE_TARGET}%` }} />
           </div>
-          <div className="small muted">Aim for {TARGET_VIEWS} views and at least 85 % coverage, with the board tilted in several directions. {usable < MIN_VIEWS ? `Capture at least ${MIN_VIEWS} to solve.` : ''}</div>
+          <div className="progress-scale small muted" aria-hidden="true">
+            <span>0 %</span>
+            <span className="progress-target" style={{ left: `${COVERAGE_TARGET}%` }}>
+              {COVERAGE_TARGET} % target
+            </span>
+          </div>
+          <div className="views-line">
+            <span className="muted">Views</span>
+            <span className="num">
+              {usable} <span className="muted">/ {TARGET_VIEWS}</span>
+            </span>
+          </div>
+          <div className="small muted">Aim for {TARGET_VIEWS} views and at least {COVERAGE_TARGET} % coverage, with the board tilted in several directions. {usable < MIN_VIEWS ? `Capture at least ${MIN_VIEWS} to solve.` : ''}</div>
         </Card>
-        <Card title="Captured views">
+        <Card title="Captured views" aside={session.captures.length > 0 ? <span className="small muted">{session.captures.length} captured</span> : undefined}>
           {session.captures.length === 0 ? (
             <div className="small muted">Nothing captured yet.</div>
           ) : (
@@ -291,14 +302,16 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
                 <span>Error</span>
                 <span />
               </div>
-              <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              {/* A long list scrolls inside the card; it must stay reachable by keyboard. */}
+              {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
+              <ul className="vlist" tabIndex={0} aria-label="Captured views, newest first" style={{ maxHeight: VISIBLE_VIEWS * 44 }}>
                 {[...session.captures].reverse().map((c) => (
-                  <li key={c.id} className="vgrid vrow">
+                  <li key={c.id} className="vgrid vrow" data-rejected={c.rejected ? 'true' : undefined}>
                     <span className="mono">{c.id}</span>
                     <span className="mono">{c.corners}</span>
-                    <span className={c.rejected ? 'bad' : ''}>
+                    <span className="verr">
                       <span className="mono">{c.reprojErrorPx == null ? '—' : `${fmtNum(c.reprojErrorPx, 2)} px`}</span>
-                      {c.rejected && <span style={{ display: 'block', fontSize: 12, lineHeight: '14px' }}>Left out</span>}
+                      {c.rejected && <Status tone="warn">Left out</Status>}
                     </span>
                     <button type="button" className="icon-btn" aria-label={`Remove view ${c.id}`} disabled={rem.pending} onClick={() => remove(c.id)}>
                       <IconClose />
@@ -307,7 +320,7 @@ function CollectingView({ camera, session, onError }: { camera: Camera; session:
                 ))}
               </ul>
               {rejected.length > 0 && (
-                <div className="small muted" style={{ marginTop: 12, borderTop: '1px solid var(--hairline)', paddingTop: 12 }}>
+                <div className="small muted views-note">
                   {rejected.length === 1 ? `View ${rejected[0]!.id} is` : `Views ${rejected.map((r) => r.id).join(', ')} are`} left out of the solve.
                 </div>
               )}
@@ -465,18 +478,34 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
     store.setCalibrationSession(camId, undefined);
     setConfirmCancel(false);
   });
-  const [importFile, importing] = useAction(async (file: File) => {
+  const [pendingImport, setPendingImport] = useState<{ json: unknown; width: number; height: number } | null>(null);
+  const [runImport, importing] = useAction(async (json: unknown) => {
+    if (!camId) return;
+    const c = await api.importCalibration(camId, json);
+    setPendingImport(null);
+    setListKey((k) => k + 1);
+    notify('success', `Imported a ${c.width} × ${c.height} calibration`);
+  });
+  // Importing over an existing calibration of the same resolution replaces it, so ask first.
+  const importFile = async (file: File) => {
     if (!camId) return;
     let json: unknown;
     try {
       json = JSON.parse(await file.text());
     } catch {
-      throw new Error('That file is not valid JSON');
+      setActionError('That file is not valid JSON');
+      return;
     }
-    const c = await api.importCalibration(camId, json);
-    setListKey((k) => k + 1);
-    notify('success', `Imported a ${c.width} × ${c.height} calibration`);
-  });
+    const r = json as { width?: unknown; height?: unknown };
+    if (typeof r.width === 'number' && typeof r.height === 'number') {
+      const existing = await api.calibrations(camId).catch(() => []);
+      if (existing.some((c) => c.width === r.width && c.height === r.height)) {
+        setPendingImport({ json, width: r.width, height: r.height });
+        return;
+      }
+    }
+    await runImport(json);
+  };
 
   const onSessionError = useCallback((m: string | undefined) => setActionError(m), []);
   const boardOk = Object.keys(validateBoard(board)).length === 0;
@@ -484,7 +513,8 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
   const shownError = actionError ?? errorMessage(start.error ?? solving.error ?? accepting.error ?? cancelling.error ?? importing.error ?? '');
   const hasErr = !!(actionError || start.error || solving.error || accepting.error || cancelling.error || importing.error);
 
-  const subtitle = active ? `${fmtRes(active.mode)} · ${describeBoard(active.board)}` : cam ? `${fmtRes(cam.status.mode ?? cam.config.mode)} · ${describeBoard(board)}` : 'Lens calibration for pose accuracy';
+  const name = cam ? cam.status.nickname || cam.id : '';
+  const subtitle = active ? `${name} · ${fmtRes(active.mode)} · ${describeBoard(active.board)}` : cam ? `${name} · ${fmtRes(cam.status.mode ?? cam.config.mode)} · ${describeBoard(board)}` : 'Lens calibration for pose accuracy';
 
   if (error && !cameras) {
     return (
@@ -516,7 +546,29 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
   const mode = cam.status.mode ?? cam.config.mode;
   return (
     <>
-      <PageHead title={`Calibrate ${cam.status.nickname || cam.id}`} sub={subtitle}>
+      <PageHead
+        title="Calibration"
+        sub={subtitle}
+        primary={
+          phase === 'idle' ? (
+            <Button variant="primary" onClick={() => startSession()} busy={start.pending} disabled={!boardOk || !streaming}>
+              Start calibration
+            </Button>
+          ) : phase === 'collecting' && active ? (
+            <Button variant="primary" onClick={() => solve()} busy={solving.pending} disabled={!canSolve(active)}>
+              Solve with {usableViews(active)} {usableViews(active) === 1 ? 'view' : 'views'}
+            </Button>
+          ) : phase === 'failed' ? (
+            <Button variant="primary" onClick={() => solve()} busy={solving.pending}>
+              Solve again
+            </Button>
+          ) : phase === 'solved' ? (
+            <Button variant="primary" onClick={() => accept()} busy={accepting.pending}>
+              Accept and save
+            </Button>
+          ) : undefined
+        }
+      >
         {phase === 'idle' && (
           <>
             <a className="btn" href={boardOk ? urls.boardSvg(board) : undefined} target="_blank" rel="noreferrer" aria-disabled={!boardOk || undefined}>
@@ -524,9 +576,6 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
             </a>
             <Button onClick={() => fileRef.current?.click()} busy={importing.pending}>
               Import file
-            </Button>
-            <Button variant="primary" onClick={() => startSession()} busy={start.pending} disabled={!boardOk || !streaming}>
-              Start calibration
             </Button>
           </>
         )}
@@ -536,28 +585,10 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
               Print board
             </a>
             <Button onClick={() => setConfirmCancel(true)}>Cancel</Button>
-            <Button variant="primary" onClick={() => solve()} busy={solving.pending} disabled={!canSolve(active)}>
-              Solve with {usableViews(active)} {usableViews(active) === 1 ? 'view' : 'views'}
-            </Button>
           </>
         )}
-        {phase === 'solving' && <Button onClick={() => setConfirmCancel(true)}>Cancel</Button>}
-        {phase === 'failed' && (
-          <>
-            <Button onClick={() => setConfirmCancel(true)}>Cancel</Button>
-            <Button variant="primary" onClick={() => solve()} busy={solving.pending}>
-              Solve again
-            </Button>
-          </>
-        )}
-        {phase === 'solved' && (
-          <>
-            <Button onClick={() => setConfirmCancel(true)}>Discard</Button>
-            <Button variant="primary" onClick={() => accept()} busy={accepting.pending}>
-              Accept and save
-            </Button>
-          </>
-        )}
+        {(phase === 'solving' || phase === 'failed') && <Button onClick={() => setConfirmCancel(true)}>Cancel</Button>}
+        {phase === 'solved' && <Button onClick={() => setConfirmCancel(true)}>Discard</Button>}
       </PageHead>
       <input
         ref={fileRef}
@@ -574,8 +605,8 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
       />
 
       {enabled.length > 1 && (
-        <div style={{ maxWidth: 280, marginBottom: 24 }}>
-          <SelectField label="Camera" value={cam.id} disabled={phase !== 'idle'} onChange={(e) => navigate('calibration', e.target.value)}>
+        <div className="calib-camera">
+          <SelectField label="Camera" value={cam.id} disabled={phase !== 'idle'} hint={phase !== 'idle' ? 'Locked while a session is running. Cancel it to pick another camera.' : undefined} onChange={(e) => navigate('calibration', e.target.value)}>
             {enabled.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.status.nickname || c.id}
@@ -626,6 +657,18 @@ export default function CalibrationPage({ routeId }: { routeId?: string }) {
         <ResultView session={active} />
       ) : null}
 
+      {pendingImport && (
+        <ConfirmDialog
+          title={`Replace the ${pendingImport.width} × ${pendingImport.height} calibration?`}
+          body="This camera already has a calibration at that resolution. Importing the file replaces it."
+          confirmLabel="Import and replace"
+          destructive
+          busy={importing.pending}
+          error={importing.error ? errorMessage(importing.error) : undefined}
+          onCancel={() => setPendingImport(null)}
+          onConfirm={() => runImport(pendingImport.json)}
+        />
+      )}
       {confirmCancel && (
         <ConfirmDialog
           title={phase === 'solved' ? 'Discard this calibration?' : 'Cancel calibration?'}

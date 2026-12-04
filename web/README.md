@@ -35,7 +35,8 @@ served from any path and on a robot network with no internet. Output is about 47
 | `npm test` | Vitest + Testing Library against the in-process mock daemon. |
 | `npm run lint` | ESLint (typescript-eslint, react-hooks, jsx-a11y). |
 | `npm run typecheck` | `tsc --noEmit`. |
-| `npm run screenshots` | Build first. Headless Chrome shoots every page, light and dark, into `screenshots/`. |
+| `npm run screenshots` | Build first. Headless Chrome shoots every page, light and dark (desktop 1360, tablet 820, phone 390 and 320, dirty bar, phone menu, recording, calibration capture, outage), into `screenshots/`. |
+| `npm run check:layout` | Build first. Chromium at 320/390/768/1024/1360 px, light and dark: no page scrolls sideways, 44 px tap targets below 768 px, the unsaved bar is stuck to the viewport bottom, text contrast tokens, the outage banner appears within 2.5 s. Exits 1 on any failure. |
 
 The mock (`mock/daemon.ts`) implements the whole API in memory, including calibration sessions,
 recordings, settings, SSE and a synthetic MJPEG stream whose tags line up with the `frame` events.
@@ -75,11 +76,17 @@ design/              the approved mockups (reference only; not part of the build
 ## Behaviour notes
 
 - **Live data**: one `EventSource`. If it drops, it reconnects with exponential backoff (1 s to 10 s,
-  jittered), a stale-stream watchdog (no event for 6 s), and `online` events. While down, a banner shows
+  jittered), a stale-stream watchdog (no event for 3 s; the daemon sends `status` at 4 Hz), and `online`/`offline` events (the banner shows at once when the browser reports the network gone). While down, a banner shows
   "Disconnected from coprocessor" with a countdown and "Retry now", and each retry also probes `/status`.
 - **Previews** only open an MJPEG connection while the element is on screen, the tab is visible and the
   camera is streaming; otherwise the `<img>` is pointed at a 1x1 gif so the browser cancels the request.
   Tag and calibration overlays are drawn by the dashboard on canvases (`overlay=0` on the stream).
+- **Unsaved changes**: Cameras, Settings and the recording settings share one bar (`ui/DirtyBar.tsx`) that is sticky at
+  the bottom of the viewport. While anything is unsaved, closing the tab asks first (`beforeunload`) and in-app
+  navigation (sidebar, camera tiles, links, back/forward) shows "Leave without saving?" (`lib/guard.ts`).
+- **Phones (< 900 px)**: the sidebar is a sticky top bar (logo, robot/clock status, REC pill, menu button); the menu is an
+  overlay sheet with a scrim (focus trapped, Esc closes). Recordings render as stacked rows below 640 px.
+- **Recording**: a "REC m:ss" pill in the sidebar/top bar on every page, and a red-bordered banner on Overview and Recordings.
 - **Theme**: follows `prefers-color-scheme`; the System/Light/Dark control in the sidebar is stored in
   `localStorage` (`hyperion.theme`) and applied before first paint.
 - **Camera ids** contain `:` and `.` (e.g. `usb-0:1.2:1.0`) and are URL-encoded in every path.

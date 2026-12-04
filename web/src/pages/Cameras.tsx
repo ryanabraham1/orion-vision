@@ -5,12 +5,14 @@ import { deepEqual, diffPatch, setPath } from '../lib/diff';
 import { fmtMode, fmtNum } from '../lib/format';
 import { useDocumentTitle } from '../lib/hooks';
 import { href, navigate } from '../lib/route';
+import { useUnsavedGuard } from '../lib/guard';
 import { useLive } from '../state/context';
 import { useCameras } from '../state/data';
 import { FormScope, NumInput, RowCheck, RowNum, RowSelect, RowText } from '../ui/form';
 import { ConfirmDialog } from '../ui/Modal';
 import { Preview } from '../ui/Preview';
-import { Button, Card, ErrorNotice, Field, InlineError, Kv, Loading, PageHead, Status } from '../ui/primitives';
+import { DirtyBar } from '../ui/DirtyBar';
+import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, Loading, PageHead, Status } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -124,7 +126,7 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
 
 // ---------- editor ----------
 
-function CameraEditor({ cam, onSaved, onDirty }: { cam: Camera; onSaved: (c: Camera) => void; onDirty: (d: boolean) => void }) {
+function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => void }) {
   const notify = useToast();
   const base = cam.config;
   const [draft, setDraft] = useState<CameraConfig>(base);
@@ -148,13 +150,9 @@ function CameraEditor({ cam, onSaved, onDirty }: { cam: Camera; onSaved: (c: Cam
   }, []);
 
   const dirty = !deepEqual(draft, base);
-  useEffect(() => {
-    onDirty(dirty);
-    return () => onDirty(false);
-  }, [dirty, onDirty]);
+  useUnsavedGuard(dirty);
   const idsParsed = parseIds(idsText);
   const nickOk = NICK.test(draft.nickname);
-  const canSave = dirty && invalid === 0 && nickOk && idsParsed !== undefined && !saving;
 
   const discard = () => {
     setDraft(base);
@@ -214,19 +212,19 @@ function CameraEditor({ cam, onSaved, onDirty }: { cam: Camera; onSaved: (c: Cam
     }
   };
 
+  const problem = invalid > 0 || !nickOk || idsParsed === undefined ? 'Fix the highlighted fields to save.' : undefined;
+
   return (
     <FormScope onInvalidCount={setInvalid}>
-      <div className="cols" style={{ marginTop: 32 }}>
-        <div className="stack-24" style={{ flex: '3 1 480px' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: '12px 16px' }}>
-            <div style={{ flex: '0 1 280px', minWidth: 200 }}>
+      <div className="cols cam-cols">
+        <div className="stack-24 cam-main">
+          <div className="cam-name-row">
+            <div className="cam-name">
               <Field label="Name" error={nickOk ? undefined : 'Use 1 to 32 letters, digits, - or _'}>
                 {({ id, describedBy, invalid: inv }) => <input id={id} className="input" value={draft.nickname} aria-describedby={describedBy} aria-invalid={inv || undefined} onChange={(e) => set(['nickname'], e.target.value)} />}
               </Field>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', minHeight: 44 }}>
-              {status.calibrated ? <Status tone="ok">Calibrated for {fmtRes(status.mode ?? draft.mode)}</Status> : <Status tone="warn">Not calibrated for this resolution</Status>}
-            </div>
+            <div className="cam-calibrated">{status.calibrated ? <Status tone="ok">Calibrated for {fmtRes(status.mode ?? draft.mode)}</Status> : <Status tone="warn">Not calibrated for this resolution</Status>}</div>
           </div>
 
           <Preview camera={cam.id} streaming={status.streaming} offlineReason={status.error ?? (status.connected ? null : 'Camera disconnected')} scale={draft.stream.scale} fps={Math.min(30, draft.stream.maxFps)} className="cam-edit-video" label="Live camera view" tagDistance>
@@ -235,76 +233,70 @@ function CameraEditor({ cam, onSaved, onDirty }: { cam: Camera; onSaved: (c: Cam
             </div>
           </Preview>
 
-          <div className="cards-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))' }}>
-            <Card title="Detection">
-              <RowSelect
-                label="Tag family"
-                value={d.family}
-                onChange={(v) => set(['detector', 'family'], v)}
-                options={[
-                  { value: 'tag36h11', label: '36h11 (FRC)' },
-                  { value: 'tag16h5', label: '16h5' },
-                  { value: 'tag25h9', label: '25h9' },
-                ]}
-              />
-              <RowNum label="Tag size (mm)" value={p.tagSizeM * 1000} min={10} max={2000} decimals={1} onChange={(v) => set(['pose', 'tagSizeM'], Math.round(v * 10) / 10 / 1000)} />
-              <RowNum label="Decimation" hint="1 detects at full resolution; higher is faster but misses small tags." value={d.quadDecimate} min={1} max={8} decimals={2} onChange={(v) => set(['detector', 'quadDecimate'], v)} />
-              <RowCheck label="Sub-pixel corners" checked={d.subpixelRefine} onChange={(v) => set(['detector', 'subpixelRefine'], v)} />
-              <RowCheck label="Refine edges" checked={d.refineEdges} onChange={(v) => set(['detector', 'refineEdges'], v)} />
-              <RowNum label="Bits corrected, max" value={d.maxHamming} min={0} max={3} integer onChange={(v) => set(['detector', 'maxHamming'], v)} />
-              <RowNum label="Min decision margin" value={d.minDecisionMargin} min={0} max={1000} decimals={1} onChange={(v) => set(['detector', 'minDecisionMargin'], v)} />
+          <Card title="Detection">
+            <RowSelect
+              label="Tag family"
+              value={d.family}
+              onChange={(v) => set(['detector', 'family'], v)}
+              options={[
+                { value: 'tag36h11', label: '36h11' },
+                { value: 'tag16h5', label: '16h5' },
+                { value: 'tag25h9', label: '25h9' },
+              ]}
+              hint="36h11 is the family used in FRC."
+            />
+            <RowNum label="Tag size (mm)" value={p.tagSizeM * 1000} min={10} max={2000} decimals={1} onChange={(v) => set(['pose', 'tagSizeM'], Math.round(v * 10) / 10 / 1000)} />
+            <RowNum label="Decimation" hint="1 detects at full resolution; higher is faster but misses small tags." value={d.quadDecimate} min={1} max={8} decimals={2} onChange={(v) => set(['detector', 'quadDecimate'], v)} />
+            <RowCheck label="Sub-pixel corners" checked={d.subpixelRefine} onChange={(v) => set(['detector', 'subpixelRefine'], v)} />
+            <RowCheck label="Refine edges" checked={d.refineEdges} onChange={(v) => set(['detector', 'refineEdges'], v)} />
+            <RowText
+              label="Only these tag IDs"
+              value={idsText}
+              placeholder="all"
+              hint="Comma separated. Leave empty to use every tag."
+              error={idsParsed === undefined ? 'Use whole numbers from 0 to 4095, separated by commas' : undefined}
+              onChange={(v) => {
+                setIdsText(v);
+                const parsed = parseIds(v);
+                if (parsed) set(['detector', 'allowedIds'], parsed);
+              }}
+            />
+            <Disclosure label="Advanced detection" className="advanced">
+              <RowNum label="Max bit errors" value={d.maxHamming} min={0} max={3} integer onChange={(v) => set(['detector', 'maxHamming'], v)} />
+              <RowNum label="Min margin" hint="Minimum decision margin; weaker detections are dropped." value={d.minDecisionMargin} min={0} max={1000} decimals={1} onChange={(v) => set(['detector', 'minDecisionMargin'], v)} />
               <RowNum label="Min tag side (px)" value={d.minTagSidePx} min={1} max={2000} decimals={1} onChange={(v) => set(['detector', 'minTagSidePx'], v)} />
-              <RowNum label="Decode sharpening" value={d.decodeSharpening} min={0} max={5} decimals={2} onChange={(v) => set(['detector', 'decodeSharpening'], v)} />
+              <RowNum label="Sharpening" hint="Decode sharpening." value={d.decodeSharpening} min={0} max={5} decimals={2} onChange={(v) => set(['detector', 'decodeSharpening'], v)} />
               <RowNum label="Blur sigma" value={d.quadSigma} min={-5} max={5} decimals={2} onChange={(v) => set(['detector', 'quadSigma'], v)} />
               <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />
-              <RowText
-                label="Only these tag IDs"
-                value={idsText}
-                placeholder="all"
-                hint="Comma separated. Leave empty to use every tag."
-                error={idsParsed === undefined ? 'Use whole numbers from 0 to 4095, separated by commas' : undefined}
-                onChange={(v) => {
-                  setIdsText(v);
-                  const parsed = parseIds(v);
-                  if (parsed) set(['detector', 'allowedIds'], parsed);
-                }}
-              />
-            </Card>
-            <div className="stack-24">
-              <Card title="Pose">
-                <RowCheck label="Combine tags (multi-tag)" checked={p.multiTag} onChange={(v) => set(['pose', 'multiTag'], v)} />
-                <RowSelect
-                  label="Use gyro heading"
-                  value={p.headingConstrained}
-                  onChange={(v) => set(['pose', 'headingConstrained'], v)}
-                  options={[
-                    { value: 'off', label: 'Off' },
-                    { value: 'auto', label: 'Auto' },
-                    { value: 'always', label: 'Always' },
-                  ]}
-                />
-                <RowNum label="Max ambiguity" value={p.maxAmbiguity} min={0} max={1} decimals={3} onChange={(v) => set(['pose', 'maxAmbiguity'], v)} />
-                <RowNum label="Max tag distance (m)" value={p.maxTagDistanceM} min={0.1} max={100} decimals={2} onChange={(v) => set(['pose', 'maxTagDistanceM'], v)} />
-              </Card>
-              <Card title="Timing">
-                <Kv k="Timestamp source" ui>
-                  {status.timestampSource === 'kernel' ? 'Kernel, start of frame' : 'Dequeue time (estimated)'}
-                </Kv>
-                <RowNum label="Sensor delay (ms)" value={draft.sensorLatencyMs} min={0} max={100} decimals={2} onChange={(v) => set(['sensorLatencyMs'], v)} />
-                <Kv k="Frames dropped">{status.droppedFrames}</Kv>
-                <Kv k="Capture rate">{fmtNum(status.captureFps, 1)} fps</Kv>
-                <Kv k="Latency p99">{fmtNum(status.latencyP99Ms, 1)} ms</Kv>
-              </Card>
-              <Card title="Preview stream">
-                <RowNum label="Max frame rate" value={draft.stream.maxFps} min={1} max={120} decimals={0} integer onChange={(v) => set(['stream', 'maxFps'], v)} />
-                <RowNum label="Downscale (1 to 8)" value={draft.stream.scale} min={1} max={8} integer onChange={(v) => set(['stream', 'scale'], v)} />
-                <RowNum label="JPEG quality" value={draft.stream.quality} min={10} max={100} integer onChange={(v) => set(['stream', 'quality'], v)} />
-              </Card>
-            </div>
-          </div>
+            </Disclosure>
+          </Card>
+          <Card title="Pose">
+            <RowCheck label="Combine tags" checked={p.multiTag} onChange={(v) => set(['pose', 'multiTag'], v)} />
+            <RowSelect
+              label="Use gyro heading"
+              value={p.headingConstrained}
+              onChange={(v) => set(['pose', 'headingConstrained'], v)}
+              options={[
+                { value: 'off', label: 'Off' },
+                { value: 'auto', label: 'Auto' },
+                { value: 'always', label: 'Always' },
+              ]}
+            />
+            <RowNum label="Max ambiguity" value={p.maxAmbiguity} min={0} max={1} decimals={3} onChange={(v) => set(['pose', 'maxAmbiguity'], v)} />
+            <RowNum label="Max tag distance (m)" value={p.maxTagDistanceM} min={0.1} max={100} decimals={2} onChange={(v) => set(['pose', 'maxTagDistanceM'], v)} />
+          </Card>
+          <Card title="Timing">
+            <Kv k="Timestamp source" ui>
+              {status.timestampSource === 'kernel' ? 'Kernel, start of frame' : 'Dequeue time (estimated)'}
+            </Kv>
+            <RowNum label="Sensor delay (ms)" value={draft.sensorLatencyMs} min={0} max={100} decimals={2} onChange={(v) => set(['sensorLatencyMs'], v)} />
+            <Kv k="Frames dropped">{status.droppedFrames}</Kv>
+            <Kv k="Capture rate">{fmtNum(status.captureFps, 1)} fps</Kv>
+            <Kv k="Latency p99">{fmtNum(status.latencyP99Ms, 1)} ms</Kv>
+          </Card>
         </div>
 
-        <div className="stack-24" style={{ flex: '2 1 340px' }}>
+        <div className="stack-24 cam-side">
           <Card title="Video mode" stack>
             <Field label="Resolution, rate and format" htmlFor="mode">
               {({ id }) => (
@@ -353,6 +345,11 @@ function CameraEditor({ cam, onSaved, onDirty }: { cam: Camera; onSaved: (c: Cam
             <div className="small muted">Measured from the robot centre on the floor. Forward, left and up are positive. Robot code can override these values.</div>
           </Card>
 
+          <Card title="Preview stream">
+            <RowNum label="Max frame rate" value={draft.stream.maxFps} min={1} max={120} decimals={0} integer onChange={(v) => set(['stream', 'maxFps'], v)} />
+            <RowNum label="Downscale" hint="1 to 8; higher is a smaller picture." value={draft.stream.scale} min={1} max={8} integer onChange={(v) => set(['stream', 'scale'], v)} />
+            <RowNum label="JPEG quality" value={draft.stream.quality} min={10} max={100} integer onChange={(v) => set(['stream', 'quality'], v)} />
+          </Card>
           <Card title="Camera" stack>
             <RowCheck label="Enabled" checked={draft.enabled} onChange={(v) => set(['enabled'], v)} />
             <Kv k="Source">{draft.source}</Kv>
@@ -368,19 +365,7 @@ function CameraEditor({ cam, onSaved, onDirty }: { cam: Camera; onSaved: (c: Cam
         </div>
       </div>
 
-      {(dirty || saveError) && (
-        <div className="dirty-bar dirty-sticky" role="group" aria-label="Unsaved changes" style={{ marginTop: 24 }}>
-          <div className="grow" role="status">
-            {saveError ? <span className="bad">Could not save: {saveError}</span> : invalid > 0 || !nickOk || idsParsed === undefined ? 'Fix the highlighted fields to save.' : 'You have unsaved changes.'}
-          </div>
-          <Button onClick={discard} disabled={saving}>
-            Discard
-          </Button>
-          <Button variant="primary" onClick={save} busy={saving} disabled={!canSave}>
-            Save changes
-          </Button>
-        </div>
-      )}
+      <DirtyBar dirty={dirty} saving={saving} error={saveError} problem={problem} onSave={save} onDiscard={discard} label="Unsaved camera changes" />
       {confirmForget && (
         <ConfirmDialog
           title={`Forget ${base.nickname}?`}
@@ -425,7 +410,7 @@ function SetupCard({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => void
     }
   };
   return (
-    <Card title="Set up this camera" stack style={{ marginTop: 32, maxWidth: 560 }}>
+    <Card title="Set up this camera" stack className="setup-card">
       <div className="muted">
         {cam.device.name || 'A new camera'} was found at <span className="mono">{cam.config.source.replace(/^v4l2:/, '')}</span>. Give it a name and turn it on. You can change everything else afterwards.
       </div>
@@ -448,7 +433,6 @@ export default function Cameras({ routeId }: { routeId?: string }) {
   useDocumentTitle('Cameras');
   const { cameras, loading, error, reload, setData } = useCameras();
   const liveStatus = useLive((s) => s.status);
-  const [dirty, setDirty] = useState(false);
   const sel = cameras?.find((c) => c.id === routeId) ?? (routeId ? undefined : cameras?.find((c) => c.config.enabled) ?? cameras?.[0]);
 
   const replace = useCallback(
@@ -460,16 +444,21 @@ export default function Cameras({ routeId }: { routeId?: string }) {
 
   return (
     <>
-      <PageHead title="Camera setup" sub="Video, exposure and mounting for each camera">
-        {sel && sel.config.enabled && (
-          <>
-            <a className="btn" href={urls.snapshot(sel.id, true)} download={`${sel.status.nickname || sel.id}.jpg`} aria-disabled={!sel.status.streaming || undefined}>
-              Snapshot
-            </a>
-            <a className={`btn ${dirty ? '' : 'primary'}`} href={href('calibration', sel.id)}>
+      <PageHead
+        title="Camera setup"
+        sub="Video, exposure and mounting for each camera"
+        primary={
+          sel && sel.config.enabled ? (
+            <a className="btn primary" href={href('calibration', sel.id)}>
               Calibrate
             </a>
-          </>
+          ) : undefined
+        }
+      >
+        {sel && sel.config.enabled && (
+          <a className="btn" href={urls.snapshot(sel.id, true)} download={`${sel.status.nickname || sel.id}.jpg`} aria-disabled={!sel.status.streaming || undefined}>
+            Snapshot
+          </a>
         )}
       </PageHead>
       {error && !cameras ? (
@@ -506,17 +495,17 @@ export default function Cameras({ routeId }: { routeId?: string }) {
               );
             })}
           </div>
-          <div className="small muted" style={{ marginTop: 12 }}>
+          <div className="small muted tiles-note">
             Cameras are remembered by the USB port they are plugged into. Moving a cable to another port shows up here as a new camera.
           </div>
           {sel ? (
             sel.config.enabled ? (
-              <CameraEditor key={sel.id} cam={sel} onSaved={replace} onDirty={setDirty} />
+              <CameraEditor key={sel.id} cam={sel} onSaved={replace} />
             ) : (
               <SetupCard key={sel.id} cam={sel} onSaved={replace} />
             )
           ) : (
-            <div style={{ marginTop: 32 }}>
+            <div className="after-tiles">
               <ErrorNotice title="Camera not found" error={`There is no camera called “${routeId}”.`} />
             </div>
           )}

@@ -1,12 +1,13 @@
 import type { Camera, CameraStatus, Status } from '../api/types';
-import { fmtAgo, fmtMb, fmtMode, fmtNum, fmtSignedUs, fmtUs } from '../lib/format';
+import { fmtAgo, fmtMb, fmtMode, fmtNum, fmtOffset, fmtUs } from '../lib/format';
 import { useDocumentTitle } from '../lib/hooks';
 import { useLatestPose, useLive } from '../state/context';
 import { useCameras, useSettings } from '../state/data';
 import { useRecording } from '../state/recording';
 import { FieldMap } from '../ui/FieldMap';
 import { Preview } from '../ui/Preview';
-import { Button, Card, ErrorNotice, InlineError, Kv, Loading, PageHead, Status as StatusLabel } from '../ui/primitives';
+import { RecordingBanner } from '../ui/RecordingBanner';
+import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, Loading, PageHead, Status as StatusLabel } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { href } from '../lib/route';
 
@@ -18,6 +19,17 @@ function stagesOf(s: CameraStatus): { name: string; ms: number; color: string }[
   return STAGE_NAMES.map((name, i) => ({ name, ms: Math.max(0, vals[i] ?? 0), color: `var(--stage-${i + 1})` }));
 }
 
+type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
+
+/** The one-line headline of a camera card: is it producing poses, and if not, why. */
+export function poseState(s: CameraStatus): { tone: Tone; text: string } {
+  if (!s.streaming) return { tone: 'bad', text: s.connected ? 'No pose: camera not streaming' : 'No pose: camera disconnected' };
+  if (s.poseValid) return { tone: 'ok', text: 'Pose valid' };
+  if (!s.calibrated) return { tone: 'warn', text: 'No pose: not calibrated' };
+  if (s.tagsSeen > 0) return { tone: 'warn', text: 'No pose: tags rejected' };
+  return { tone: 'neutral', text: 'No pose: no tags in view' };
+}
+
 function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
   const s = cam.status;
   const rec = status?.recording;
@@ -26,39 +38,43 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
   const total = s.latencyMs.total;
   const synced = status?.nt.timeSynced ?? false;
   const device = cam.device.name || cam.config.lastDevice?.name || '';
+  const state = poseState(s);
+  const notes = [...(s.error ? [s.error] : []), ...(s.warnings ?? [])];
+  const mode = fmtMode(s.mode ?? cam.config.mode);
   return (
-    <section className="card flush cam-card" aria-label={`Camera ${s.nickname}`}>
+    <section className="card flush cam-card" data-tone={state.tone} aria-label={`Camera ${s.nickname}`}>
       <div className="cam-head">
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+        <div className="cam-title">
           <h2>
             <a className="cam-link" href={href('cameras', cam.id)} aria-label={`${s.nickname || cam.id}, open camera setup`}>
               {s.nickname || cam.id}
             </a>
           </h2>
-          <span className="small muted" style={{ overflowWrap: 'anywhere' }}>{device}</span>
+          <span className="small muted cam-device" title={device || undefined}>
+            {device}
+          </span>
         </div>
-        <span className="mono muted" style={{ fontSize: 12 }}>
-          {fmtMode(s.mode ?? cam.config.mode)}
-        </span>
+        <span className="mono muted cam-mode">{mode}</span>
       </div>
       <Preview camera={cam.id} streaming={s.streaming} offlineReason={s.error ?? (s.connected ? null : 'Camera disconnected')} scale={2} fps={15} label="Live camera view" />
       <div className="cam-body">
-        <div className="cam-flags small" aria-label="Camera state">
-          {s.streaming ? (
-            s.poseValid ? (
-              <StatusLabel tone="ok">Pose valid</StatusLabel>
-            ) : s.tagsSeen > 0 ? (
-              <StatusLabel tone="warn">Pose rejected</StatusLabel>
-            ) : (
-              <StatusLabel tone="neutral">No tags, no pose</StatusLabel>
-            )
-          ) : (
-            <StatusLabel tone="bad">{s.connected ? 'Not streaming' : 'Disconnected'}</StatusLabel>
+        <div className="cam-status">
+          <div className="cam-state" aria-label="Pose state">
+            <StatusLabel tone={state.tone}>{state.text}</StatusLabel>
+          </div>
+          <div className="cam-flags" aria-label="Camera state">
+            {s.calibrated ? <StatusLabel tone="ok">Calibrated</StatusLabel> : <StatusLabel tone="warn">Not calibrated</StatusLabel>}
+            {synced ? <StatusLabel tone="ok">Time synced</StatusLabel> : <StatusLabel tone="warn">Time not synced</StatusLabel>}
+            {recordingThis && <StatusLabel tone="rec">Recording</StatusLabel>}
+            {s.timestampSource === 'dequeue' && <StatusLabel tone="warn">Timestamps from dequeue</StatusLabel>}
+          </div>
+          {notes.length > 0 && (
+            <ul className="cam-notes">
+              {notes.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
           )}
-          {s.calibrated ? <StatusLabel tone="ok">Calibrated</StatusLabel> : <StatusLabel tone="warn">Not calibrated</StatusLabel>}
-          {synced ? <StatusLabel tone="ok">Time synced</StatusLabel> : <StatusLabel tone="warn">Time not synced</StatusLabel>}
-          {recordingThis && <StatusLabel tone="rec">Recording</StatusLabel>}
-          {s.timestampSource === 'dequeue' && <StatusLabel tone="warn">Timestamps from dequeue</StatusLabel>}
         </div>
         <div className="metrics">
           <div className="metric">
@@ -74,8 +90,8 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             <div className="cap">tags in view</div>
           </div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="small muted" style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <div className="latency">
+          <div className="small muted latency-head">
             <span>Latency, mid-exposure to robot</span>
             <span className="mono">p99 {fmtNum(s.latencyP99Ms, 1)} ms</span>
           </div>
@@ -94,14 +110,6 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             ))}
           </div>
         </div>
-        {(s.error || (s.warnings && s.warnings.length > 0)) && (
-          <ul className="small warn" style={{ margin: 0, paddingLeft: 18 }}>
-            {s.error && <li>{s.error}</li>}
-            {s.warnings?.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
-        )}
       </div>
     </section>
   );
@@ -147,7 +155,7 @@ export function TimeSyncRows({ status }: { status: Status }) {
         {nt.syncSource ? SYNC_SOURCE[nt.syncSource] : 'None'}
       </Kv>
       <Kv k="Round trip">{nt.timeSynced ? fmtUs(nt.rttUs) : '—'}</Kv>
-      <Kv k="Offset">{nt.timeSynced ? fmtSignedUs(nt.offsetUs) : '—'}</Kv>
+      <Kv k="Offset">{nt.timeSynced ? fmtOffset(nt.offsetUs) : '—'}</Kv>
       <Kv k="Jitter">{nt.timeSynced ? `±${fmtNum(nt.jitterUs, 0)} µs` : '—'}</Kv>
       <Kv k="Last sync">{nt.timeSynced ? fmtAgo(nt.lastSyncAgeMs) : 'never'}</Kv>
       <Kv k="Clock resets seen">{nt.syncSteps}</Kv>
@@ -179,24 +187,31 @@ function coreNames(n: number): string[] {
   return Array.from({ length: n }, (_, i) => `Core ${i}`);
 }
 
-function SystemCard({ status }: { status: Status | null }) {
-  if (!status) {
-    return (
-      <Card title="System">
-        <Loading />
-      </Card>
-    );
-  }
-  const sys = status.system;
-  const names = coreNames(sys.cpuLoad.length);
-  const bigFrom = sys.cpuLoad.length === 8 ? 4 : sys.cpuLoad.length;
+/** Mean and busiest core as a bar; the per-core list (up to 16 rows on real hardware) sits behind a disclosure. */
+export function CpuLoad({ load, freqMHz }: { load: number[]; freqMHz: number[] }) {
+  const names = coreNames(load.length);
+  const bigFrom = load.length === 8 ? 4 : load.length;
+  const pcts = load.map((l) => Math.round(Math.min(1, Math.max(0, l)) * 100));
+  const mean = pcts.length ? Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length) : 0;
+  const max = pcts.length ? Math.max(...pcts) : 0;
+  const busiest = names[pcts.indexOf(max)] ?? '';
   return (
-    <Card title="System">
-      <div className="cores" style={{ marginTop: 12 }}>
-        {sys.cpuLoad.map((l, i) => {
-          const pct = Math.round(Math.min(1, Math.max(0, l)) * 100);
-          return (
-            <div className="core" key={names[i]} title={sys.cpuFreqMHz[i] ? `${Math.round(sys.cpuFreqMHz[i]!)} MHz` : undefined}>
+    <div className="cpu">
+      <div className="cpu-head">
+        <span className="muted">CPU load</span>
+        <span className="mono">
+          mean {mean}% · max {max}%
+        </span>
+      </div>
+      <div className="bar tall" role="meter" aria-label="Mean CPU load" aria-valuemin={0} aria-valuemax={100} aria-valuenow={mean} aria-valuetext={`Mean ${mean} percent, busiest core ${busiest} at ${max} percent`}>
+        <div style={{ width: `${mean}%`, background: 'var(--core-big)' }} />
+        <span className="bar-tick" aria-hidden="true" style={{ left: `${max}%` }} />
+      </div>
+      <div className="small muted">Marker: busiest core, {busiest} at {max}%</div>
+      <Disclosure closedLabel="Show cores" openLabel="Hide cores">
+        <div className="cores">
+          {pcts.map((pct, i) => (
+            <div className="core" key={names[i]} title={freqMHz[i] ? `${Math.round(freqMHz[i]!)} MHz` : undefined}>
               <span className="muted">{names[i]}</span>
               <div className="bar" role="meter" aria-label={`${names[i]} load`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
                 <div style={{ width: `${pct}%`, background: i >= bigFrom ? 'var(--core-big)' : 'var(--core-little)' }} />
@@ -205,10 +220,26 @@ function SystemCard({ status }: { status: Status | null }) {
                 {pct}%
               </span>
             </div>
-          );
-        })}
-      </div>
-      <div style={{ marginTop: 12 }}>
+          ))}
+        </div>
+      </Disclosure>
+    </div>
+  );
+}
+
+function SystemCard({ status }: { status: Status | null }) {
+  if (!status) {
+    return (
+      <Card title="System" className="ov-system">
+        <Loading />
+      </Card>
+    );
+  }
+  const sys = status.system;
+  return (
+    <Card title="System" className="ov-system">
+      <CpuLoad load={sys.cpuLoad} freqMHz={sys.cpuFreqMHz} />
+      <div className="kv-block">
         <Kv k="Memory">
           {fmtMb(sys.memUsedMb)} / {fmtMb(sys.memTotalMb)}
         </Kv>
@@ -216,8 +247,8 @@ function SystemCard({ status }: { status: Status | null }) {
           {fmtMb(sys.diskFreeMb)} <span className="muted">of {fmtMb(sys.diskTotalMb)}</span>
         </Kv>
         <Kv k="CPU temperature">{sys.cpuTempC == null ? '—' : `${fmtNum(sys.cpuTempC, 0)} °C`}</Kv>
-        <Kv k="Throttling">
-          <span className={sys.throttled ? 'warn' : 'ok'}>{sys.throttled ? 'Throttled' : 'Not throttled'}</span>
+        <Kv k="Throttling" ui>
+          {sys.throttled ? <StatusLabel tone="warn">Throttled</StatusLabel> : 'Not throttled'}
         </Kv>
       </div>
     </Card>
@@ -242,16 +273,21 @@ export default function Overview() {
   };
   return (
     <>
-      <PageHead title="Overview" sub={cameras ? `Live status of ${configured.length === 1 ? 'the camera' : `${configured.length} cameras`} and the coprocessor` : 'Live status of the cameras and the coprocessor'}>
-        <Button variant="primary" busy={pending} onClick={toggle} disabled={!status}>
-          {rec?.active ? 'Stop recording' : 'Start recording'}
-        </Button>
-      </PageHead>
+      <PageHead
+        title="Overview"
+        sub={cameras ? `Live status of ${configured.length === 1 ? 'the camera' : `${configured.length} cameras`} and the coprocessor` : 'Live status of the cameras and the coprocessor'}
+        primary={
+          <Button variant="primary" busy={pending} onClick={toggle} disabled={!status}>
+            {rec?.active ? 'Stop recording' : 'Start recording'}
+          </Button>
+        }
+      />
       {recError && (
         <div style={{ marginBottom: 16 }}>
           <InlineError error={recError} />
         </div>
       )}
+      <RecordingBanner />
       {error && !cameras ? (
         <ErrorNotice title="Cannot load the cameras" error={error} onRetry={reload} />
       ) : !cameras && loading ? (
@@ -269,7 +305,7 @@ export default function Overview() {
           ))}
         </div>
       )}
-      <div className="cards-2" style={{ marginTop: 24 }}>
+      <div className="ov-grid">
         <PoseCard />
         <TimeSyncCard status={status} />
         <SystemCard status={status} />

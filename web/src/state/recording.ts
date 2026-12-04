@@ -3,6 +3,21 @@ import type { RecordingState } from '../api/types';
 import { useAction, useNow } from '../lib/hooks';
 import { useLive, useLiveStore } from './context';
 
+/** Camera nickname lookup from the live status (falls back to the id). */
+export function useCameraNames(): (id: string) => string {
+  const cams = useLive((s) => s.status?.cameras);
+  return (id) => cams?.find((c) => c.id === id)?.nickname || id;
+}
+
+/** Read-only view of the recording state with a ticking elapsed time; cheap enough for the app shell. */
+export function useRecordingTimer(): { rec: RecordingState | null; elapsed: number } {
+  const rec = useLive((s) => s.recording);
+  const at = useLive((s) => s.recordingAt);
+  const now = useNow(250, !!rec?.active);
+  const elapsed = rec?.active ? rec.durationS + Math.max(0, (now - at) / 1000) : (rec?.durationS ?? 0);
+  return { rec, elapsed };
+}
+
 export function useRecording() {
   const store = useLiveStore();
   const rec = useLive((s) => s.recording);

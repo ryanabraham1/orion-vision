@@ -4,6 +4,8 @@ import type { FieldLayout, LogLevel, LogLine, Settings } from '../api/types';
 import { fmtUptime } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { useLive, useLiveStore } from '../state/context';
+import { useUnsavedGuard } from '../lib/guard';
+import { DirtyBar } from '../ui/DirtyBar';
 import { ConfirmDialog } from '../ui/Modal';
 import { Button, Card, ErrorNotice, InlineError, Kv, Loading, PageHead, SelectField, Status, TextField } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
@@ -154,6 +156,7 @@ export default function SettingsPage() {
   const errors = form ? validateSettings(form) : {};
   const dirty = !!(base && form && JSON.stringify(toForm(base)) !== JSON.stringify(form));
   const valid = Object.keys(errors).length === 0;
+  useUnsavedGuard(dirty);
 
   const [save, saving] = useAction(async () => {
     if (!form) return;
@@ -220,21 +223,7 @@ export default function SettingsPage() {
 
   return (
     <>
-      <PageHead title="Settings" sub="Robot, device and software">
-        <Button variant="primary" onClick={() => save()} busy={saving.pending} disabled={!dirty || !valid || !form}>
-          Save changes
-        </Button>
-      </PageHead>
-      {saving.error && (
-        <div style={{ marginBottom: 16 }}>
-          <ErrorNotice title="Settings were not saved" error={saving.error} />
-        </div>
-      )}
-      {dirty && !saving.error && (
-        <div role="status" className="small" style={{ marginBottom: 16 }}>
-          You have unsaved changes.
-        </div>
-      )}
+      <PageHead title="Settings" sub="Robot, device and software" />
 
       {settings.error && !base ? (
         <ErrorNotice title="Cannot load the settings" error={settings.error} onRetry={settings.reload} />
@@ -291,9 +280,6 @@ export default function SettingsPage() {
                 }}
               />
             </Card>
-            <Card title="Time sync">
-              {status ? <TimeSyncRows status={status} /> : <Loading />}
-            </Card>
             <Card title="Network">
               <Kv k="Hostname">{status ? `${status.hostname}.local` : '—'}</Kv>
               <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
@@ -307,6 +293,9 @@ export default function SettingsPage() {
             <LogViewer />
           </div>
           <div className="stack-24" style={{ flex: '2 1 340px' }}>
+            <Card title="Time sync">
+              {status ? <TimeSyncRows status={status} /> : <Loading />}
+            </Card>
             <Card title="Settings and backup">
               <div className="row-item">
                 <div className="grow">
@@ -372,6 +361,10 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
+      <DirtyBar dirty={dirty} saving={saving.pending} error={dirty && saving.error ? errorMessage(saving.error) : undefined} problem={valid ? undefined : 'Fix the highlighted fields to save.'} onSave={() => save()} onDiscard={() => {
+          saving.clear();
+          if (base) setForm(toForm(base));
+        }} label="Unsaved settings" />
       {confirm && (
         <ConfirmDialog
           title={confirmText[confirm].title}

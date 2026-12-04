@@ -2,6 +2,8 @@ import type { CalibrationBoard, CalibrationSession } from '../api/types';
 
 export const MIN_VIEWS = 5;
 export const TARGET_VIEWS = 25;
+/** Share of the picture (in %) the board should have covered. */
+export const COVERAGE_TARGET = 85;
 
 export type Step = 1 | 2 | 3 | 4;
 

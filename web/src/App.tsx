@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
-import { ConnectionBanner, Sidebar } from './Layout';
+import { ConnectionBanner, LeaveGuard, Sidebar } from './Layout';
 import { useRoute } from './lib/route';
 import { LiveProvider } from './state/context';
 import type { LiveStore } from './state/live';
@@ -31,22 +31,26 @@ function Shell() {
       <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>
         Skip to content
       </a>
-      <ConnectionBanner />
+      <LeaveGuard />
       <div className="shell">
         <Sidebar page={route.page} />
-        <main id="main" ref={mainRef} tabIndex={-1} className="main" style={{ outline: 'none' }}>
-          <div className="main-inner">
-            <ErrorBoundary key={route.page + (route.id ?? '')}>
-              <Suspense fallback={<Loading />}>
-                {route.page === 'overview' && <Overview />}
-                {route.page === 'cameras' && <Cameras routeId={route.id} />}
-                {route.page === 'calibration' && <CalibrationPage routeId={route.id} />}
-                {route.page === 'recordings' && <Recordings />}
-                {route.page === 'settings' && <SettingsPage />}
-              </Suspense>
-            </ErrorBoundary>
-          </div>
-        </main>
+        <div className="content">
+          <ConnectionBanner />
+          <main id="main" ref={mainRef} tabIndex={-1} className="main" style={{ outline: 'none' }}>
+            <div className="main-inner">
+              <ErrorBoundary key={route.page + (route.id ?? '')}>
+                <Suspense fallback={<Loading />}>
+                  {route.page === 'overview' && <Overview />}
+                  {route.page === 'cameras' && <Cameras routeId={route.id} />}
+                  {route.page === 'calibration' && <CalibrationPage routeId={route.id} />}
+                  {route.page === 'recordings' && <Recordings />}
+                  {route.page === 'settings' && <SettingsPage />}
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          </main>
+          <div id="dirty-slot" className="dirty-slot" />
+        </div>
       </div>
     </>
   );

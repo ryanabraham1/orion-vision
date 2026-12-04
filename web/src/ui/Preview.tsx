@@ -168,6 +168,7 @@ export function TagOverlay({ camera, showDistance }: { camera: string; showDista
       ctx.lineJoin = 'round';
       ctx.font = '600 11px "Geist Mono", ui-monospace, monospace';
       ctx.textBaseline = 'middle';
+      const placed: { x: number; y: number; w: number }[] = [];
       for (const t of latest.tags) {
         if (t.corners.length < 4) continue;
         ctx.strokeStyle = stroke;
@@ -189,7 +190,11 @@ export function TagOverlay({ camera, showDistance }: { camera: string; showDista
           left = Math.min(left, x);
         }
         const lx = Math.max(2, Math.min(w - tw - 2, r.x + left * r.scale - 1));
-        const ly = Math.max(2, r.y + top * r.scale - 22);
+        let ly = Math.max(2, r.y + top * r.scale - 22);
+        // Two tags close together must not draw their labels over each other ("ID ID 32"): stack the later one below.
+        for (let tries = 0; tries < 8 && placed.some((p) => Math.abs(p.y - ly) < 20 && lx < p.x + p.w + 2 && p.x < lx + tw + 2); tries++) ly += 20;
+        ly = Math.min(ly, h - 20);
+        placed.push({ x: lx, y: ly, w: tw });
         ctx.fillStyle = stroke;
         ctx.beginPath();
         ctx.roundRect(lx, ly, tw, 18, 4);

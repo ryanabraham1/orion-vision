@@ -16,7 +16,7 @@ export type EventStreamOptions = {
   onState: (info: StreamInfo) => void;
   /** Injectable for tests. */
   EventSourceCtor?: typeof EventSource;
-  /** No message for this long (the daemon sends `status` at 4 Hz) => the connection is dead. */
+  /** No message for this long (the daemon sends `status` at 4 Hz, so 3 s is 12 missed beats) => the connection is dead. */
   staleMs?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
@@ -38,7 +38,7 @@ export function backoffDelay(attempt: number, base = 1000, max = 10_000, random:
  */
 export function openEventStream(opts: EventStreamOptions): { close: () => void; reconnectNow: () => void } {
   const ES = opts.EventSourceCtor ?? globalThis.EventSource;
-  const staleMs = opts.staleMs ?? 6000;
+  const staleMs = opts.staleMs ?? 3000;
   let es: EventSource | null = null;
   let attempt = 0;
   let closed = false;
@@ -122,7 +122,14 @@ export function openEventStream(opts: EventStreamOptions): { close: () => void; 
   watchdog = setInterval(() => {
     if (closed || !es || !live) return;
     if (Date.now() - lastMsg > staleMs) scheduleRetry();
-  }, 1000);
+  }, 500);
+
+  // The browser knows the network is gone before any timeout does (phones leaving Wi-Fi, airplane mode).
+  const onOffline = () => {
+    if (closed || !es || !live) return;
+    scheduleRetry();
+  };
+  globalThis.addEventListener?.('offline', onOffline);
 
   const onOnline = () => {
     if (closed || live) return;
@@ -140,6 +147,7 @@ export function openEventStream(opts: EventStreamOptions): { close: () => void; 
       if (retryTimer) clearTimeout(retryTimer);
       if (watchdog) clearInterval(watchdog);
       globalThis.removeEventListener?.('online', onOnline);
+      globalThis.removeEventListener?.('offline', onOffline);
     },
     reconnectNow() {
       if (closed) return;

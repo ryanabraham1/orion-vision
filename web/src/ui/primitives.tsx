@@ -1,5 +1,6 @@
-import { useId, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { errorMessage } from '../api/client';
+import { IconChevron } from './icons';
 
 type Tone = 'ok' | 'warn' | 'bad' | 'rec' | 'neutral';
 
@@ -72,15 +73,43 @@ export function Kv({ k, children, ui }: { k: ReactNode; children: ReactNode; ui?
   );
 }
 
-export function PageHead({ title, sub, children }: { title: ReactNode; sub?: ReactNode; children?: ReactNode }) {
+/**
+ * Page title row. `primary` is the page's one main action: it stays in the title row on phones,
+ * while `children` (secondary actions) drop to their own row below.
+ */
+export function PageHead({ title, sub, children, primary }: { title: ReactNode; sub?: ReactNode; children?: ReactNode; primary?: ReactNode }) {
   return (
     <header className="page-head">
-      <div>
+      <div className="ph-title">
         <h1>{title}</h1>
         {sub && <div className="sub">{sub}</div>}
       </div>
-      {children && <div className="page-actions">{children}</div>}
+      {(children || primary) && (
+        <div className="page-actions">
+          {children && <div className="ph-secondary">{children}</div>}
+          {primary && <div className="ph-primary">{primary}</div>}
+        </div>
+      )}
     </header>
+  );
+}
+
+/** Show/hide block with a real button (aria-expanded). Closed content is not rendered. */
+export function Disclosure({ label, closedLabel, openLabel, children, className = '' }: { label?: ReactNode; closedLabel?: ReactNode; openLabel?: ReactNode; children: ReactNode; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className={`disclosure ${className}`}>
+      <button type="button" className="disclosure-btn" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+        <IconChevron open={open} />
+        <span>{open ? (openLabel ?? label) : (closedLabel ?? label)}</span>
+      </button>
+      {open && (
+        <div id={id} className="disclosure-body">
+          {children}
+        </div>
+      )}
+    </div>
   );
 }
 

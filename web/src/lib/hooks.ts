@@ -114,3 +114,18 @@ export function useDocumentTitle(title: string) {
     document.title = title ? `${title} · Hyperion` : 'Hyperion Vision';
   }, [title]);
 }
+
+/** Tracks a CSS media query. Without matchMedia (tests) it is false. */
+export function useMedia(query: string): boolean {
+  const get = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
+  const [matches, setMatches] = useState(get);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(query);
+    const f = () => setMatches(mq.matches);
+    f();
+    mq.addEventListener('change', f);
+    return () => mq.removeEventListener('change', f);
+  }, [query]);
+  return matches;
+}

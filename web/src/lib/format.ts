@@ -20,6 +20,16 @@ export function fmtSignedUs(us: number): string {
   return `${us < 0 ? '−' : '+'}${groupDigits(us)}${NBSP}µs`;
 }
 
+/** Clock offset in the unit that reads best: 1284019337 µs -> "+1284.019 s", 12345 -> "+12.345 ms", 850 -> "+850 µs". */
+export function fmtOffset(us: number | null | undefined): string {
+  if (us === null || us === undefined || !Number.isFinite(us)) return '—';
+  const sign = us < 0 ? '−' : '+';
+  const a = Math.abs(us);
+  if (a >= 1_000_000) return `${sign}${(a / 1_000_000).toFixed(3)}${NBSP}s`;
+  if (a >= 1000) return `${sign}${(a / 1000).toFixed(3)}${NBSP}ms`;
+  return `${sign}${Math.round(a)}${NBSP}µs`;
+}
+
 export function fmtMs(ms: number | null | undefined, digits = 1): string {
   return `${fmtNum(ms, digits)}${NBSP}ms`;
 }

@@ -116,11 +116,11 @@ export function NumInput({ id, value, onChange, min, max, step = 'any', decimals
 
 // ---- rows in the "key … value" card style ----
 
-export function RowField({ label, children, error, hint }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode }) {
+export function RowField({ label, children, error, hint, stacked = false }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode; /** Label above a full-width control instead of beside a 112 px one. */ stacked?: boolean }) {
   const id = useId();
   const eid = `${id}-e`;
   return (
-    <div className="kv edit">
+    <div className={`kv edit ${stacked ? 'stacked' : ''}`}>
       <label htmlFor={id}>{label}</label>
       <span>{children({ id, describedBy: error ? eid : undefined })}</span>
       {hint && !error && <span className="row-note muted">{hint}</span>}
@@ -142,9 +142,9 @@ export function RowNum({ label, hint, ...p }: { label: ReactNode; hint?: ReactNo
   );
 }
 
-export function RowSelect({ label, value, onChange, options, disabled }: { label: ReactNode; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; disabled?: boolean }) {
+export function RowSelect({ label, value, onChange, options, disabled, hint }: { label: ReactNode; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; disabled?: boolean; hint?: ReactNode }) {
   return (
-    <RowField label={label}>
+    <RowField label={label} hint={hint}>
       {({ id }) => (
         <select id={id} className="select compact" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
           {options.map((o) => (
@@ -161,15 +161,21 @@ export function RowSelect({ label, value, onChange, options, disabled }: { label
 export function RowCheck({ label, checked, onChange, disabled }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <RowField label={label}>
-      {({ id }) => <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />}
+      {({ id }) => (
+        // The visible label is the row's <label htmlFor>; this one only enlarges the tap area to 44 px and adds no text.
+        // eslint-disable-next-line jsx-a11y/label-has-associated-control
+        <label className="hit">
+          <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        </label>
+      )}
     </RowField>
   );
 }
 
 export function RowText({ label, value, onChange, placeholder, error, hint }: { label: ReactNode; value: string; onChange: (v: string) => void; placeholder?: string; error?: string; hint?: ReactNode }) {
   return (
-    <RowField label={label} error={error} hint={hint}>
-      {({ id, describedBy }) => <input id={id} className="input mono compact" style={{ width: 160 }} value={value} placeholder={placeholder} aria-invalid={error ? true : undefined} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)} />}
+    <RowField label={label} error={error} hint={hint} stacked>
+      {({ id, describedBy }) => <input id={id} className="input mono" value={value} placeholder={placeholder} aria-invalid={error ? true : undefined} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)} />}
     </RowField>
   );
 }

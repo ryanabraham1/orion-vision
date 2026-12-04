@@ -107,17 +107,17 @@ describe('settings', () => {
   it('saves changed settings and reports success', async () => {
     const { daemon, user } = await setup({ hash: '#/settings' });
     const team = await screen.findByLabelText('Team number');
-    const save = screen.getByRole('button', { name: 'Save changes' });
-    expect(save).toBeDisabled();
+    expect(screen.queryByRole('group', { name: 'Unsaved settings' })).not.toBeInTheDocument(); // nothing to save yet
     await user.clear(team);
     await user.type(team, '254');
+    const save = await screen.findByRole('button', { name: 'Save changes' });
     expect(save).toBeEnabled();
     expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument();
     await user.click(save);
     await waitFor(() => expect(daemon.settings.teamNumber).toBe(254));
     expect(await screen.findByText('Settings saved')).toBeInTheDocument();
     expect(callsTo(daemon, 'PUT', '/settings')[0]!.body).toEqual({ teamNumber: 254, ntServer: null, hostname: 'hyperion-1', fieldLayout: '2026-welded' });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument());
   });
 
   it('blocks invalid input and surfaces server-side rejection', async () => {
@@ -126,7 +126,8 @@ describe('settings', () => {
     await user.clear(team);
     await user.type(team, 'abc');
     expect(screen.getByText(/Enter a team number from 1 to 25599/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Save changes' })).toBeDisabled();
+    expect(screen.getByText('Fix the highlighted fields to save.')).toBeInTheDocument();
     await user.clear(team);
     await user.type(team, '3256');
     const host = screen.getByLabelText('Device name');
@@ -135,7 +136,7 @@ describe('settings', () => {
     daemon.faults.push({ match: '/settings', method: 'PUT', once: true, res: { status: 507, json: { error: { code: 'storage', message: 'settings applied but NOT saved: read-only file system' } } } });
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Settings were not saved');
+    expect(alert).toHaveTextContent('Could not save');
     expect(alert).toHaveTextContent('read-only file system');
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled(); // still dirty: user can retry
   });
@@ -223,6 +224,7 @@ describe('camera setup', () => {
     const dist = await screen.findByLabelText('Max tag distance (m)');
     await user.clear(dist);
     await user.type(dist, '9'); // valid change: the save bar appears
+    await user.click(screen.getByRole('button', { name: /Advanced detection/ }));
     const threads = screen.getByLabelText('Detector threads');
     await user.clear(threads);
     await user.type(threads, '99');
@@ -251,7 +253,7 @@ describe('camera setup', () => {
     await user.type(name, 'left');
     await user.click(screen.getByRole('button', { name: 'Set up camera' }));
     await waitFor(() => expect(daemon.cams.find((c) => c.id === 'usb-0:1.4')!.config).toMatchObject({ enabled: true, nickname: 'left' }));
-    expect(await screen.findByLabelText('Detector threads')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Tag size (mm)')).toBeInTheDocument();
   });
 });
 
