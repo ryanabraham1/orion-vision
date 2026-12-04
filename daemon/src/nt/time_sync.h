@@ -97,7 +97,6 @@ class TimeSyncFilter {
   int64_t reject_since_ = 0;
   uint32_t rebaselines_ = 0;
   std::array<SyncSample, kStepConfirm> disagree_samples_{};
-  bool pending_step_ = false;   // window was reset because of a detected step
 };
 
 }  // namespace hyperion

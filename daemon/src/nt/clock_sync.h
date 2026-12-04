@@ -56,7 +56,6 @@ class ClockSync {
   int64_t udp_acquired_at_ = 0, nt_acquired_at_ = 0;
   int64_t last_udp_rx_ = 0;
   mutable int64_t last_offset_ = 0;
-  uint32_t extra_steps_ = 0;
 };
 
 /// UDP time-server client thread (port 5809 on the NT server host).

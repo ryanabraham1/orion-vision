@@ -2,6 +2,7 @@
 // square-target path, rewritten for fixed-size types so it never allocates.
 #include "pose/ippe.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 

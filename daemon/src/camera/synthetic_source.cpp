@@ -9,6 +9,8 @@
 // mid-exposure instant at t0 + k·period (CLOCK_MONOTONIC). Its "kernel" SOE stamp is
 // t_mid + exposure/2 + latency, and it is handed over at stamp + transfer. Ground truth (t0,
 // period, intrinsics, robot pose per loop index) is written to <data>/synthetic/<camera>.json.
+#include <unistd.h>
+
 #include <condition_variable>
 #include <cstring>
 #include <mutex>

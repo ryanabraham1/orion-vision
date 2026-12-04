@@ -1,5 +1,7 @@
 #include "pipeline/camera_pipeline.h"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
