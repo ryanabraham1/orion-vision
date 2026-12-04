@@ -51,7 +51,13 @@ struct StreamCfg {
   int scale = 2;
   int quality = 70;
   bool overlay = true;
+  std::string preset = "high";   // low | medium | high | full | custom (docs/API.md)
 };
+
+/// Values of a named preview preset; false for "custom" / unknown.
+bool stream_preset_values(const std::string& preset, double& max_fps, int& scale, int& quality);
+/// The preset whose values equal (max_fps, scale, quality), or "custom".
+std::string stream_preset_of(double max_fps, int scale, int quality);
 
 /// Temporal tag tracking (docs/API.md CameraConfig.tracking). Defaults are the detector
 /// library's (orion::TrackingConfig{}), so they follow it if it changes.
@@ -98,12 +104,21 @@ struct RecordingSettings {
   std::vector<std::string> cameras;
 };
 
+struct NetworkSettings {
+  std::string field_mode = "auto";                 // auto | on | off
+  double competition_budget_mbps = 4.0;
+  std::optional<double> home_budget_mbps;          // nullopt = unlimited
+  double sse_frame_hz = 10;
+  std::optional<double> nt_convenience_hz;         // nullopt = every frame, 0 = off
+};
+
 struct Settings {
   std::optional<int> team_number;
   std::optional<std::string> nt_server;
   std::string hostname = "orion";
   std::string field_layout = "2026-rebuilt-welded";
   RecordingSettings recording;
+  NetworkSettings network;
 };
 
 // JSON <-> struct. from_json validates strictly (types and ranges) and throws ConfigError with a

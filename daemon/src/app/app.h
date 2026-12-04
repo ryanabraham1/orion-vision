@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "config/config_store.h"
+#include "net/governor.h"
 #include "core/sysinfo.h"
 #include "nt/clock_sync.h"
 #include "nt/orion_nt.h"
@@ -106,6 +107,22 @@ class App {
   void set_test_candidates(std::optional<std::vector<discovery::Target>> c);
   std::shared_ptr<const FieldLayout> active_layout();
 
+  // ---- bandwidth (docs/API.md Settings.network / Status.network) ----
+  struct FieldModeState {
+    bool active = false;
+    std::string setting = "auto";
+    std::optional<bool> fms;
+    std::string reason;
+    std::optional<double> budget_bps;   // nullopt = unlimited
+  };
+  FieldModeState field_mode();
+  net::PreviewGovernor& governor() { return *governor_; }
+  /// Minimum interval between SSE `frame` events per camera and client.
+  int64_t sse_frame_period_us() const { return sse_frame_period_us_.load(); }
+  /// Fault injection: pretend the robot published fms_attached (nullopt = use NT).
+  void set_fms_override(std::optional<bool> v);
+  json network_json();
+
  private:
   void status_loop();
   void scan_devices();
@@ -138,6 +155,13 @@ class App {
   bool last_nt_record_ = false, last_enabled_ = false;
   std::string nt_target_;
   std::optional<std::vector<discovery::Target>> test_candidates_;   // fault injection only
+  std::unique_ptr<net::PreviewGovernor> governor_;
+  std::atomic<int64_t> sse_frame_period_us_{100'000};
+  std::mutex net_mu_;
+  NetworkSettings net_settings_;
+  std::optional<bool> fms_override_;
+  bool override_set_ = false;
+  bool last_field_active_ = false;
 };
 
 /// "10.TE.AM.2" for a team number (1..25599).

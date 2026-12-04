@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/threads.h"
 #include "core/time.h"
+#include "net/traffic.h"
 #include "orion/detector.h"
 #include "orion_version.h"
 
@@ -95,6 +96,8 @@ bool App::start(std::string& err) {
   nt_->on_link([this](const std::string& addr) { udp_->set_preferred(addr); });
   udp_->start();
   nt_->start();
+  governor_ = std::make_unique<net::PreviewGovernor>([this] { return field_mode().budget_bps; });
+  governor_->start();
   apply_settings();
   for (const auto& [id, cfg] : config_->cameras()) apply_camera(id);
   {
@@ -119,8 +122,107 @@ void App::stop() {
   }
   for (auto& [id, p] : pipes) p->stop();
   pipes.clear();
+  if (governor_) governor_->stop();
   if (udp_) udp_->stop();
   if (nt_) nt_->stop();
+}
+
+App::FieldModeState App::field_mode() {
+  FieldModeState f;
+  NetworkSettings ns;
+  bool ovr;
+  std::optional<bool> ov;
+  {
+    std::lock_guard lk(net_mu_);
+    ns = net_settings_;
+    ovr = override_set_;
+    ov = fms_override_;
+  }
+  f.setting = ns.field_mode;
+  f.fms = ovr ? ov : (hnt_ ? hnt_->fms_attached() : std::nullopt);
+  if (ns.field_mode == "on") {
+    f.active = true;
+    f.reason = "forced_on";
+  } else if (ns.field_mode == "off") {
+    f.reason = "forced_off";
+  } else if (!f.fms) {
+    f.reason = "no_fms_topic";
+  } else {
+    f.active = *f.fms;
+    f.reason = *f.fms ? "fms_attached" : "fms_not_attached";
+  }
+  if (f.active) f.budget_bps = ns.competition_budget_mbps * 1e6;
+  else if (ns.home_budget_mbps) f.budget_bps = *ns.home_budget_mbps * 1e6;
+  {
+    std::lock_guard lk(net_mu_);
+    if (f.active != last_field_active_) {
+      last_field_active_ = f.active;
+      log::info("field mode {} ({}): HTTP budget {}", f.active ? "ON" : "off", f.reason,
+                f.budget_bps ? std::to_string(*f.budget_bps / 1e6).substr(0, 4) + " Mbit/s" : std::string("unlimited"));
+    }
+  }
+  return f;
+}
+
+void App::set_fms_override(std::optional<bool> v) {
+  std::lock_guard lk(net_mu_);
+  override_set_ = v.has_value();
+  fms_override_ = v;
+}
+
+json App::network_json() {
+  const FieldModeState f = field_mode();
+  const auto t = net::Traffic::instance().snapshot();
+  auto mb = [&](net::Cat c) { return std::round(t.bps[size_t(c)] / 1e3) / 1e3; };
+  const double preview = mb(net::Cat::Preview), sse = mb(net::Cat::Sse), api = mb(net::Cat::Api);
+  auto info = governor_ ? governor_->info() : net::PreviewGovernor::Info{};
+  json streams = json::array();
+  int reduced = 0;
+  net::Level worst{1e9, 1, 100};
+  for (const auto& si : info.streams) {
+    if (!(si.effective == si.requested)) {
+      ++reduced;
+      worst.fps = std::min(worst.fps, si.effective.fps);
+      worst.scale = std::max(worst.scale, si.effective.scale);
+      worst.quality = std::min(worst.quality, si.effective.quality);
+    }
+    streams.push_back({{"camera", si.camera},
+                       {"client", si.client},
+                       {"loopback", !si.radio},
+                       {"requested", {{"fps", si.requested.fps}, {"scale", si.requested.scale}, {"quality", si.requested.quality}}},
+                       {"effective", {{"fps", si.effective.fps}, {"scale", si.effective.scale}, {"quality", si.effective.quality}}},
+                       {"mbps", std::round(si.bps / 1e3) / 1e3}});
+  }
+  json reason = nullptr;
+  if (info.limited && f.budget_bps) {
+    std::string r = "budget " + std::to_string(*f.budget_bps / 1e6).substr(0, 4) + " Mbit/s (" +
+                    (f.active ? "field mode: " + f.reason : std::string("home budget")) + "): " + std::to_string(reduced) +
+                    " preview" + (reduced == 1 ? "" : "s") + " reduced (down to " +
+                    std::to_string(worst.fps).substr(0, 3) + " fps / scale " + std::to_string(worst.scale) +
+                    " / quality " + std::to_string(worst.quality) + ")";
+    if (info.at_floor) r += "; at the floor: new previews are refused";
+    reason = r;
+  }
+  return {{"fieldMode", {{"active", f.active}, {"setting", f.setting}, {"fmsAttached", f.fms ? json(*f.fms) : json(nullptr)},
+                         {"reason", f.reason}}},
+          {"budgetMbps", f.budget_bps ? json(*f.budget_bps / 1e6) : json(nullptr)},
+          {"usage",
+           {{"windowS", net::Traffic::kWindowS},
+            {"totalMbps", std::round((preview + sse + api) * 1e3) / 1e3},
+            {"previewMbps", preview},
+            {"sseMbps", sse},
+            {"apiMbps", api},
+            {"loopbackMbps", mb(net::Cat::Loopback)},
+            {"ntMbps", mb(net::Cat::Nt)},
+            {"totalBytes",
+             {{"preview", t.total[size_t(net::Cat::Preview)]},
+              {"sse", t.total[size_t(net::Cat::Sse)]},
+              {"api", t.total[size_t(net::Cat::Api)]},
+              {"nt", t.total[size_t(net::Cat::Nt)]},
+              {"loopback", t.total[size_t(net::Cat::Loopback)]}}}}},
+          {"limited", info.limited && f.budget_bps.has_value()},
+          {"limitedReason", reason},
+          {"streams", streams}};
 }
 
 std::string App::nt_server_target() const { return nt_target_; }
@@ -179,6 +281,15 @@ void App::apply_settings(bool reload_layout) {
     for (const auto& t : targets) hosts.push_back(t.host);
     udp_->set_hosts(hosts, udp_port);
   }
+  {
+    std::lock_guard lk(net_mu_);
+    net_settings_ = s.network;
+  }
+  sse_frame_period_us_ = int64_t(1e6 / std::clamp(s.network.sse_frame_hz, 1.0, 30.0));
+  if (hnt_)
+    hnt_->set_convenience_period_us(!s.network.nt_convenience_hz ? 0
+                                    : *s.network.nt_convenience_hz <= 0 ? -1
+                                    : int64_t(1e6 / *s.network.nt_convenience_hz));
   recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality);
   std::string ln = s.field_layout.empty() ? FieldLayoutStore::kDefault : s.field_layout;
   {
@@ -419,6 +530,7 @@ json App::status_json() {
         {"network", net}}},
       {"cameras", cams},
       {"recording", api::recording_state(recorder_->state())},
+      {"network", network_json()},
   };
   api::sanitize_numbers(j);
   return j;

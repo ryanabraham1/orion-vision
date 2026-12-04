@@ -652,6 +652,7 @@ void CameraPipeline::process_loop() {
   bool gray_held = false;
   bool last_connected_pub = false;
   int64_t last_conn_pub = 0;
+  int64_t last_conv_pub = 0;
 
   while (!stop_) {
     PipeFrame pf;
@@ -798,8 +799,18 @@ void CameraPipeline::process_loop() {
     const bool nt_on = deps_.nt && P->have_topics;
     const bool slow_tick = now_pub - last_slow_pub > 200'000;
     if (slow_tick) last_slow_pub = now_pub;
+    // Convenience topics may be rate-limited / off (Settings.network.ntConvenienceHz); the
+    // observation topic is always sent every frame.
+    bool conv = false;
+    if (nt_on) {
+      const int64_t cp = deps_.nt->convenience_period_us();
+      conv = cp == 0 || (cp > 0 && now_pub - last_conv_pub >= cp);
+      if (conv) last_conv_pub = now_pub;
+    }
     if (nt_on) {
       batch.add_raw(P->topics.obs, ts_server, pkt.data(), pkt.size());
+    }
+    if (nt_on && conv) {
       if (robot.valid) {
         poses_buf.clear();
         append_pose3d_struct(poses_buf, robot.field_robot);
@@ -815,6 +826,8 @@ void CameraPipeline::process_loop() {
       batch.add_int_array(P->topics.tag_ids, ts_server, ids_buf.data(), ids_buf.size());
       batch.add_raw(P->topics.tag_poses, ts_server, poses_buf.data(), poses_buf.size());
       batch.add_string(P->topics.tracking_mode, ts_server, tracking_mode_name(tinfo.mode));
+    }
+    if (nt_on) {
       if (slow_tick) {
         batch.add_double(P->topics.fps, ts_server, proc_rate_.rate(now_pub));
         batch.add_double(P->topics.latency, ts_server, st_total_.count() ? st_total_.median() : 0.0);

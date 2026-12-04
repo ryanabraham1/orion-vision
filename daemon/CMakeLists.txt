@@ -106,6 +106,8 @@ add_library(oriond_core STATIC
   ${HD_SRC}/pose/pose_solver.cpp
   ${HD_SRC}/nt/msgpack.cpp
   ${HD_SRC}/nt/discovery.cpp
+  ${HD_SRC}/net/traffic.cpp
+  ${HD_SRC}/net/governor.cpp
   ${HD_SRC}/nt/websocket.cpp
   ${HD_SRC}/nt/time_sync.cpp
   ${HD_SRC}/nt/clock_sync.cpp

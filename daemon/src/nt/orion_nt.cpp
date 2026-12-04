@@ -134,6 +134,9 @@ void OrionNt::on_value(const std::string& topic, const NtValue& v) {
     enabled_ = v.b;
   } else if (topic == "/orion/control/record" && v.type == NtType::Boolean) {
     record_ = v.b;
+  } else if (topic == "/orion/robot/fms_attached" && v.type == NtType::Boolean) {
+    if (!fms_ || *fms_ != v.b) log::info("robot reports FMS {}", v.b ? "attached" : "not attached");
+    fms_ = v.b;
   } else if (topic == "/orion/robot/match" && v.type == NtType::String) {
     match_ = v.s.substr(0, 64);
   } else if (topic == "/orion/robot/alliance" && v.type == NtType::String) {
@@ -157,6 +160,12 @@ void OrionNt::on_value(const std::string& topic, const NtValue& v) {
     }
     log::warn("nt: ignoring malformed {}", topic);
   }
+}
+
+std::optional<bool> OrionNt::fms_attached() const {
+  std::lock_guard lk(mu_);
+  if (!nt_.connected()) return std::nullopt;
+  return fms_;
 }
 
 bool OrionNt::robot_enabled() const {

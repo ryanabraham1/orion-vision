@@ -139,6 +139,25 @@ TrackingConfig TrackingCfg::to_library() const {
   return t;
 }
 
+bool stream_preset_values(const std::string& preset, double& max_fps, int& scale, int& quality) {
+  if (preset == "low") max_fps = 10, scale = 4, quality = 50;
+  else if (preset == "medium") max_fps = 15, scale = 2, quality = 60;
+  else if (preset == "high") max_fps = 30, scale = 2, quality = 70;
+  else if (preset == "full") max_fps = 30, scale = 1, quality = 85;
+  else return false;
+  return true;
+}
+
+std::string stream_preset_of(double max_fps, int scale, int quality) {
+  for (const char* p : {"low", "medium", "high", "full"}) {
+    double f;
+    int sc, q;
+    stream_preset_values(p, f, sc, q);
+    if (f == max_fps && sc == scale && q == quality) return p;
+  }
+  return "custom";
+}
+
 json to_json(const TrackingCfg& t) {
   return {{"enabled", t.enabled},
           {"fullScanInterval", t.full_scan_interval},
@@ -180,7 +199,7 @@ json to_json(const CameraConfig& c) {
         {"maxAmbiguity", p.max_ambiguity}, {"maxTagDistanceM", p.max_tag_distance_m}}},
       {"stream",
        {{"maxFps", c.stream.max_fps}, {"scale", c.stream.scale}, {"quality", c.stream.quality},
-        {"overlay", c.stream.overlay}}},
+        {"overlay", c.stream.overlay}, {"preset", c.stream.preset}}},
       {"tracking", to_json(c.tracking)},
   };
 }
@@ -247,6 +266,12 @@ CameraConfig camera_config_from_json(const json& j) {
     c.stream.scale = integer(*s, "scale", c.stream.scale, 1, 8, ctx);
     c.stream.quality = integer(*s, "quality", c.stream.quality, 10, 100, ctx);
     c.stream.overlay = boolean(*s, "overlay", c.stream.overlay, ctx);
+    // A named preset sets the three limits; otherwise the preset follows the values. (The PUT
+    // handler turns a patch that edits maxFps / scale / quality into "custom".)
+    c.stream.preset = str(*s, "preset", stream_preset_of(c.stream.max_fps, c.stream.scale, c.stream.quality), 16, ctx);
+    if (c.stream.preset != "custom" &&
+        !stream_preset_values(c.stream.preset, c.stream.max_fps, c.stream.scale, c.stream.quality))
+      bad("stream.preset", "must be low, medium, high, full or custom");
   }
   // Configs saved before tracking existed have no "tracking": the library defaults apply.
   if (const json* t = get(j, "tracking")) {
@@ -278,6 +303,12 @@ json to_json(const Settings& s) {
       {"recording",
        {{"autoRecordOnEnable", r.auto_record_on_enable}, {"maxDiskUseMb", r.max_disk_use_mb},
         {"reserveFreeMb", r.reserve_free_mb}, {"rawJpegQuality", r.raw_jpeg_quality}, {"cameras", r.cameras}}},
+      {"network",
+       {{"fieldMode", s.network.field_mode},
+        {"competitionBudgetMbps", s.network.competition_budget_mbps},
+        {"homeBudgetMbps", s.network.home_budget_mbps ? json(*s.network.home_budget_mbps) : json(nullptr)},
+        {"sseFrameHz", s.network.sse_frame_hz},
+        {"ntConvenienceHz", s.network.nt_convenience_hz ? json(*s.network.nt_convenience_hz) : json(nullptr)}}},
   };
 }
 
@@ -325,6 +356,24 @@ Settings settings_from_json(const json& j) {
         if (!c.is_string() || !valid_camera_id(c.get<std::string>())) bad("recording.cameras", "bad camera id");
         o.cameras.push_back(c.get<std::string>());
       }
+    }
+  }
+  if (const json* n = get(j, "network")) {
+    require_object(*n, "network.");
+    const std::string ctx = "network.";
+    auto& o = s.network;
+    o.field_mode = str(*n, "fieldMode", o.field_mode, 8, ctx);
+    if (o.field_mode != "auto" && o.field_mode != "on" && o.field_mode != "off")
+      bad("network.fieldMode", "must be auto, on or off");
+    o.competition_budget_mbps = num(*n, "competitionBudgetMbps", o.competition_budget_mbps, 0.5, 100, ctx);
+    if (const json* h = get(*n, "homeBudgetMbps")) {
+      if (h->is_null()) o.home_budget_mbps.reset();
+      else o.home_budget_mbps = num(*n, "homeBudgetMbps", 0, 0.5, 1000, ctx);
+    }
+    o.sse_frame_hz = num(*n, "sseFrameHz", o.sse_frame_hz, 1, 30, ctx);
+    if (const json* h = get(*n, "ntConvenienceHz")) {
+      if (h->is_null()) o.nt_convenience_hz.reset();
+      else o.nt_convenience_hz = num(*n, "ntConvenienceHz", 0, 0, 120, ctx);
     }
   }
   return s;

@@ -24,7 +24,7 @@ If the daemon needs to change this contract it must update this file in the same
 | event | rate | data |
 |---|---|---|
 | `status` | 4 Hz | the same object as `GET /status` |
-| `frame` | ≤ 30 Hz per camera (decimated from the real rate) | `FrameResult` |
+| `frame` | ≤ `Settings.network.sseFrameHz` per camera (default 10 Hz; latest wins, decimated from the real rate) | `FrameResult` |
 | `calibration` | on change | `CalibrationSession` |
 | `recording` | on change + 1 Hz while recording | `RecordingState` |
 | `log` | as they happen | `{ "tsMs": number, "level": "debug"|"info"|"warn"|"error", "msg": string }` |

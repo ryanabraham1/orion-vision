@@ -50,6 +50,12 @@ class OrionNt {
   std::string match() const;
   std::string alliance() const;
   std::vector<int> allowed_tag_ids() const;
+  /// /orion/robot/fms_attached; nullopt = never published or NT down.
+  std::optional<bool> fms_attached() const;
+  /// Convenience topics (pose, tag_ids, tag_poses, tracking_mode): 0 = every frame, -1 = off,
+  /// else minimum interval in µs (Settings.network.ntConvenienceHz).
+  void set_convenience_period_us(int64_t p) { conv_period_us_ = p; }
+  int64_t convenience_period_us() const { return conv_period_us_.load(); }
   std::optional<Pose3> robot_to_camera_override(const std::string& nickname) const;
 
   /// Send a batch of values on the underlying client (false if not connected).
@@ -77,6 +83,8 @@ class OrionNt {
   std::string version_;
   int64_t heartbeat_ = 0;
   std::atomic<uint64_t> heading_samples_{0};
+  std::optional<bool> fms_;   // guarded by mu_
+  std::atomic<int64_t> conv_period_us_{0};
 };
 
 }  // namespace orion

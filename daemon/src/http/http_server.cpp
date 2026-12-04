@@ -19,6 +19,7 @@
 #include "app/json_api.h"
 #include "camera/fault.h"
 #include "core/fault_hooks.h"
+#include "net/traffic.h"
 #include "nt/discovery.h"
 #include "core/fs.h"
 #include "core/log.h"
@@ -236,6 +237,13 @@ bool HttpServer::start(const std::string& bind, int port, std::string& err) {
     ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     ::fcntl(sock, F_SETFD, FD_CLOEXEC);
   });
+  // Plain responses (JSON, dashboard files, snapshots): body + headers, counted once written.
+  // Streaming providers (previews, SSE, downloads) count their own writes.
+  svr_->set_logger([](const Request& req, const Response& res) {
+    size_t n = res.body.size() + 17 + res.reason.size();
+    for (const auto& [k, v] : res.headers) n += k.size() + v.size() + 4;
+    net::Traffic::instance().add(net::cat_for(req.remote_addr, net::Cat::Api), n);
+  });
   svr_->set_exception_handler([](const Request&, Response& res, std::exception_ptr ep) {
     std::string msg = "internal error";
     try {
@@ -431,6 +439,11 @@ void HttpServer::routes() {
       }
     }
     deep_merge(cur, patch);
+    // Editing maxFps / scale / quality without naming a preset: the preset follows the values
+    // ("custom" unless they equal a named one). Naming a preset sets the values.
+    if (const auto ps = patch.find("stream"); ps != patch.end() && ps->is_object() && !ps->contains("preset") &&
+        (ps->contains("maxFps") || ps->contains("scale") || ps->contains("quality")) && cur["stream"].is_object())
+      cur["stream"].erase("preset");
     CameraConfig nc;
     try {
       nc = camera_config_from_json(cur);
@@ -518,8 +531,11 @@ void HttpServer::routes() {
     if (!p) return send_error(res, 404, "not_found", "unknown camera");
     if (streams_.load() >= kMaxStreams) return send_error(res, 503, "busy", "too many streaming clients");
     CameraConfig cfg = p->config();
+    const bool radio = net::is_radio_client(req.remote_addr);
     struct St {
       std::shared_ptr<CameraPipeline> p;
+      std::shared_ptr<net::PreviewGovernor::Stream> gs;
+      net::Cat cat = net::Cat::Preview;
       PreviewOptions opt;
       double fps;
       uint64_t seq = 0;
@@ -530,10 +546,28 @@ void HttpServer::routes() {
     };
     auto st = std::make_shared<St>();
     st->p = p;
-    st->opt.scale = int_param(req, "scale", cfg.stream.scale, 1, 8);
-    st->opt.quality = std::clamp(cfg.stream.quality, 10, 100);
     st->opt.overlay = int_param(req, "overlay", cfg.stream.overlay ? 1 : 0, 0, 1) == 1;
-    st->fps = std::clamp(double(int_param(req, "fps", int(cfg.stream.max_fps), 1, 60)), 1.0, std::max(1.0, cfg.stream.max_fps));
+    // Requested level. While a budget is in force, the camera's stream settings are upper bounds
+    // for radio clients; with no budget, a request may go up to full resolution / camera fps.
+    const auto fm = app.field_mode();
+    const auto ps = p->status();
+    const int fw = ps.mode ? ps.mode->width : cfg.mode.width, fh = ps.mode ? ps.mode->height : cfg.mode.height;
+    const double cam_fps = ps.mode ? ps.mode->fps : cfg.mode.fps;
+    net::Level want{double(int_param(req, "fps", int(cfg.stream.max_fps), 1, 120)),
+                    int_param(req, "scale", cfg.stream.scale, 1, 8), int_param(req, "quality", cfg.stream.quality, 10, 100)};
+    if (fm.budget_bps && radio) {
+      want.fps = std::min(want.fps, std::max(1.0, cfg.stream.max_fps));
+      want.scale = std::max(want.scale, cfg.stream.scale);
+      want.quality = std::min(want.quality, cfg.stream.quality);
+    }
+    want.fps = std::clamp(want.fps, 1.0, std::max(1.0, cam_fps));
+    std::string why;
+    st->gs = app.governor().open(cfg.nickname, req.remote_addr, radio, want, fw, fh, &why);
+    if (!st->gs) return send_error(res, 503, "bandwidth", why);
+    st->cat = radio ? net::Cat::Preview : net::Cat::Loopback;
+    st->fps = st->gs->fps.load();
+    st->opt.scale = st->gs->scale.load();
+    st->opt.quality = st->gs->quality.load();
     p->add_watcher();
     streams_.fetch_add(1);
     res.set_header("Cache-Control", "no-cache, no-store");
@@ -541,6 +575,10 @@ void HttpServer::routes() {
         "multipart/x-mixed-replace; boundary=orionframe",
         [this, st](size_t, DataSink& sink) {
           if (stopping_) return false;
+          // The governor may change fps / scale / quality at any time.
+          st->fps = std::max(0.5, st->gs->fps.load());
+          st->opt.scale = st->gs->scale.load();
+          st->opt.quality = st->gs->quality.load();
           const int64_t period = int64_t(1e6 / st->fps);
           const int64_t now = mono_us();
           if (now - st->last < period) usleep(useconds_t(std::min<int64_t>(period - (now - st->last), 200'000)));
@@ -560,10 +598,16 @@ void HttpServer::routes() {
                              std::to_string(st->jpg.size()) + "\r\n\r\n";
           if (!sink.write(head.data(), head.size())) return false;
           if (!sink.write(reinterpret_cast<const char*>(st->jpg.data()), st->jpg.size())) return false;
-          return sink.write("\r\n", 2);
+          if (!sink.write("\r\n", 2)) return false;
+          const size_t n = head.size() + st->jpg.size() + 2;
+          const int64_t t = mono_us();
+          net::Traffic::instance().add(st->cat, n, t);
+          app_.governor().on_frame(*st->gs, n, st->opt.scale, st->opt.quality, t);
+          return true;
         },
         [this, st](bool) {
           st->p->remove_watcher();
+          app_.governor().close(st->gs);
           streams_.fetch_sub(1);
         });
   });
@@ -857,13 +901,16 @@ void HttpServer::routes() {
       delete p;
     });
     res.set_header("Accept-Ranges", "bytes");
+    const net::Cat dl_cat = net::cat_for(req.remote_addr, net::Cat::Api);
     res.set_content_provider(
         size_t(st.st_size), file_mime(file),
-        [fdp](size_t offset, size_t length, DataSink& sink) {
+        [fdp, dl_cat](size_t offset, size_t length, DataSink& sink) {
           std::vector<char> buf(std::min<size_t>(length, 256 * 1024));
           ssize_t n = ::pread(*fdp, buf.data(), buf.size(), off_t(offset));
           if (n <= 0) return false;
-          return sink.write(buf.data(), size_t(n));
+          if (!sink.write(buf.data(), size_t(n))) return false;
+          net::Traffic::instance().add(dl_cat, size_t(n));
+          return true;
         },
         [fdp](bool) {});
   });
@@ -885,14 +932,17 @@ void HttpServer::routes() {
     if (total > 0xF0000000ull)
       return send_error(res, 413, "too_large", "recording exceeds 4 GB; download the files individually");
     res.set_header("Content-Disposition", "attachment; filename=\"" + id + ".zip\"");
-    res.set_chunked_content_provider("application/zip", [z](size_t, DataSink& sink) {
+    const net::Cat zip_cat = net::cat_for(req.remote_addr, net::Cat::Api);
+    res.set_chunked_content_provider("application/zip", [z, zip_cat](size_t, DataSink& sink) {
       std::string chunk, err;
       if (!z->next(chunk, err)) {
         if (!err.empty()) return false;
         sink.done();
         return true;
       }
-      return sink.write(chunk.data(), chunk.size());
+      if (!sink.write(chunk.data(), chunk.size())) return false;
+      net::Traffic::instance().add(zip_cat, chunk.size());
+      return true;
     });
   });
 
@@ -919,8 +969,10 @@ void HttpServer::routes() {
       int64_t last_write = 0;
       bool first = true;
       FrameResultData r;
+      net::Cat cat = net::Cat::Sse;
     };
     auto st = std::make_shared<St>();
+    st->cat = net::cat_for(req.remote_addr, net::Cat::Sse);
     st->seq = app.events().last_seq();
     st->log_seq = log::last_seq();
     if (req.has_param("cameras")) {
@@ -964,7 +1016,7 @@ void HttpServer::routes() {
             auto p = app_.pipeline(id);
             if (!p) continue;
             auto& fs_ = st->frames[id];
-            if (now - fs_.second < 33'000) continue;
+            if (now - fs_.second < app_.sse_frame_period_us()) continue;   // latest wins
             uint64_t sq = p->latest_result(st->r);
             if (sq == fs_.first || !st->r.valid) continue;
             fs_ = {sq, now};
@@ -973,6 +1025,7 @@ void HttpServer::routes() {
           if (out.empty() && now - st->last_write >= 10'000'000) out = ": ping\n\n";
           if (!out.empty()) {
             if (!sink.write(out.data(), out.size())) return false;
+            net::Traffic::instance().add(st->cat, out.size(), now);
             st->last_write = now;
           }
           (void)now0;
@@ -1097,6 +1150,21 @@ void HttpServer::routes() {
           }
           log::warn("FAULT INJECTION resolver: {}", r.dump());
         }
+        if (body.contains("network")) {
+          // {"network": {"fmsAttached": true|false|null, "treatLoopbackAsRadio": bool}}
+          const json& n = body["network"];
+          if (!n.is_object()) throw ConfigError("network must be an object");
+          if (n.contains("fmsAttached")) {
+            if (n["fmsAttached"].is_null()) app.set_fms_override(std::nullopt);
+            else if (n["fmsAttached"].is_boolean()) app.set_fms_override(n["fmsAttached"].get<bool>());
+            else throw ConfigError("network.fmsAttached must be a boolean or null");
+          }
+          if (n.contains("treatLoopbackAsRadio")) {
+            if (!n["treatLoopbackAsRadio"].is_boolean()) throw ConfigError("network.treatLoopbackAsRadio must be a boolean");
+            net::loopback_is_radio = n["treatLoopbackAsRadio"].get<bool>();
+          }
+          log::warn("FAULT INJECTION network: {}", n.dump());
+        }
         if (body.contains("camera")) {
           if (!body["camera"].is_string()) throw ConfigError("camera must be a string");
           std::string id = body["camera"];
@@ -1106,6 +1174,7 @@ void HttpServer::routes() {
           knobs.erase("clearAll");
           knobs.erase("nt");
           knobs.erase("resolver");
+          knobs.erase("network");
           FaultRegistry::instance().apply(id, knobs);
           log::warn("FAULT INJECTION on {}: {}", id, knobs.dump());
           send_json(res, FaultRegistry::instance().describe(id));

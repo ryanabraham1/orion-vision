@@ -1,5 +1,7 @@
 #include "nt/websocket.h"
 
+#include "net/traffic.h"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -321,6 +323,7 @@ bool WebSocketClient::flush_locked() {
     ssize_t n = ::send(fd_, out_.data(), out_.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
     if (n > 0) {
       out_.erase(out_.begin(), out_.begin() + n);
+      net::Traffic::instance().add(net::Cat::Nt, size_t(n));   // Status network.usage.ntMbps
       continue;
     }
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return true;
