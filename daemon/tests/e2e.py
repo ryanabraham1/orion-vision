@@ -131,6 +131,7 @@ def main():
         R.run("Recording: start/stop, MKV + sidecars, NT frame_index, Range, zip, delete", recording, d, nt, fidx_sub)
         R.run("API: export / import round trip", api_export_import, d)
         R.run("API: errors, 404s, reboot 403", api_errors, d)
+        R.run("Dashboard serving (embedded web/dist: bytes, MIME, cache headers, SPA fallback)", dashboard_serving, d)
         R.run("SSE: status / frame / log / recording / calibration events", check_sse, sse)
         sse.close()
         R.run("Config persistence across restart (SIGTERM exit 0, same data dir)", persistence, d)
@@ -574,6 +575,46 @@ def api_errors(d):
     r = requests_get(d, "/some/client/route")
     check(r.status_code == 200 and b"<html" in r.content.lower(), "SPA fallback")
     return "clean 4xx everywhere"
+
+
+def dashboard_serving(d):
+    """Every file of the dashboard embedded at CMake configure time is served byte-identical with the
+    right MIME type and cache policy; client routes fall back to index.html, missing files do not."""
+    import mimetypes  # noqa: PLC0415
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    dist = os.path.join(root, "web", "dist")
+    if not os.path.exists(os.path.join(dist, "index.html")):
+        dist = os.path.join(root, "daemon", "resources", "placeholder")
+    files = sorted(os.path.relpath(os.path.join(a, f), dist) for a, _, fs in os.walk(dist) for f in fs)
+    want_mime = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+                 ".woff2": "font/woff2", ".png": "image/png", ".json": "application/json", ".ico": "image/x-icon"}
+    for rel in files:
+        url = "/" + rel.replace(os.sep, "/")
+        r = requests_get(d, url)
+        with open(os.path.join(dist, rel), "rb") as f:
+            body = f.read()
+        check(r.status_code == 200 and r.content == body,
+              f"{url}: {r.status_code}, {len(r.content)} vs {len(body)} bytes — binary built before this web/dist? "
+              "re-run cmake and rebuild hyperiond")
+        ext = os.path.splitext(rel)[1]
+        if ext in want_mime:
+            check(r.headers["Content-Type"].startswith(want_mime[ext]), f"{url}: Content-Type {r.headers['Content-Type']}")
+        cc = r.headers.get("Cache-Control", "")
+        if rel.startswith("assets" + os.sep):
+            check("immutable" in cc and "max-age=31536000" in cc, f"{url}: Cache-Control {cc!r}")
+        else:
+            check(cc == "no-cache", f"{url}: Cache-Control {cc!r}")
+    index = open(os.path.join(dist, "index.html"), "rb").read()
+    for route in ("/", "/cameras/cam0", "/settings/network"):
+        r = requests_get(d, route)
+        check(r.status_code == 200 and r.content == index and r.headers["Content-Type"].startswith("text/html")
+              and r.headers.get("Cache-Control") == "no-cache", f"SPA route {route}")
+    for missing in ("/assets/nope-123.js", "/favicon-missing.png"):
+        r = requests_get(d, missing)
+        check(r.status_code == 404 and r.headers["Content-Type"].startswith("application/json"), f"{missing}: {r.status_code}")
+    r = requests_get(d, "/api/v1/nope")
+    check(r.status_code == 404 and r.json()["error"]["code"] == "not_found", "unknown API path -> JSON 404")
+    return f"{len(files)} files from {os.path.relpath(dist, root)} byte-identical; MIME, cache headers, SPA fallback OK"
 
 
 def requests_get(d, path):
