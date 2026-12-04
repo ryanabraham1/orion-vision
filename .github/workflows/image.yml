@@ -1,0 +1,156 @@
+name: image
+
+# Builds flashable SD-card images (orion-vision-<tag>-<board>.img.xz) for the Orange Pi 5 family.
+# See docs/IMAGE.md. Runs natively on an arm64 runner (no qemu): the base image is mounted,
+# packaging/image/customize.sh runs in a chroot, then packaging/image/verify-image.sh checks the result.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag whose orion-vision-<tag>-linux-arm64.tar.gz to install (empty = newest release, pre-releases included)"
+        type: string
+        default: ""
+      boards:
+        description: "Boards: comma-separated ids (orangepi5, orangepi5b, orangepi5plus, orangepi5pro, orangepi5max) or 'all'"
+        type: string
+        default: "orangepi5,orangepi5b"
+      attach_to_release:
+        description: "Also upload the images to that release as assets (default: workflow artifacts only)"
+        type: boolean
+        default: false
+  release:
+    types: [published]
+  # (During development this workflow also had a `push: branches: [image-build]` trigger so it could run
+  #  before it existed on the default branch. It is not needed any more.)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.p.outputs.tag }}
+      boards: ${{ steps.p.outputs.boards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.ref }}
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_BOARDS: ${{ inputs.boards }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-$INPUT_TAG}"
+          if [ -z "$tag" ]; then
+            tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')"
+          fi
+          [ -n "$tag" ] || { echo "::error::no release found"; exit 1; }
+          asset="orion-vision-${tag}-linux-arm64.tar.gz"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx "$asset" \
+            || { echo "::error::release $tag has no asset $asset"; exit 1; }
+          cfg=packaging/image/boards.json
+          want="${INPUT_BOARDS:-}"
+          if [ -z "$want" ]; then
+            boards="$(jq -c '[.boards[]|select(.default)|.id]' $cfg)"
+          elif [ "$want" = all ]; then
+            boards="$(jq -c '[.boards[].id]' $cfg)"
+          else
+            boards="$(jq -c --arg w "$want" '($w|split(",")|map(gsub(" ";""))) as $w | [.boards[].id|select(. as $i|$w|index($i))]' $cfg)"
+          fi
+          [ "$boards" != "[]" ] || { echo "::error::no known board in '$want'"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
+          echo "### Plan: release \`$tag\`, boards \`$boards\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build ${{ matrix.board }}
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJson(needs.plan.outputs.boards) }}
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      BOARD: ${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The image tooling comes from the default branch for release events (the tag may predate it);
+          # the Orion version that gets installed comes from the release asset, whatever this checkout is.
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.ref }}
+      - name: Runner disk before
+        run: df -h / /mnt | cat
+      - name: Install tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q gdisk jq xz-utils e2fsprogs
+      - name: Cache base image
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/orion-image
+          key: orion-base-${{ matrix.board }}-${{ hashFiles('packaging/image/boards.json') }}
+      - name: Download Orion release tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "orion-vision-${TAG}-linux-arm64.tar.gz" --dir build
+          ls -l build
+      - name: Build image
+        run: |
+          sudo ORION_IMAGE_CACHE="$HOME/.cache/orion-image" packaging/image/build-image.sh \
+            --board "$BOARD" --tag "$TAG" --tarball "build/orion-vision-${TAG}-linux-arm64.tar.gz" \
+            --workdir "$RUNNER_TEMP/image-work" --out "$PWD/build/out" --git-sha "$(git rev-parse HEAD)"
+          sudo chown -R "$(id -u):$(id -g)" build "$HOME/.cache/orion-image" || true
+      - name: Verification summary
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/image-work/verify-summary.md"
+          [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY" || echo "(no verification summary produced)" >> "$GITHUB_STEP_SUMMARY"
+          if [ -d build/out ]; then
+            { echo; echo '```'; ls -l build/out; echo; cat build/out/*.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-vision-${{ needs.plan.outputs.tag }}-${{ matrix.board }}
+          path: build/out/*
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    name: attach to release
+    needs: [plan, build]
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.attach_to_release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: orion-vision-*
+          merge-multiple: true
+          path: out
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          cd out
+          sha256sum -c ./*.sha256
+          for f in *.img.xz; do
+            [ "$(stat -c %s "$f")" -lt 2147483648 ] || { echo "::error::$f is 2 GiB or larger; GitHub rejects release assets that big"; exit 1; }
+          done
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.img.xz ./*.img.xz.sha256
+          ls -l

@@ -149,3 +149,11 @@ Architecture and contracts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 
 Orion's own code is not yet under a published licence. Third-party components and their licences
 are listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md).
+
+## Flashable SD-card image
+
+Instead of installing by hand, you can flash a ready-made image with Orion already installed
+(Orange Pi 5 and 5B): `orion-vision-<version>-<board>.img.xz` from the releases page, written with
+balenaEtcher or Raspberry Pi Imager. Then open `http://orion.local:5800`. Default login is
+`orion` / `orion` (change it). The images are built and checked by CI but have not been booted on a real
+Orange Pi yet. See [`docs/IMAGE.md`](docs/IMAGE.md).
