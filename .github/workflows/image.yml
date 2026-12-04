@@ -20,8 +20,8 @@ on:
         default: false
   release:
     types: [published]
-  push:
-    branches: [image-build]   # TEMPORARY-PUSH-TRIGGER
+  # (During development this workflow also had a `push: branches: [image-build]` trigger so it could run
+  #  before it existed on the default branch. It is not needed any more.)
 
 permissions:
   contents: read
@@ -132,7 +132,7 @@ jobs:
   publish:
     name: attach to release
     needs: [plan, build]
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.attach_to_release) || github.event_name == 'push'  # TEMPORARY-PUSH-TRIGGER
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.attach_to_release)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -152,6 +152,5 @@ jobs:
           for f in *.img.xz; do
             [ "$(stat -c %s "$f")" -lt 2147483648 ] || { echo "::error::$f is 2 GiB or larger; GitHub rejects release assets that big"; exit 1; }
           done
-          if [ "${{ github.event_name }}" = push ]; then echo "DRY RUN (push test)"; exit 0; fi  # TEMPORARY-PUSH-TRIGGER
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*.img.xz ./*.img.xz.sha256
           ls -l
