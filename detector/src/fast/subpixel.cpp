@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "detmath.h"
 #include "fast/fast_internal.h"
 
 namespace hyperion::detail::fast {
@@ -58,7 +59,7 @@ struct EdgeFit {
   double var_r(double x, double y) const {
     double t, u;
     to_frame(x, y, t, u);
-    const double g = -u * std::sin(a) - t * std::cos(a);  // dr/da; dr/dd = -1
+    const double g = -u * detmath::sin(a) - t * detmath::cos(a);  // dr/da; dr/dd = -1
     return var_d + g * g * var_a - 2 * g * cov_ad;
   }
   void to_frame(double x, double y, double& t, double& u) const {
@@ -70,10 +71,10 @@ struct EdgeFit {
   double r(double x, double y) const {
     double t, u;
     to_frame(x, y, t, u);
-    return u * std::cos(a) - t * std::sin(a) - d + k * t * t;
+    return u * detmath::cos(a) - t * detmath::sin(a) - d + k * t * t;
   }
   // u of the edge curve at position t (frame coordinates).
-  double u_at(double t) const { return (d + t * std::sin(a) - k * t * t) / std::cos(a); }
+  double u_at(double t) const { return (d + t * detmath::sin(a) - k * t * t) / detmath::cos(a); }
 };
 
 inline float bilinear(const Img& im, double x, double y) {
@@ -231,8 +232,8 @@ using BarSamples = SampleSet<kMaxBarSamples>;
 // Step model, params [a, d, ln s, lo, hi, k] (the first NA are active).
 template <int NA>
 void eval_edge(const EdgeSamples& S, const double* p, float scale, bool want_j, Eval& ev) {
-  const float c = static_cast<float>(std::cos(p[0])), sn = static_cast<float>(std::sin(p[0]));
-  const float inv_s = static_cast<float>(std::exp(-p[2]));
+  const float c = static_cast<float>(detmath::cos(p[0])), sn = static_cast<float>(detmath::sin(p[0]));
+  const float inv_s = static_cast<float>(detmath::exp(-p[2]));
   const float d = static_cast<float>(p[1]), k = static_cast<float>(p[5]);
   const float lo = static_cast<float>(p[3]), amp = static_cast<float>(p[4] - p[3]);
   const v4f vscale = splat(scale);
@@ -259,7 +260,7 @@ void eval_edge(const EdgeSamples& S, const double* p, float scale, bool want_j, 
 // > u3 + d3 (u grows towards the outside).
 //   I = hi - (hi - lo) * ( S((u1 + d1 - u)/s) * S((u - u2 - d2)/s) + S((u3 + d3 - u)/s) )
 void eval_bar(const BarSamples& S, const double* p, float scale, bool want_j, Eval& ev) {
-  const float inv_s = static_cast<float>(std::exp(-p[3]));
+  const float inv_s = static_cast<float>(detmath::exp(-p[3]));
   const float d1 = static_cast<float>(p[0]), d2 = static_cast<float>(p[1]), d3 = static_cast<float>(p[2]);
   const float hi = static_cast<float>(p[5]), amp = static_cast<float>(p[5] - p[4]);
   const v4f vscale = splat(scale);
@@ -331,7 +332,7 @@ double levmar(EvalFn&& eval, int n, double* p, int na, float scale, int iters, C
 }
 
 void fit_edge(const EdgeSamples& S, EdgeFit& f, bool with_bow, int iters) {
-  double p[kNP] = {f.a, f.d, std::log(f.s), f.lo, f.hi, with_bow ? f.k : 0.0};
+  double p[kNP] = {f.a, f.d, detmath::log(f.s), f.lo, f.hi, with_bow ? f.k : 0.0};
   Eval fin;
   const float scale = std::max(2.0f, 0.08f * static_cast<float>(std::fabs(p[4] - p[3])));
   levmar(
@@ -368,7 +369,7 @@ void fit_edge(const EdgeSamples& S, EdgeFit& f, bool with_bow, int iters) {
   }
   f.a = p[0];
   f.d = p[1];
-  f.s = std::exp(p[2]);
+  f.s = detmath::exp(p[2]);
   f.lo = p[3];
   f.hi = p[4];
   f.k = p[5];
@@ -449,13 +450,13 @@ bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2],
       for (int j = 0; j < 4; ++j) {
         double px, py;
         if (!project01(Hq, U[j][0], U[j][1], px, py)) return false;
-        const double d = std::hypot(px - c[k][0], py - c[k][1]);
+        const double d = detmath::hypot(px - c[k][0], py - c[k][1]);
         if (d < best) best = d, T[k][0] = U[j][0], T[k][1] = U[j][1];
       }
       if (best > 0.5) return false;
     }
   }
-  for (int k = 0; k < 4; ++k) side[k] = std::hypot(c[(k + 1) & 3][0] - c[k][0], c[(k + 1) & 3][1] - c[k][1]);
+  for (int k = 0; k < 4; ++k) side[k] = detmath::hypot(c[(k + 1) & 3][0] - c[k][0], c[(k + 1) & 3][1] - c[k][1]);
   double qx = 0, qy = 0;
   for (int k = 0; k < 4; ++k) qx += c[k][0] / 4, qy += c[k][1] / 4;
   thread_local EdgeSamples S;
@@ -490,7 +491,7 @@ bool fit_outer_edges(const Img& im, const FamilyInfo& fam, const double (*c)[2],
     double m[2];
     for (int e = 0; e < 2; ++e) {
       const int a = (k + e) & 3, b = e ? (k + 2) & 3 : (k + 3) & 3;  // corner, its other neighbour
-      const double sx = c[b][0] - c[a][0], sy = c[b][1] - c[a][1], sl = std::hypot(sx, sy);
+      const double sx = c[b][0] - c[a][0], sy = c[b][1] - c[a][1], sl = detmath::hypot(sx, sy);
       const double dir = e ? -1.0 : 1.0;  // this edge's direction away from corner a
       const double cs = dir * (sx * f.ex + sy * f.ey) / sl;
       const double sn = std::sqrt(std::max(1e-6, 1 - cs * cs));
@@ -550,7 +551,7 @@ bool corners_from_edges(const EdgeFit F[4], const double (*c)[2], double max_mov
     // Corner k lies on edge k-1 (c[k-1] -> c[k]) and edge k (c[k] -> c[k+1]).
     double x = c[k][0], y = c[k][1];
     if (!intersect(F[(k + 3) & 3], F[k], x, y)) return false;
-    if (std::hypot(x - c[k][0], y - c[k][1]) > max_move) return false;
+    if (detmath::hypot(x - c[k][0], y - c[k][1]) > max_move) return false;
     nc[k][0] = x;
     nc[k][1] = y;
   }
@@ -603,7 +604,7 @@ bool estimate_shrink(const Img& im, const FamilyInfo& fam, int id, const double 
       };
       double p0x, p0y, p1x, p1y, q0x, q0y;
       if (!pt(0, 0, p0x, p0y) || !pt(1, 0, p1x, p1y) || !pt(0, 1, q0x, q0y)) continue;
-      const double seg_px = std::hypot(p1x - p0x, p1y - p0y), cell_px = std::hypot(q0x - p0x, q0y - p0y);
+      const double seg_px = detmath::hypot(p1x - p0x, p1y - p0y), cell_px = detmath::hypot(q0x - p0x, q0y - p0y);
       if (cell_px < 3.0) return false;  // too small for a meaningful width measurement
       cell_min_px = std::min(cell_min_px, std::min(cell_px, seg_px));
       // Depth samples concentrated around the three edges (+-R px, <= 0.5 px apart); level
@@ -651,12 +652,12 @@ bool estimate_shrink(const Img& im, const FamilyInfo& fam, int id, const double 
     if (n < 24 || cl < 6 || ch < 6) continue;
     S.n = n;
     S.pad();
-    double p[kNP] = {0, 0, 0, std::log(std::max(0.3, f.s)), sl / cl, sh / ch};
+    double p[kNP] = {0, 0, 0, detmath::log(std::max(0.3, f.s)), sl / cl, sh / ch};
     if (!(p[5] - p[4] > 8)) continue;
     const float scale = std::max(2.0f, 0.08f * static_cast<float>(p[5] - p[4]));
     levmar([&](const double* q, float sc, bool wj, Eval& ev) { eval_bar(S, q, sc, wj, ev); }, n, p, 6, scale, 12, [](double* q) { q[3] = std::clamp(q[3], -3.0, 4.0); },
            [](const double* st) { return std::fabs(st[0]) + std::fabs(st[1]) + std::fabs(st[2]) < 1.5e-3; });
-    const double s = std::exp(p[3]);
+    const double s = detmath::exp(p[3]);
     // Features just beyond the sampled area (the quiet zone's outer edge, the third cell, the
     // neighbouring cells along the side) bleed in when the blur is wide relative to a cell.
     if (!(s > 0.05 && 1.8 * s < 0.5 * cell_min_px) || !(p[5] - p[4] > 8)) continue;
@@ -679,7 +680,7 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
   const double(*c)[2] = det.corners;
   double min_side = 1e300;
   for (int k = 0; k < 4; ++k)
-    min_side = std::min(min_side, std::hypot(c[(k + 1) & 3][0] - c[k][0], c[(k + 1) & 3][1] - c[k][1]));
+    min_side = std::min(min_side, detmath::hypot(c[(k + 1) & 3][0] - c[k][0], c[(k + 1) & 3][1] - c[k][1]));
   if (!(min_side >= 6.0)) return;
   EdgeFit F[4];
   if (!fit_outer_edges(im, fam, c, det.homography, F)) return;
@@ -714,7 +715,7 @@ void subpixel_refine_detection(const Img& im, const FamilyInfo& fam, Detection& 
       const double sk = have[k] ? shrink[k] : mean;
       ok = ok && std::fabs(sk) < lim;
       G[k] = F[k];
-      G[k].d += sk * std::cos(G[k].a);  // move the edge towards white by sk
+      G[k].d += sk * detmath::cos(G[k].a);  // move the edge towards white by sk
     }
     double sc[4][2], HS[9];
     if (ok && corners_from_edges(G, c, max_move + 2 * lim, sc) && homography_from_corners(sc, HS)) {

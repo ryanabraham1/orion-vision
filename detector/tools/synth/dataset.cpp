@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "hyperion/tag_family.h"
+#include "prng.h"
 
 namespace hyperion::synth {
 
@@ -24,12 +25,8 @@ const char* lens_name(Lens l) {
 
 namespace {
 
-using Rng = std::mt19937_64;
-
-double uni(Rng& r, double a, double b) { return std::uniform_real_distribution<double>(a, b)(r); }
-int uint_(Rng& r, int a, int b) { return std::uniform_int_distribution<int>(a, b)(r); }
-bool coin(Rng& r, double p) { return uni(r, 0, 1) < p; }
-double loguni(Rng& r, double a, double b) { return std::exp(uni(r, std::log(a), std::log(b))); }
+// Random draws: prng.h (portable). Every draw below is its own statement / declarator so the
+// order of draws is fixed (argument evaluation order is not).
 
 Camera make_camera(Lens lens, int w, int h) {
   Camera c;
@@ -56,7 +53,7 @@ Camera make_camera(Lens lens, int w, int h) {
 // Clutter: FRC-like structures (field elements, bumpers, numbers, lights, fences, other tags).
 
 std::vector<std::array<double, 2>> rot_rect(double cx, double cy, double w, double h, double ang) {
-  const double c = std::cos(ang), s = std::sin(ang);
+  const double c = detmath::cos(ang), s = detmath::sin(ang);
   std::vector<std::array<double, 2>> p;
   const double xs[4] = {-w / 2, w / 2, w / 2, -w / 2}, ys[4] = {-h / 2, -h / 2, h / 2, h / 2};
   for (int i = 0; i < 4; ++i) p.push_back({cx + c * xs[i] - s * ys[i], cy + s * xs[i] + c * ys[i]});
@@ -70,7 +67,7 @@ std::vector<std::array<double, 2>> rand_quad(Rng& r, double cx, double cy, doubl
   for (int i = 0; i < 4; ++i) {
     const double a = a0 + i * M_PI / 2 + uni(r, -0.25, 0.25);
     const double rr = size * 0.7 * uni(r, 0.75, 1.25);
-    p.push_back({cx + rr * std::cos(a), cy + rr * std::sin(a)});
+    p.push_back({cx + rr * detmath::cos(a), cy + rr * detmath::sin(a)});
   }
   return p;
 }
@@ -83,7 +80,8 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
     const float g = static_cast<float>(uni(r, 0.02, 0.95));
     switch (kind) {
       case 0: {  // filled rotated rectangle
-        fill_polygon(img, rot_rect(cx, cy, loguni(r, 4, 400), loguni(r, 4, 300), uni(r, 0, M_PI)), g);
+        const double rw = loguni(r, 4, 400), rh = loguni(r, 4, 300), ra = uni(r, 0, M_PI);
+        fill_polygon(img, rot_rect(cx, cy, rw, rh, ra), g);
         break;
       }
       case 1: {  // tag-like: dark quad with light surround (no code)
@@ -96,7 +94,8 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
         if (coin(r, 0.5)) {  // random blocks inside (fake bits)
           for (int k = 0; k < 8; ++k) {
             const double bx = cx + uni(r, -0.3, 0.3) * s, by = cy + uni(r, -0.3, 0.3) * s;
-            fill_polygon(img, rot_rect(bx, by, s * 0.12, s * 0.12, 0), static_cast<float>(uni(r, 0.6, 0.95)));
+            const float bg = static_cast<float>(uni(r, 0.6, 0.95));
+            fill_polygon(img, rot_rect(bx, by, s * 0.12, s * 0.12, 0), bg);
           }
         }
         break;
@@ -106,7 +105,7 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
         const int n = uint_(r, 3, 14);
         for (int k = 0; k < n; ++k) {
           const double off = (k - n / 2.0) * period;
-          fill_polygon(img, rot_rect(cx - std::sin(ang) * off, cy + std::cos(ang) * off, len, period * 0.5, ang),
+          fill_polygon(img, rot_rect(cx - detmath::sin(ang) * off, cy + detmath::cos(ang) * off, len, period * 0.5, ang),
                        (k & 1) ? g : static_cast<float>(1.0 - g));
         }
         break;
@@ -119,7 +118,7 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
           for (int b = 0; b < n; ++b) {
             if (checker && ((a + b) & 1)) continue;
             const double u = (a - n / 2.0) * cell, v = (b - n / 2.0) * cell;
-            const double px = cx + std::cos(ang) * u - std::sin(ang) * v, py = cy + std::sin(ang) * u + std::cos(ang) * v;
+            const double px = cx + detmath::cos(ang) * u - detmath::sin(ang) * v, py = cy + detmath::sin(ang) * u + detmath::cos(ang) * v;
             if (checker)
               fill_polygon(img, rot_rect(px, py, cell, cell, ang), g);
             else
@@ -134,12 +133,14 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
           for (int c = 0; c < chars; ++c) {
             if (coin(r, 0.15)) continue;
             const double bx = cx + c * gh * 0.8, by = cy + l * gh * 1.5;
-            fill_polygon(img, rot_rect(bx, by, gh * uni(r, 0.2, 0.6), gh * uni(r, 0.5, 1.0), 0), g);
+            const double gw = gh * uni(r, 0.2, 0.6), gv = gh * uni(r, 0.5, 1.0);
+            fill_polygon(img, rot_rect(bx, by, gw, gv, 0), g);
           }
         break;
       }
       case 5: {  // ellipse / round objects (game pieces)
-        fill_ellipse(img, cx, cy, loguni(r, 3, 120), loguni(r, 3, 120), uni(r, 0, M_PI), g);
+        const double ex = loguni(r, 3, 120), ey = loguni(r, 3, 120), ea = uni(r, 0, M_PI);
+        fill_ellipse(img, cx, cy, ex, ey, ea, g);
         break;
       }
       case 6: {  // random convex quad (looks like a quad candidate)
@@ -147,8 +148,12 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
         break;
       }
       case 7: {  // bright light (stage / field lights), saturating
-        fill_ellipse(img, cx, cy, loguni(r, 2, 30), loguni(r, 2, 30), uni(r, 0, M_PI), static_cast<float>(uni(r, 2, 6)));
-        add_gaussian_spot(img, cx, cy, uni(r, 5, 40), static_cast<float>(uni(r, 0.2, 1.0)));
+        const double ex = loguni(r, 2, 30), ey = loguni(r, 2, 30), ea = uni(r, 0, M_PI);
+        const float lv = static_cast<float>(uni(r, 2, 6));
+        fill_ellipse(img, cx, cy, ex, ey, ea, lv);
+        const double ss = uni(r, 5, 40);
+        const float sa = static_cast<float>(uni(r, 0.2, 1.0));
+        add_gaussian_spot(img, cx, cy, ss, sa);
         break;
       }
       case 8: {  // other-family tag (16h5 / 25h9) — must not be reported as 36h11
@@ -159,8 +164,10 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
         const double side = loguni(r, 15, 200);
         const double Z = cam.fx * t.size / side;
         double x, y;
-        if (!cam.unproject(uni(r, 0, w), uni(r, 0, h), x, y)) break;
-        t.pose = Pose::make(x * Z, y * Z, Z, uni(r, 0, 60), uni(r, 0, 360), uni(r, 0, 360));
+        const double pu = uni(r, 0, w), pv = uni(r, 0, h);
+        if (!cam.unproject(pu, pv, x, y)) break;
+        const double tilt = uni(r, 0, 60), phi = uni(r, 0, 360), roll = uni(r, 0, 360);
+        t.pose = Pose::make(x * Z, y * Z, Z, tilt, phi, roll);
         TagGT dummy;
         render_tag(img, cam, t, dummy, 8);
         break;
@@ -172,17 +179,20 @@ void add_clutter(ImageF& img, const Camera& cam, Rng& r, int count, bool frc_hea
           const auto& a = q[k];
           const auto& b = q[(k + 1) & 3];
           const double mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-          const double len = std::hypot(b[0] - a[0], b[1] - a[1]);
-          fill_polygon(img, rot_rect(mx, my, len + th, th, std::atan2(b[1] - a[1], b[0] - a[0])), g);
+          const double len = detmath::hypot(b[0] - a[0], b[1] - a[1]);
+          fill_polygon(img, rot_rect(mx, my, len + th, th, detmath::atan2(b[1] - a[1], b[0] - a[0])), g);
         }
         break;
       }
       default: {  // carpet-like texture blob: many tiny random squares
         const int n = uint_(r, 20, 120);
         const double rad = loguni(r, 20, 200);
-        for (int k = 0; k < n; ++k)
-          fill_polygon(img, rot_rect(cx + uni(r, -rad, rad), cy + uni(r, -rad, rad), uni(r, 1, 6), uni(r, 1, 6), uni(r, 0, M_PI)),
-                       static_cast<float>(uni(r, 0.05, 0.9)), 2);
+        for (int k = 0; k < n; ++k) {
+          const double qx = cx + uni(r, -rad, rad), qy = cy + uni(r, -rad, rad);
+          const double qw = uni(r, 1, 6), qh = uni(r, 1, 6), qa = uni(r, 0, M_PI);
+          const float qg = static_cast<float>(uni(r, 0.05, 0.9));
+          fill_polygon(img, rot_rect(qx, qy, qw, qh, qa), qg, 2);
+        }
         break;
       }
     }
@@ -196,8 +206,9 @@ void background(ImageF& img, Rng& r) {
   const int n = uint_(r, 2, 6);
   for (int i = 0; i < n; ++i) {
     const double cx = uni(r, 0, img.width), cy = uni(r, 0, img.height);
-    fill_polygon(img, rot_rect(cx, cy, uni(r, 200, 1600), uni(r, 100, 900), uni(r, 0, M_PI)),
-                 static_cast<float>(std::clamp(base + uni(r, -0.2, 0.2), 0.03, 0.95)), 2);
+    const double bw = uni(r, 200, 1600), bh = uni(r, 100, 900), ba = uni(r, 0, M_PI);
+    const float bg = static_cast<float>(std::clamp(base + uni(r, -0.2, 0.2), 0.03, 0.95));
+    fill_polygon(img, rot_rect(cx, cy, bw, bh, ba), bg, 2);
   }
 }
 
@@ -226,12 +237,14 @@ void place_tags(ImageF& img, const Camera& cam, Rng& r, int ntags, double smin, 
       const double tilt = (tmax > 0) ? std::sqrt(uni(r, 0, 1)) * tmax : 0.0;  // bias toward larger tilt
       const double Z = cam.fx * t.size / side;
       double u, v;
-      const double margin = allow_clipped && coin(r, 0.4) ? -0.3 * side : 0.7 * side + 4;
+      const bool clipped = allow_clipped && coin(r, 0.4);
+      const double margin = clipped ? -0.3 * side : 0.7 * side + 4;
       u = uni(r, margin, w - margin);
       v = uni(r, margin, h - margin);
       double x, y;
       if (!cam.unproject(u, v, x, y)) continue;
-      t.pose = Pose::make(x * Z, y * Z, Z, tilt, uni(r, 0, 360), uni(r, 0, 360));
+      const double phi = uni(r, 0, 360), roll = uni(r, 0, 360);
+      t.pose = Pose::make(x * Z, y * Z, Z, tilt, phi, roll);
       // Compute GT without rendering first to check overlap/visibility.
       ImageF scratch;  // not used for drawing
       TagGT g;
@@ -280,7 +293,10 @@ void degrade_and_quantize(ImageF& f, const FrameMeta& meta, Rng& r, Gray8& out, 
       gaussian_blur(f, uni(r, 0.7, 2.2));
       break;
     case Scenario::Motion:
-      motion_blur(f, uni(r, 2, 9), uni(r, 0, 180));
+    {
+      const double len = uni(r, 2, 9), ang = uni(r, 0, 180);
+      motion_blur(f, len, ang);
+    }
       break;
     case Scenario::LowExposure:
       gain = uni(r, 0.12, 0.3);
@@ -298,7 +314,7 @@ void degrade_and_quantize(ImageF& f, const FrameMeta& meta, Rng& r, Gray8& out, 
       break;
     case Scenario::Lighting: {
       const double ang = uni(r, 0, 2 * M_PI), lo = uni(r, 0.25, 0.6);
-      const double c = std::cos(ang), s = std::sin(ang), diag = std::hypot(f.width, f.height);
+      const double c = detmath::cos(ang), s = detmath::sin(ang), diag = detmath::hypot(f.width, f.height);
       for (int y = 0; y < f.height; ++y)
         for (int x = 0; x < f.width; ++x) {
           const double t = 0.5 + (c * (x - f.width / 2.0) + s * (y - f.height / 2.0)) / diag;
@@ -312,7 +328,9 @@ void degrade_and_quantize(ImageF& f, const FrameMeta& meta, Rng& r, Gray8& out, 
           cx = (g.corners[0][0] + g.corners[2][0]) / 2 + uni(r, -0.3, 0.3) * g.side_px;
           cy = (g.corners[0][1] + g.corners[2][1]) / 2 + uni(r, -0.3, 0.3) * g.side_px;
         }
-        add_gaussian_spot(f, cx, cy, loguni(r, 3, 40), static_cast<float>(uni(r, 0.3, 1.6)));
+        const double ss = loguni(r, 3, 40);
+        const float sa = static_cast<float>(uni(r, 0.3, 1.6));
+        add_gaussian_spot(f, cx, cy, ss, sa);
       }
       break;
     }
@@ -331,8 +349,9 @@ void occlude(ImageF& f, Rng& r, std::vector<TagGT>& gts) {
     const int k = uint_(r, 0, 3);
     const double cx = g.corners[k][0], cy = g.corners[k][1];
     const double s = g.side_px * uni(r, 0.15, 0.5);
-    fill_polygon(f, rot_rect(cx, cy, s * uni(r, 0.8, 2.0), s * uni(r, 0.8, 2.0), uni(r, 0, M_PI)),
-                 static_cast<float>(uni(r, 0.05, 0.9)));
+    const double ow = s * uni(r, 0.8, 2.0), oh = s * uni(r, 0.8, 2.0), oa = uni(r, 0, M_PI);
+    const float og = static_cast<float>(uni(r, 0.05, 0.9));
+    fill_polygon(f, rot_rect(cx, cy, ow, oh, oa), og);
     g.occluded = true;
   }
 }
@@ -352,7 +371,8 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out) {
   ImageF f(m.width, m.height);
   background(f, r);
   const bool heavy = m.scenario == Scenario::Clutter;
-  add_clutter(f, cam, r, heavy ? uint_(r, 60, 160) : uint_(r, 4, 20), heavy);
+  const int nclutter = heavy ? uint_(r, 60, 160) : uint_(r, 4, 20);
+  add_clutter(f, cam, r, nclutter, heavy);
   out.gt.clear();
   // Size classes cycle per frame so every size bucket is populated evenly.
   const int sclass = (index / static_cast<int>(Scenario::Count)) % 4;
@@ -383,19 +403,22 @@ bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, in
   out.gt.clear();
   if (scene == "typical") {
     m.scenario = Scenario::Clean;
-    add_clutter(f, cam, r, uint_(r, 15, 30), false);
-    place_tags(f, cam, r, uint_(r, 3, 5), 25, 220, 60, false, out.gt);
+    { const int nc = uint_(r, 15, 30); add_clutter(f, cam, r, nc, false); }
+    const int nt = uint_(r, 3, 5);
+    place_tags(f, cam, r, nt, 25, 220, 60, false, out.gt);
   } else if (scene == "clutter") {
     m.scenario = Scenario::Clutter;
-    add_clutter(f, cam, r, uint_(r, 120, 200), true);
-    place_tags(f, cam, r, uint_(r, 6, 8), 15, 200, 70, false, out.gt);
+    const int nc = uint_(r, 120, 200);
+    add_clutter(f, cam, r, nc, true);
+    const int nt = uint_(r, 6, 8);
+    place_tags(f, cam, r, nt, 15, 200, 70, false, out.gt);
   } else if (scene == "far") {
     m.scenario = Scenario::Clean;
-    add_clutter(f, cam, r, uint_(r, 15, 30), false);
+    { const int nc = uint_(r, 15, 30); add_clutter(f, cam, r, nc, false); }
     place_tags(f, cam, r, 8, 9, 22, 50, false, out.gt);
   } else if (scene == "empty") {
     m.scenario = Scenario::Clean;
-    add_clutter(f, cam, r, uint_(r, 15, 30), false);
+    { const int nc = uint_(r, 15, 30); add_clutter(f, cam, r, nc, false); }
   } else {
     return false;
   }

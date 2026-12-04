@@ -54,6 +54,15 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# Cross-platform bit-exactness: results must not depend on the compiler's choice to fuse a*b+c
+# into an FMA. gcc contracts by default (-ffp-contract=fast in GNU mode) and fuses on aarch64
+# and on x86 with -mfma; clang contracts within expressions. Upstream AprilTag (reference
+# backend), the fast backend and the synthetic renderer all build without contraction, so
+# x86-64, aarch64, gcc and clang give the same detections (tests/test_xarch_consistency.cpp).
+# Libm is not used in any result-affecting path of the fast backend or the renderer
+# (src/detmath.h); the reference backend still calls libm as upstream does.
+add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>)
+
 if(HYPERION_DETECTOR_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
   add_link_options(-fsanitize=address,undefined)
@@ -101,8 +110,14 @@ add_library(hyperion_apriltag_upstream STATIC
   ${_at}/common/workerpool.c
   ${_at}/common/zarray.c
   ${_at}/common/zhash.c
-  ${_at}/common/zmaxheap.c)
+  ${_at}/common/zmaxheap.c
+  src/portable_libm/upstream_libm.cpp)
 target_include_directories(hyperion_apriltag_upstream PUBLIC ${_at})
+# Upstream sources are unmodified; their result-affecting libm calls are redirected to the
+# portable implementations (src/portable_libm/upstream_libm.h) so the reference is the same on
+# every platform.
+target_compile_options(hyperion_apriltag_upstream PRIVATE
+  $<$<COMPILE_LANGUAGE:C>:-include${CMAKE_CURRENT_SOURCE_DIR}/src/portable_libm/upstream_libm.h>)
 set_target_properties(hyperion_apriltag_upstream PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
 target_compile_options(hyperion_apriltag_upstream PRIVATE -w)
 target_compile_definitions(hyperion_apriltag_upstream PRIVATE _GNU_SOURCE)

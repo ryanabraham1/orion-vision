@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "detmath.h"
 #include "fast/fast_internal.h"
 
 namespace hyperion::detail::fast {
@@ -288,9 +289,9 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad) {
     }
     const double Ex = Mx / N, Ey = My / N;
     const double Cxx = Mxx / N - Ex * Ex, Cxy = Mxy / N - Ex * Ey, Cyy = Myy / N - Ey * Ey;
-    const double normal_theta = .5 * atan2f(static_cast<float>(-2 * Cxy), static_cast<float>(Cyy - Cxx));
-    nx = cosf(static_cast<float>(normal_theta));
-    ny = sinf(static_cast<float>(normal_theta));
+    const double normal_theta = .5 * detmath::atan2f(static_cast<float>(-2 * Cxy), static_cast<float>(Cyy - Cxx));
+    nx = detmath::cosf(static_cast<float>(normal_theta));
+    ny = detmath::sinf(static_cast<float>(normal_theta));
     lines[edge][0] = Ex;
     lines[edge][1] = Ey;
     lines[edge][2] = nx;
@@ -420,7 +421,7 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
     // produce a valid one, so the expensive edge refinement is skipped.
     double min_side = 1e300;
     for (int i = 0; i < 4; ++i)
-      min_side = std::min(min_side, std::hypot(quad.p[(i + 1) & 3][0] - quad.p[i][0], quad.p[(i + 1) & 3][1] - quad.p[i][1]));
+      min_side = std::min(min_side, detmath::hypot(quad.p[(i + 1) & 3][0] - quad.p[i][0], quad.p[(i + 1) & 3][1] - quad.p[i][1]));
     if (dp.prefilter && min_side >= dp.prefilter_cell_px * fam.total_width && fam.reversed_border == quad.reversed_border) {
       H33 H0;
       if (quad_homography(quad, H0)) {
@@ -445,7 +446,7 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
   det.hamming = hamming;
   det.decision_margin = margin;
   const double theta = rotation * M_PI / 2.0;
-  const double c = std::cos(theta), s = std::sin(theta);
+  const double c = detmath::cos(theta), s = detmath::sin(theta);
   // det->H = H * R, R = [c -s 0; s c 0; 0 0 1]
   const double R[9] = {c, -s, 0, s, c, 0, 0, 0, 1};
   H33 HR;

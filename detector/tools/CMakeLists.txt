@@ -1,6 +1,7 @@
 # Synthetic renderer (shared by tests, dataset generator, evaluator and benchmark).
 add_library(hyperion_synth STATIC synth/synth.cpp)
-target_include_directories(hyperion_synth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/synth)
+target_include_directories(hyperion_synth PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/synth
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../src)  # detmath.h (portable libm)
 target_link_libraries(hyperion_synth PUBLIC hyperion::detect)
 target_compile_options(hyperion_synth PRIVATE -Wall -Wextra)
 find_package(libjpeg-turbo QUIET CONFIG)

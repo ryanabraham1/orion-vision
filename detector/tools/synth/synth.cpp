@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "hyperion/tag_family.h"
+#include "prng.h"
 
 #ifdef HYPERION_SYNTH_HAVE_JPEG
 #include <turbojpeg.h>
@@ -16,7 +17,7 @@ Camera Camera::from_hfov(int w, int h, double hfov_deg) {
   Camera c;
   c.width = w;
   c.height = h;
-  c.fx = c.fy = (w / 2.0) / std::tan(hfov_deg * M_PI / 360.0);
+  c.fx = c.fy = (w / 2.0) / detmath::tan(hfov_deg * M_PI / 360.0);
   c.cx = (w - 1) / 2.0;
   c.cy = (h - 1) / 2.0;
   return c;
@@ -74,11 +75,11 @@ Gray8::Gray8(int w, int h, int stride_) : width(w), height(h) {
 
 Pose Pose::make(double X, double Y, double Z, double tilt_deg, double tilt_axis_deg, double roll_deg) {
   Pose p;
-  const double r = roll_deg * M_PI / 180, cr = std::cos(r), sr = std::sin(r);
+  const double r = roll_deg * M_PI / 180, cr = detmath::cos(r), sr = detmath::sin(r);
   const double Rz[9] = {cr, -sr, 0, sr, cr, 0, 0, 0, 1};
   const double phi = tilt_axis_deg * M_PI / 180;
-  const double ax = std::cos(phi), ay = std::sin(phi), az = 0;
-  const double th = tilt_deg * M_PI / 180, c = std::cos(th), s = std::sin(th), C = 1 - c;
+  const double ax = detmath::cos(phi), ay = detmath::sin(phi), az = 0;
+  const double th = tilt_deg * M_PI / 180, c = detmath::cos(th), s = detmath::sin(th), C = 1 - c;
   const double Ra[9] = {c + ax * ax * C,      ax * ay * C - az * s, ax * az * C + ay * s,
                         ay * ax * C + az * s, c + ay * ay * C,      ay * az * C - ax * s,
                         az * ax * C - ay * s, az * ay * C + ax * s, c + az * az * C};
@@ -119,7 +120,7 @@ bool render_tag(ImageF& img, const Camera& cam, const TagSpec& tag, TagGT& gt, i
     const double nx = R[2], ny = R[5], nz = R[8];
     const double tx = tag.pose.t[0], ty = tag.pose.t[1], tz = tag.pose.t[2];
     const double tn = std::sqrt(tx * tx + ty * ty + tz * tz);
-    gt.tilt_deg = std::acos(std::min(1.0, std::fabs(nx * tx + ny * ty + nz * tz) / tn)) * 180 / M_PI;
+    gt.tilt_deg = detmath::acos(std::min(1.0, std::fabs(nx * tx + ny * ty + nz * tz) / tn)) * 180 / M_PI;
   }
   // Visibility: the whole quiet zone outline must be inside the image.
   gt.fully_visible = true;
@@ -201,7 +202,7 @@ void fill_polygon(ImageF& img, const std::vector<std::array<double, 2>>& poly, f
 }
 
 void fill_ellipse(ImageF& img, double cx, double cy, double rx, double ry, double angle, float value, int ss) {
-  const double c = std::cos(angle), s = std::sin(angle), r = std::max(rx, ry);
+  const double c = detmath::cos(angle), s = detmath::sin(angle), r = std::max(rx, ry);
   fill_shape(img, cx - r, cy - r, cx + r, cy + r, value, ss, [&](double x, double y) {
     const double dx = x - cx, dy = y - cy;
     const double u = (c * dx + s * dy) / rx, v = (-s * dx + c * dy) / ry;
@@ -217,7 +218,7 @@ void add_gaussian_spot(ImageF& img, double cx, double cy, double sigma, float am
   for (int y = y0; y <= y1; ++y)
     for (int x = x0; x <= x1; ++x) {
       const double d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-      img.at(x, y) += amplitude * static_cast<float>(std::exp(d2 * k));
+      img.at(x, y) += amplitude * static_cast<float>(detmath::exp(d2 * k));
     }
 }
 
@@ -226,7 +227,7 @@ void gaussian_blur(ImageF& img, double sigma) {
   const int r = std::max(1, static_cast<int>(std::ceil(3.5 * sigma)));
   std::vector<float> k(2 * r + 1);
   double sum = 0;
-  for (int i = -r; i <= r; ++i) sum += k[i + r] = static_cast<float>(std::exp(-0.5 * i * i / (sigma * sigma)));
+  for (int i = -r; i <= r; ++i) sum += k[i + r] = static_cast<float>(detmath::exp(-0.5 * i * i / (sigma * sigma)));
   for (auto& v : k) v = static_cast<float>(v / sum);
   const int w = img.width, h = img.height;
   std::vector<float> tmp(img.px.size());
@@ -247,7 +248,7 @@ void gaussian_blur(ImageF& img, double sigma) {
 void motion_blur(ImageF& img, double length_px, double angle_deg) {
   if (length_px < 0.5) return;
   const int n = std::max(2, static_cast<int>(std::ceil(length_px * 2)) + 1);
-  const double dx = std::cos(angle_deg * M_PI / 180) * length_px, dy = std::sin(angle_deg * M_PI / 180) * length_px;
+  const double dx = detmath::cos(angle_deg * M_PI / 180) * length_px, dy = detmath::sin(angle_deg * M_PI / 180) * length_px;
   const int w = img.width, h = img.height;
   ImageF out(w, h);
   auto sample = [&](double x, double y) {
@@ -274,7 +275,7 @@ void motion_blur(ImageF& img, double length_px, double angle_deg) {
 void to_gray8(const ImageF& img, Gray8& out, double gain, double gamma, double read_noise, double shot_noise,
               std::mt19937_64& rng) {
   if (out.width != img.width || out.height != img.height) out = Gray8(img.width, img.height);
-  std::normal_distribution<double> nd(0.0, 1.0);
+  Normal nd;  // portable (prng.h)
   const double ig = 1.0 / gamma;
   for (int y = 0; y < img.height; ++y) {
     uint8_t* row = out.row(y);
@@ -282,7 +283,7 @@ void to_gray8(const ImageF& img, Gray8& out, double gain, double gamma, double r
       double v = std::max(0.0, gain * img.at(x, y));
       if (shot_noise > 0) v += shot_noise * std::sqrt(v) * nd(rng);
       v = std::clamp(v, 0.0, 1.0);
-      double o = std::pow(v, ig) * 255.0;
+      double o = detmath::pow(v, ig) * 255.0;
       if (read_noise > 0) o += read_noise * nd(rng);
       row[x] = static_cast<uint8_t>(std::clamp(std::lround(o), 0L, 255L));
     }

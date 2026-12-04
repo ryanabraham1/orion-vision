@@ -13,6 +13,8 @@ hd_test(test_api)
 hd_test(test_kernels)
 hd_test(test_determinism)
 hd_test(test_alloc)
+hd_test(test_detmath)
+hd_test(test_xarch_consistency)
 
 # Robustness suite: ctest -L robustness. HYPERION_DETECTOR_ROBUST_SCALE scales iteration counts
 # (sanitizer builds: e.g. 0.1). Failing frames are dumped to the build's robust_dumps directory.
@@ -38,3 +40,6 @@ hd_robust_test(test_robust_adversarial)
 hd_robust_test(test_robust_api)
 hd_robust_test(test_robust_determinism)
 hd_robust_test(test_robust_soak)
+
+# Renders 22 full-size frames and runs the reference backend: slow under qemu.
+set_tests_properties(test_xarch_consistency PROPERTIES TIMEOUT 3600)

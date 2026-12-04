@@ -11,6 +11,10 @@
 
 using namespace hyperion::synth;
 
+// Bump when the renderer's output changes, so an existing dataset directory is regenerated.
+// 2: portable draws (prng.h), detmath, no FP contraction — same pixels on every platform.
+constexpr int kSynthVersion = 2;
+
 int main(int argc, char** argv) {
   std::string out = "build/dataset";
   int frames = 2000, jobs = static_cast<int>(std::thread::hardware_concurrency());
@@ -30,8 +34,9 @@ int main(int argc, char** argv) {
   ::mkdir(out.c_str(), 0755);
   const std::string stamp = out + "/DATASET";
   if (FILE* f = std::fopen(stamp.c_str(), "r")) {
-    unsigned long long s = 0; int n = 0;
-    if (std::fscanf(f, "seed=%llu frames=%d", &s, &n) == 2 && s == seed && n == frames) {
+    unsigned long long s = 0; int n = 0, v = 0;
+    if (std::fscanf(f, "seed=%llu frames=%d synth=%d", &s, &n, &v) == 3 && s == seed && n == frames &&
+        v == kSynthVersion) {
       std::fclose(f);
       std::printf("dataset %s up to date (seed=%llu frames=%d)\n", out.c_str(), s, n);
       return 0;
@@ -54,7 +59,7 @@ int main(int argc, char** argv) {
     });
   for (auto& t : th) t.join();
   if (FILE* f = std::fopen(stamp.c_str(), "w")) {
-    std::fprintf(f, "seed=%llu frames=%d\n", static_cast<unsigned long long>(seed), frames);
+    std::fprintf(f, "seed=%llu frames=%d synth=%d\n", static_cast<unsigned long long>(seed), frames, kSynthVersion);
     std::fclose(f);
   }
   std::printf("wrote %d frames to %s\n", frames, out.c_str());

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "backend.h"
+#include "detmath.h"
 
 extern "C" {
 #include "apriltag.h"
@@ -71,7 +72,7 @@ class ReferenceBackend final : public Backend {
     td_->qtp.min_cluster_pixels = cfg.min_cluster_pixels;
     td_->qtp.max_nmaxima = cfg.max_nmaxima;
     td_->qtp.critical_rad = static_cast<float>(cfg.critical_angle_deg * M_PI / 180.0);
-    td_->qtp.cos_critical_rad = std::cos(td_->qtp.critical_rad);
+    td_->qtp.cos_critical_rad = detmath::cos(td_->qtp.critical_rad);
     td_->qtp.max_line_fit_mse = cfg.max_line_fit_mse;
     td_->qtp.min_white_black_diff = cfg.min_white_black_diff;
     td_->qtp.deglitch = false;

@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "detmath.h"
 #include "backend.h"
 #include "fast/fast_internal.h"
 #include "fast/pipeline.h"
@@ -72,7 +73,7 @@ class FastBackend final : public Backend {
     qp_.min_cluster_pixels = cfg.min_cluster_pixels;
     qp_.max_nmaxima = std::clamp(cfg.max_nmaxima, 4, 64);
     const float crit = static_cast<float>(cfg.critical_angle_deg * M_PI / 180.0);
-    qp_.cos_critical_rad = std::cos(crit);
+    qp_.cos_critical_rad = detmath::cos(crit);
     qp_.max_line_fit_mse = cfg.max_line_fit_mse;
     qp_.normal_border = !fam_->reversed_border;
     qp_.reversed_border = fam_->reversed_border;
@@ -192,7 +193,7 @@ class FastBackend final : public Backend {
     double acc = 0;
     for (int i = 0; i < ksz; i++) {
       const int x = -ksz / 2 + i;
-      dk[i] = std::exp(-.5 * (x / sigma) * (x / sigma));
+      dk[i] = detmath::exp(-.5 * (x / sigma) * (x / sigma));
       acc += dk[i];
     }
     for (int i = 0; i < ksz; i++) k[i] = static_cast<uint8_t>(dk[i] / acc * 255);

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "detmath.h"
 #include "fast/fast_internal.h"
 
 namespace hyperion::detail::fast {
@@ -182,12 +183,12 @@ int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int
   // Low-pass filter, sigma = 1, cutoff 0.05 -> fsz = 7 (upstream computes the same values).
   {
     constexpr double sigma = 1, cutoff = 0.05;
-    int fsz = static_cast<int>(std::sqrt(-std::log(cutoff) * 2 * sigma * sigma)) + 1;
+    int fsz = static_cast<int>(std::sqrt(-detmath::log(cutoff) * 2 * sigma * sigma)) + 1;
     fsz = 2 * fsz + 1;
     float f[32];
     for (int i = 0; i < fsz; ++i) {
       const int j = i - fsz / 2;
-      f[i] = static_cast<float>(std::exp(-j * j / (2 * sigma * sigma)));
+      f[i] = static_cast<float>(detmath::exp(-j * j / (2 * sigma * sigma)));
     }
     // Circular convolution; same summation order as upstream. The interior needs no wrap.
     double* y = s.errs_tmp.data();
