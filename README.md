@@ -147,8 +147,10 @@ Architecture and contracts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 
 ## License
 
-Orion's own code is not yet under a published licence. Third-party components and their licences
-are listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md).
+Orion's own code is under the [MIT licence](LICENSE). Third-party components keep their own
+licences, listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md),
+[`daemon/THIRD_PARTY.md`](daemon/THIRD_PARTY.md) and [`calib/THIRD_PARTY.md`](calib/THIRD_PARTY.md).
+The SD-card images also contain Armbian and Debian software under their own licences.
 
 ## Flashable SD-card image
 

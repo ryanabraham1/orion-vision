@@ -287,14 +287,11 @@ a few small files from this repository.
   the Rockchip kernel tree). We do not provide our own written source offer.
 - The `opi-image-generator` repository has **no licence file** (GitHub shows none). It only contains build
   configuration; the images it produces are made of the components above.
-- **Orion's own code does not have a published licence yet** (see the README). Publishing an image
-  redistributes the Orion binaries, so decide on a licence before images are published widely.
-- Everything we add in this repository (`packaging/image/**`) is Orion's own code under the same (as yet
-  undecided) terms.
+- Orion's own code, including everything in `packaging/image/**`, is under the MIT licence (see `LICENSE`).
 
 ## Open questions for the project owner
 
-- Default password (`orion`/`orion`): keep, or force a change at first login?
+- Default password: decided, `orion`/`orion` stays with no forced change.
 - Base distribution: PhotonVision's Armbian builds (current choice) vs official Armbian or Ubuntu-Rockchip.
 - Which boards to build by default (now 5 and 5B) and whether to publish the others at all before they
   have been run on hardware.
