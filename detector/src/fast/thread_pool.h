@@ -42,7 +42,7 @@ class ThreadPool {
     (*static_cast<F*>(ctx))(task, worker);
   }
   void run_impl(int ntasks, Fn fn, void* ctx);
-  void worker_main(int idx);
+  void worker_main(int idx, uint64_t first_generation);
   void work(int worker);
   void shutdown();
 

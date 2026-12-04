@@ -26,8 +26,13 @@ void ThreadPool::shutdown() {
 void ThreadPool::configure(int nthreads, const std::vector<int>& cpus) {
   shutdown();
   nthreads_ = nthreads < 1 ? 1 : (nthreads > 64 ? 64 : nthreads);
+  // New workers must only react to generations published after they exist. (Starting them at
+  // 0 made a re-created pool's workers run a stale "generation" at once: they read the previous
+  // run's task state and decremented pending_workers_, racing with the next run_impl(); found
+  // by ThreadSanitizer in tests/test_robust_api.cpp, set_config() changing the thread count.)
+  const uint64_t g0 = generation_.load(std::memory_order_acquire);
   for (int i = 1; i < nthreads_; ++i) {
-    threads_.emplace_back([this, i] { worker_main(i); });
+    threads_.emplace_back([this, i, g0] { worker_main(i, g0); });
 #if defined(__linux__)
     if (!cpus.empty()) {
       cpu_set_t set;
@@ -52,8 +57,7 @@ void ThreadPool::work(int worker) {
   }
 }
 
-void ThreadPool::worker_main(int idx) {
-  uint64_t seen = 0;
+void ThreadPool::worker_main(int idx, uint64_t seen) {
   for (;;) {
     // Spin briefly (frames arrive every ~16 ms but phases within a frame are back to back), then
     // sleep on the condition variable.

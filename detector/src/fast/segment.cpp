@@ -79,7 +79,9 @@ struct Emitter {
   uint32_t last_c = 0;
   bool overflow = false;
 
-  uint32_t cluster(uint32_t ra, uint32_t rb) {
+  // always_inline: clang (aarch64 build) otherwise emits real calls here, ~9 M instructions per
+  // clutter frame of call overhead on the A76 (qemu instruction count).
+  __attribute__((always_inline)) uint32_t cluster(uint32_t ra, uint32_t rb) {
     const uint64_t key = ra < rb ? (static_cast<uint64_t>(rb) << 32) | ra : (static_cast<uint64_t>(ra) << 32) | rb;
     if (key == last_key) return last_c;
     bool ins;
@@ -93,7 +95,7 @@ struct Emitter {
     return c;
   }
   // Append `n` points (x = x0 + 2k, k < n) with constant y and gradient.
-  void emit(uint32_t c, int hx0, int hy, int n, int gx, int gy) {
+  __attribute__((always_inline)) void emit(uint32_t c, int hx0, int hy, int n, int gx, int gy) {
     if (n <= 0) return;
     if (out.pts.size() + n > max_points) {
       overflow = true;

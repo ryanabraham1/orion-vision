@@ -9,8 +9,9 @@
 //   5  [serial] merge strip clusters into global clusters, filter by size, assign offsets
 //   6  [parallel] scatter points into per-cluster contiguous ranges (raster order kept)
 //   7  [parallel over clusters] quad fitting
-//   8  [parallel over quads] edge refinement, decode, sub-pixel refinement
+//   8  [parallel over quads] edge refinement, decode
 //   9  [serial] collect in cluster order, de-duplicate
+//  10  [parallel over detections] sub-pixel corner refinement (subpixel.cpp)
 // Strip partitioning is fixed (independent of the thread count) and every reduction is done in
 // a fixed order, so the output is bit-identical for any number of threads.
 #include <algorithm>
