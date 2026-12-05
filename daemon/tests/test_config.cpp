@@ -378,3 +378,11 @@ TEST_CASE("config: detector minWhiteBlackDiff defaults to 25, round trips, old c
   j["detector"]["minWhiteBlackDiff"] = 300;
   CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("minWhiteBlackDiff"), ConfigError);
 }
+
+TEST_CASE("config: detector quadDecimate defaults to 1.0 (tag tracking needs full resolution)") {
+  CameraConfig c;
+  CHECK(c.detector.quad_decimate == 1.0);
+  json j = to_json(c);
+  j["detector"].erase("quadDecimate");   // older config without the key
+  CHECK(camera_config_from_json(j).detector.quad_decimate == 1.0);
+}

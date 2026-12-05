@@ -28,7 +28,12 @@ struct VideoMode {
 struct DetectorCfg {
   std::string family = "tag36h11";
   int threads = 2;
-  double quad_decimate = 1.5;   // 1.5: 1600x1304 holds 60 fps on an Orange Pi 5 A76 pair
+  /// 1.0 (full resolution). Tag tracking and map-guided hints need it (their exact window path is
+  /// only defined at 1.0), and 1.5 loses small and steep tags: on the 600-frame accuracy set the
+  /// 12-20 px bucket falls from 50.3 % to 28.1 % recall, on the "far" scene from 97.7 % to 55.9 %.
+  /// With min_white_black_diff 25 the full-resolution detector fits a 60 fps frame comfortably
+  /// (real Orange Pi 5 cams measured 0.50 / 1.7 ms on an M5, ~1.4 / 4.6 ms estimated on two A76).
+  double quad_decimate = 1.0;
   double quad_sigma = 0.0;
   bool refine_edges = true;
   bool subpixel_refine = true;
