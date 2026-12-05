@@ -16,6 +16,10 @@
 //   napa-pgm-runner  ... same, plus NAPA's own parameters --napa key=val (min_tag_px, max_hamming,
 //                    min_contrast, min_border_cells, sharpening_x100, split_touching, max_out);
 //                    defaults = NapaDetector() in Python (napa_vision 0.6.2).
+//   orion-pgm-runner  --rois-gt PAD: oracle proposals. Search only the ground-truth tag boxes, each
+//                    grown by max(8 px, PAD x its longer side), with Detector::detect(rois): the best
+//                    case for a sparse-proposal front-end on Orion's back-end (proposals free and
+//                    perfect). Ground truth is read before timing; only detect() is timed.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -42,7 +46,39 @@ namespace {
 struct Img {
   int w = 0, h = 0;
   std::vector<uint8_t> px;
+  std::vector<int> rois;   // x0 y0 x1 y1 ... (--rois-gt)
 };
+
+// Ground-truth tag36h11 boxes of one frame (orion-dataset text format), grown by `pad`.
+bool read_gt_rois(const char* path, double pad, Img& im) {
+  FILE* f = std::fopen(path, "r");
+  if (!f) return false;
+  char line[1024];
+  bool head = true;
+  while (std::fgets(line, sizeof line, f)) {
+    if (head) {
+      head = false;
+      continue;
+    }
+    int fam = 0, id = 0;
+    double side = 0, tilt = 0, a = 0, b = 0, c[8];
+    if (std::sscanf(line, "%d %d %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf", &fam, &id, &side, &tilt, &a, &b, &c[0],
+                    &c[1], &c[2], &c[3], &c[4], &c[5], &c[6], &c[7]) != 14 || fam != 0)
+      continue;
+    double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (int k = 0; k < 4; ++k) {
+      x0 = std::min(x0, c[2 * k]);
+      x1 = std::max(x1, c[2 * k]);
+      y0 = std::min(y0, c[2 * k + 1]);
+      y1 = std::max(y1, c[2 * k + 1]);
+    }
+    const double g = std::max(8.0, pad * std::max(x1 - x0, y1 - y0));
+    im.rois.insert(im.rois.end(), {int(std::floor(x0 - g)), int(std::floor(y0 - g)), int(std::ceil(x1 + g)) + 1,
+                                   int(std::ceil(y1 + g)) + 1});
+  }
+  std::fclose(f);
+  return true;
+}
 
 bool read_pgm(const char* path, Img& im) {
   FILE* f = std::fopen(path, "rb");
@@ -163,7 +199,13 @@ class Backend {
                   cfg_.min_white_black_diff, cfg_.max_hamming, cfg_.min_decision_margin);
     return b;
   }
-  int detect(const Img& im) { return det_->detect(orion::ImageU8{im.px.data(), im.w, im.h, im.w}, out_); }
+  int detect(const Img& im) {
+    const orion::ImageU8 img{im.px.data(), im.w, im.h, im.w};
+    if (!use_rois) return det_->detect(img, out_);
+    static_assert(sizeof(orion::Roi) == 4 * sizeof(int));
+    return det_->detect(img, reinterpret_cast<const orion::Roi*>(im.rois.data()), im.rois.size() / 4, out_);
+  }
+  bool use_rois = false;
   void results(std::vector<Det>& out) const {
     out.clear();
     for (const auto& d : out_) {
@@ -189,6 +231,7 @@ class Backend {
 int main(int argc, char** argv) {
   std::string dir, dets_path, times_path;
   int count = 0, threads = 1, warmup = 1, passes = 3;
+  double rois_gt = -1;
   std::vector<int> cpus;
   std::vector<std::string> sets;
   for (int i = 1; i < argc; ++i) {
@@ -209,6 +252,7 @@ int main(int argc, char** argv) {
     else if (a == "--dets") dets_path = next();
     else if (a == "--times") times_path = next();
     else if (a == "--set" || a == "--napa") sets.push_back(next());
+    else if (a == "--rois-gt") rois_gt = std::atof(next().c_str());
     else {
       std::fprintf(stderr, "unknown option %s (see the header of runner.cpp)\n", a.c_str());
       return 2;
@@ -234,9 +278,22 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "cannot read %s\n", p);
       return 2;
     }
+    std::snprintf(p, sizeof p, "%s/%05d.txt", dir.c_str(), i);
+    if (rois_gt >= 0 && !read_gt_rois(p, rois_gt, frames[size_t(i)])) {
+      std::fprintf(stderr, "cannot read %s\n", p);
+      return 2;
+    }
   }
   Backend be;
   std::string err;
+#if defined(ORION_RUNNER_NAPA)
+  if (rois_gt >= 0) {
+    std::fprintf(stderr, "--rois-gt is Orion only\n");
+    return 2;
+  }
+#else
+  be.use_rois = rois_gt >= 0;
+#endif
   if (!be.configure(sets, threads, err)) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 2;
