@@ -53,6 +53,23 @@ export type CameraStatus = {
   decoder?: string;
   /** Temporal tag tracking (additive; absent on a daemon without it). */
   tracking?: TrackingStatus;
+  /** Additive: the camera model and tag size the pose solver uses for the current mode (null = not calibrated; absent on an older daemon). */
+  poseModel?: PoseModel | null;
+};
+
+/** Pinhole + OpenCV distortion, as the daemon projects (`CameraModel::distort_project`). */
+export type PoseModel = {
+  width: number;
+  height: number;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  /** OpenCV order k1 k2 p1 p2 k3 k4 k5 k6 s1 s2 s3 s4 [tx ty], zero-padded to 14 (tilt is not applied). */
+  distCoeffs: number[];
+  tagSizeM: number;
+  /** Single-tag poses above this ambiguity are flagged invalid by the daemon. */
+  maxAmbiguity: number;
 };
 
 export type TrackingMode = 'full' | 'tracked' | 'fallback_full';

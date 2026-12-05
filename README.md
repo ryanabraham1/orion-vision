@@ -129,6 +129,13 @@ at 60 fps, depending on how many tags are visible), but camera previews are not:
 | `orion-bench` | Detector benchmark for measuring your own hardware |
 | `tools/orion-sync` | Aligns recorded video with a `.wpilog` for AdvantageScope |
 
+The live preview draws each detected tag's outline and ID. Its **2D / 3D** switch (top right, remembered
+per browser) also draws each tag's estimated pose, once the camera is calibrated for the current
+resolution: a cube standing on the tag and its x (red), y (green) and z (blue) axes, projected with the
+same lens model the pose solver uses. Ambiguous single-tag poses are dashed and dimmed.
+
+![3D tag overlay on a synthetic camera](docs/img/tag-overlay-3d.png)
+
 ## Install on an Orange Pi 5
 
 Download the release tarball, copy it to the Pi, then:

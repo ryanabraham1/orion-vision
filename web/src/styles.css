@@ -3158,3 +3158,51 @@ body:has(.dirty-bar) .toasts {
     min-height: 44px;
   }
 }
+
+/* preview: 2D / 3D tag overlay switch (top right of a live preview) */
+.video .overlay-mode {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: calc(100% - 32px);
+}
+.video .overlay-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+}
+.video .overlay-seg button {
+  min-width: 32px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: #d4d4d4;
+  font: 500 12px/1 var(--font-mono);
+  cursor: pointer;
+}
+.video .overlay-seg button[aria-pressed='true'] {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.video .overlay-hint {
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #f0f0f0;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+}
+.video .overlay-seg button:focus-visible {
+  outline-color: #ffffff;
+}
