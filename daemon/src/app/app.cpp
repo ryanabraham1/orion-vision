@@ -337,12 +337,10 @@ void App::apply_camera(const std::string& id) {
     lay = layout_;
     auto it = pipes_.find(id);
     if (it == pipes_.end()) {
-      // CPU plan index: order of configured ids.
-      int index = 0;
-      for (const auto& [cid, c] : config_->cameras()) {
-        if (cid == id) break;
-        ++index;
-      }
+      // CPU plan slot: the lowest one no running pipeline uses.
+      std::vector<int> used;
+      for (const auto& [pid, pp] : pipes_) used.push_back(pp->index());
+      const int index = free_pipeline_index(used);
       CameraPipeline::Deps deps;
       deps.nt = hnt_.get();
       deps.clock = &clock_;

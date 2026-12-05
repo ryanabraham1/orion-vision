@@ -129,3 +129,15 @@ TEST_CASE("cpu plan: available_cpus ignores the calling thread's own pinning") {
   t.join();
   CHECK(seen == before);
 }
+
+TEST_CASE("cpu plan: a camera added while others run takes a free slot, not its sorted position") {
+  CHECK(free_pipeline_index({}) == 0);
+  CHECK(free_pipeline_index({0}) == 1);
+  // Cameras "b" (slot 0) and "c" (slot 1) run; "a" is added and sorts first. By id order it would
+  // get slot 0 and share CPUs 4,5 with "b"; the free slot is 2 (the shared big cores).
+  CHECK(free_pipeline_index({0, 1}) == 2);
+  // "b" (slot 0) was deleted: the next camera reuses slot 0 instead of piling onto slot 2.
+  CHECK(free_pipeline_index({1, 2}) == 0);
+  const std::vector<int> all = {0, 1, 2, 3, 4, 5, 6, 7};
+  CHECK(plan_cpus(free_pipeline_index({0}), all).pipeline == std::vector<int>{6, 7});
+}

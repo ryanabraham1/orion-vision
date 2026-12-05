@@ -30,6 +30,12 @@ std::vector<int> available_cpus() {
   return out;
 }
 
+int free_pipeline_index(const std::vector<int>& used) {
+  int i = 0;
+  while (std::find(used.begin(), used.end(), i) != used.end()) ++i;
+  return i;
+}
+
 static std::vector<int> keep_existing(const std::vector<int>& want, const std::vector<int>& avail) {
   std::vector<int> out;
   for (int c : want)

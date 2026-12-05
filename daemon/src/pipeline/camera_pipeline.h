@@ -142,6 +142,7 @@ class CameraPipeline {
 
   CameraPipeline(std::string id, int index, Deps deps);
   ~CameraPipeline();
+  int index() const { return index_; }   // CPU-plan slot (plan_cpus)
   CameraPipeline(const CameraPipeline&) = delete;
   CameraPipeline& operator=(const CameraPipeline&) = delete;
 
