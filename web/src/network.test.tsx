@@ -18,11 +18,11 @@ const field = (reason: NetworkStatus['fieldMode']['reason'], active: boolean) =>
 
 describe('bandwidth wording and levels (lib/network)', () => {
   it('says which budget is in force and why', () => {
-    expect(budgetWording(net({ fieldMode: field('fms_attached', true), budgetMbps: 4 })).basis).toBe('Competition budget: robot reports a field connection');
-    expect(budgetWording(net({ fieldMode: field('forced_on', true), budgetMbps: 4 })).basis).toBe('Competition budget: forced on');
+    expect(budgetWording(net({ fieldMode: field('fms_attached', true), budgetMbps: 4 })).basis).toBe('Field budget: robot reports a field connection');
+    expect(budgetWording(net({ fieldMode: field('forced_on', true), budgetMbps: 4 })).basis).toBe('Field budget: field mode is always on');
     expect(budgetWording(net({ fieldMode: field('fms_not_attached', false), budgetMbps: null }))).toEqual({ basis: 'Home: no limit', why: 'The robot reports no field connection' });
     expect(budgetWording(net({ fieldMode: field('no_fms_topic', false), budgetMbps: 8 })).basis).toBe('Home budget 8.0 Mbit/s');
-    expect(budgetWording(net({ fieldMode: field('brand_new_reason', true), budgetMbps: 4 })).basis).toBe('Competition budget: brand_new_reason'); // unknown strings are shown raw
+    expect(budgetWording(net({ fieldMode: field('brand_new_reason', true), budgetMbps: 4 })).basis).toBe('Field budget: brand_new_reason'); // unknown strings are shown raw
   });
 
   it('warns at 85 % of the budget and above 7 Mbit/s in any mode, and not before', () => {
@@ -81,16 +81,17 @@ describe('bandwidth wording and levels (lib/network)', () => {
 });
 
 describe('Settings: network bandwidth card', () => {
-  it('shows the three field modes with plain help and saves the choice as a minimal network patch', async () => {
+  it('shows the three field modes, explains only the chosen one, and saves the choice as a minimal network patch', async () => {
     const { daemon, user } = await setup({ hash: '#/settings' });
     const group = await screen.findByRole('group', { name: 'Field mode' });
     const auto = within(group).getByRole('radio', { name: 'Auto' });
     expect(auto).toBeChecked();
-    expect(within(group).getByText(/only while the robot reports that it is connected to a field/i)).toBeInTheDocument();
-    expect(within(group).getByText(/rehearse at home, or if your robot code does not report the field/i)).toBeInTheDocument();
-    expect(within(group).getByText(/Never use the competition budget/i)).toBeInTheDocument();
+    expect(within(group).getByText(/while the robot reports that it is on a field; home budget otherwise/i)).toBeInTheDocument();
+    expect(within(group).queryByText(/rehearse at home/i)).not.toBeInTheDocument();
     expect(within(group).getByText(/Robot reports: nothing yet/)).toBeInTheDocument();
-    await user.click(within(group).getByRole('radio', { name: 'On' }));
+    await user.click(within(group).getByRole('radio', { name: 'Always on' }));
+    expect(within(group).getByText(/rehearse at home, or if your robot code does not report the field/i)).toBeInTheDocument();
+    expect(within(group).queryByText(/home budget otherwise/i)).not.toBeInTheDocument();
     expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument();
     expect(putsTo(daemon, '/settings')).toHaveLength(0);
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -98,18 +99,18 @@ describe('Settings: network bandwidth card', () => {
     expect((putsTo(daemon, '/settings')[0]!.body as { network: unknown }).network).toEqual({ fieldMode: 'on' });
     expect(daemon.settings.network?.fieldMode).toBe('on');
     expect(await screen.findByText('Settings saved')).toBeInTheDocument();
-    expect(within(await screen.findByRole('group', { name: 'Field mode' })).getByRole('radio', { name: 'On' })).toBeChecked();
+    expect(within(await screen.findByRole('group', { name: 'Field mode' })).getByRole('radio', { name: 'Always on' })).toBeChecked();
     // the daemon now says the competition budget is in force because it was forced
     await act(async () => {});
   });
 
-  it('Off and Auto are sent the same way; discard puts the choice back', async () => {
+  it('Always off and Auto are sent the same way; discard puts the choice back', async () => {
     const { daemon, user } = await setup({ hash: '#/settings' });
     const group = await screen.findByRole('group', { name: 'Field mode' });
-    await user.click(within(group).getByRole('radio', { name: 'Off' }));
+    await user.click(within(group).getByRole('radio', { name: 'Always off' }));
     await user.click(screen.getByRole('button', { name: 'Discard' }));
     expect(within(group).getByRole('radio', { name: 'Auto' })).toBeChecked();
-    await user.click(within(group).getByRole('radio', { name: 'Off' }));
+    await user.click(within(group).getByRole('radio', { name: 'Always off' }));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(daemon.settings.network?.fieldMode).toBe('off'));
     expect((putsTo(daemon, '/settings')[0]!.body as { network: unknown }).network).toEqual({ fieldMode: 'off' });
@@ -117,9 +118,9 @@ describe('Settings: network bandwidth card', () => {
 
   it('saves the budgets and the advanced rates; an empty home budget means unlimited and an empty NT rate means every frame', async () => {
     const { daemon, user } = await setup({ hash: '#/settings', before: (d) => (d.settings.network = { fieldMode: 'auto', competitionBudgetMbps: 4, homeBudgetMbps: 10, sseFrameHz: 10, ntConvenienceHz: 5 }) });
-    const comp = await screen.findByLabelText('Competition budget (Mbit/s)');
+    const comp = await screen.findByLabelText('Field budget (Mbit/s)');
     expect(comp).toHaveValue('4');
-    expect(screen.getByText(/The field limit is 7: keep this below it/)).toBeInTheDocument();
+    expect(screen.getByText(/Keep it below the 7 Mbit\/s field limit/)).toBeInTheDocument();
     await user.clear(comp);
     await user.type(comp, '5.5');
     await user.clear(screen.getByLabelText('Home budget (Mbit/s)'));
@@ -134,9 +135,9 @@ describe('Settings: network bandwidth card', () => {
     expect(daemon.settings.network).toEqual({ fieldMode: 'auto', competitionBudgetMbps: 5.5, homeBudgetMbps: null, sseFrameHz: 20, ntConvenienceHz: null });
   });
 
-  it('warns (without blocking) when the competition budget is not below the field limit', async () => {
+  it('warns (without blocking) when the field budget is not below the field limit', async () => {
     const { user } = await setup({ hash: '#/settings' });
-    const comp = await screen.findByLabelText('Competition budget (Mbit/s)');
+    const comp = await screen.findByLabelText('Field budget (Mbit/s)');
     await user.clear(comp);
     await user.type(comp, '8');
     expect(screen.getByText('This is at or above the field limit.')).toBeInTheDocument();
@@ -145,7 +146,7 @@ describe('Settings: network bandwidth card', () => {
 
   it('refuses out-of-range values before anything is sent, and opens Advanced to show the problem', async () => {
     const { daemon, user } = await setup({ hash: '#/settings' });
-    const comp = await screen.findByLabelText('Competition budget (Mbit/s)');
+    const comp = await screen.findByLabelText('Field budget (Mbit/s)');
     await user.clear(comp);
     await user.type(comp, '0.1');
     expect(await screen.findByText('Enter a number from 0.5 to 100')).toBeInTheDocument();
@@ -172,7 +173,7 @@ describe('Settings: network bandwidth card', () => {
   it("shows the daemon's 400 under the field it names, not in the bar, until the text changes", async () => {
     const { daemon, user } = await setup({ hash: '#/settings' });
     daemon.faults.push({ match: '/settings', method: 'PUT', once: true, res: { status: 400, json: { error: { code: 'invalid', message: 'network.competitionBudgetMbps: must be a number in [0.5, 100]' } } } });
-    const comp = await screen.findByLabelText('Competition budget (Mbit/s)');
+    const comp = await screen.findByLabelText('Field budget (Mbit/s)');
     await user.clear(comp);
     await user.type(comp, '6');
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -226,7 +227,7 @@ describe('usage readout', () => {
   it('on a field (FMS attached): the competition budget, a meter of that budget and the sidebar indicator', async () => {
     const { daemon, pump } = await setup({ hash: '#/settings', before: (d) => (d.fmsAttached = true) });
     await pump(300);
-    expect(await screen.findByText('Competition budget: robot reports a field connection')).toBeInTheDocument();
+    expect(await screen.findByText('Field budget: robot reports a field connection')).toBeInTheDocument();
     expect(meter()).toHaveAttribute('aria-valuemax', '4');
     expect(meter().getAttribute('aria-valuetext')).toMatch(/of 4\.0 megabits per second/);
     expect(screen.getByText('Within the budget')).toBeInTheDocument();
@@ -243,7 +244,7 @@ describe('usage readout', () => {
     const { daemon, pump } = await setup({ hash: '#/settings' });
     daemon.settings.network!.fieldMode = 'on';
     await pump(300);
-    expect(await screen.findByText('Competition budget: forced on')).toBeInTheDocument();
+    expect(await screen.findByText('Field budget: field mode is always on')).toBeInTheDocument();
     expect(screen.getByTestId('field-mode-indicator')).toBeInTheDocument();
   });
 
@@ -278,7 +279,7 @@ describe('usage readout', () => {
     const { user } = await setup({ hash: '#/', before: (d) => (d.fmsAttached = true) });
     const sys = (await screen.findByRole('heading', { name: 'System' })).closest('section') as HTMLElement;
     expect(within(sys).getByText('Bandwidth')).toBeInTheDocument();
-    expect(within(sys).getByText('Competition budget: robot reports a field connection')).toBeInTheDocument();
+    expect(within(sys).getByText('Field budget: robot reports a field connection')).toBeInTheDocument();
     expect(within(sys).queryByText('Where it goes, Mbit/s')).not.toBeInTheDocument();
     await user.click(within(sys).getByRole('button', { name: 'Show breakdown' }));
     expect(within(sys).getByText('Where it goes, Mbit/s')).toBeInTheDocument();
@@ -471,7 +472,8 @@ describe('tracking overlay: search windows', () => {
     const { user, pump } = await setup({ hash: CAM_HASH });
     await user.click(await screen.findByRole('switch', { name: 'Show search windows' }));
     expect(screen.getByRole('list', { name: 'Overlay legend' })).toBeInTheDocument();
-    await user.click(screen.getByRole('switch', { name: 'Tag tracking' }));
+    await user.click(screen.getByRole('tab', { name: 'Detection' }));
+    await user.click(screen.getByRole('radio', { name: 'Full scan' }));
     expect(screen.queryByRole('list', { name: 'Overlay legend' })).not.toBeInTheDocument(); // as soon as it is switched off
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());

@@ -142,7 +142,7 @@ describe('settings', () => {
   });
 
   it('asks before rebooting and shows why it was refused', async () => {
-    const { daemon, user } = await setup({ hash: '#/settings', root: false });
+    const { daemon, user } = await setup({ hash: '#/settings?tab=device', root: false });
     await user.click(await screen.findByRole('button', { name: 'Reboot device' }));
     const dialog = screen.getByRole('alertdialog', { name: 'Reboot the device?' });
     expect(callsTo(daemon, 'POST', '/system/reboot')).toHaveLength(0);
@@ -153,7 +153,7 @@ describe('settings', () => {
   });
 
   it('restarts the software after confirmation', async () => {
-    const { daemon, user } = await setup({ hash: '#/settings' });
+    const { daemon, user } = await setup({ hash: '#/settings?tab=device' });
     await user.click(await screen.findByRole('button', { name: 'Restart software' }));
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Restart software' }));
     await waitFor(() => expect(daemon.restarts).toBe(1));
@@ -220,10 +220,11 @@ describe('camera setup', () => {
   });
 
   it('refuses to save a value outside the allowed range', async () => {
-    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=pose` });
     const dist = await screen.findByLabelText('Max tag distance (m)');
     await user.clear(dist);
     await user.type(dist, '9'); // valid change: the save bar appears
+    await user.click(screen.getByRole('tab', { name: 'Detection' }));
     await user.click(screen.getByRole('button', { name: /Advanced detection/ }));
     const threads = screen.getByLabelText('Detector threads');
     await user.clear(threads);

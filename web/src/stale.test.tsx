@@ -93,7 +93,7 @@ describe('disconnected: nothing looks live', () => {
   });
 
   it('cameras: saving, forgetting and the controls are disabled and say why', async () => {
-    const { es, user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { es, user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=pose` });
     const dist = await screen.findByLabelText('Max tag distance (m)');
     await user.clear(dist);
     await user.type(dist, '8');
@@ -102,7 +102,10 @@ describe('disconnected: nothing looks live', () => {
     await screen.findByRole('alert');
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
     expect(screen.getByText(/Saving works again when it is back/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Forget this camera' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'More camera actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Forget this camera' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('tab', { name: 'Image' }));
     expect(screen.getByLabelText(/^Gain/)).toBeDisabled();
     expect(screen.getByRole('link', { name: 'Snapshot', hidden: true })).toHaveAttribute('aria-disabled', 'true');
     // the edits are not lost
@@ -110,12 +113,16 @@ describe('disconnected: nothing looks live', () => {
   });
 
   it('settings and recordings: daemon actions are disabled', async () => {
-    const { es } = await setup({ hash: '#/settings' });
+    const { es, user } = await setup({ hash: '#/settings?tab=device' });
     await screen.findByRole('button', { name: 'Reboot device' });
     act(() => es().fail());
     await screen.findByRole('alert');
-    for (const n of ['Reboot device', 'Restart software', 'Import', 'Upload layout file', 'Download logs']) expect(screen.getByRole('button', { name: n })).toBeDisabled();
+    for (const n of ['Reboot device', 'Restart software', 'Import']) expect(screen.getByRole('button', { name: n })).toBeDisabled();
     expect(screen.getByRole('link', { name: 'Export', hidden: true })).toHaveAttribute('aria-disabled', 'true');
+    await user.click(screen.getByRole('tab', { name: 'Field' }));
+    expect(screen.getByRole('button', { name: 'Upload layout file' })).toBeDisabled();
+    await user.click(screen.getByRole('tab', { name: 'Diagnostics' }));
+    expect(screen.getByRole('button', { name: 'Download logs' })).toBeDisabled();
   });
 
   it('recordings: start, stop, delete and download are disabled', async () => {
@@ -161,7 +168,7 @@ describe('recording state while disconnected', () => {
 describe('source copy button', () => {
   it('middle-truncates the source, keeps the full value in the title and copies it', async () => {
     Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true }); // user-event provides the clipboard double
-    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=stats` });
     const btn = await screen.findByRole('button', { name: 'Copy source' });
     const text = btn.parentElement!.querySelector('.src-text') as HTMLElement;
     const full = text.getAttribute('title')!;
@@ -177,7 +184,7 @@ describe('source copy button', () => {
     Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
     const exec = vi.fn(() => true);
     Object.defineProperty(document, 'execCommand', { configurable: true, value: exec });
-    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=stats` });
     await user.click(await screen.findByRole('button', { name: 'Copy source' }));
     expect(exec).toHaveBeenCalledWith('copy');
     expect(await screen.findByText('Copied', { selector: 'button' })).toBeInTheDocument();
@@ -186,7 +193,7 @@ describe('source copy button', () => {
   it('says so when copying is impossible', async () => {
     Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
     Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
-    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=stats` });
     await user.click(await screen.findByRole('button', { name: 'Copy source' }));
     expect(await screen.findByText('Copy failed', { selector: 'button' })).toBeInTheDocument();
   });

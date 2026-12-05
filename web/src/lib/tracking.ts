@@ -62,6 +62,17 @@ export const TRACKING_FIELDS: readonly TrackingField[] = [
 
 export type MapGuidedField = Omit<TrackingField, 'key'> & { key: MapGuidedKey };
 
+/** Defaults of the map-guided tuning (docs/API.md CameraConfig.tracking). */
+export const MAP_GUIDED_DEFAULTS: Record<MapGuidedKey, number> = {
+  hintMotionMargin: 0.1,
+  maxHintWork: 0.15,
+  hintedScanBands: 12,
+  hintSuspendFrames: 30,
+  mapPosSigmaM: 0.1,
+  mapYawSigmaDeg: 1.5,
+  trustedFullScanInterval: 30,
+};
+
 /** Map-guided detection tuning (docs/API.md CameraConfig.tracking, additive). */
 export const MAP_GUIDED_FIELDS: readonly MapGuidedField[] = [
   { key: 'mapPosSigmaM', label: 'Robot pose error', unit: 'm', min: 0, max: 5, decimals: 2, hint: 'How far off the robot’s pose may be. Sizes the windows for tags predicted from the map.' },
@@ -74,6 +85,56 @@ export const MAP_GUIDED_FIELDS: readonly MapGuidedField[] = [
 ];
 
 export const STRICT_RERUN_HINT = 'A tracked tag that is not found triggers a full re-scan of the same frame, so it is never missed, but worst-case latency is higher.';
+
+// ---------- search mode: tracking.enabled / mapGuided / mapTrusted as one choice ----------
+
+/**
+ * The three tracking switches are one ladder (each needs the one before), so the UI offers them as one choice.
+ * It still saves the same three fields.
+ */
+export type SearchMode = 'full' | 'tracking' | 'mapGuided' | 'mapTrusted';
+
+export function searchModeOf(t: TrackingConfig): SearchMode {
+  if (!t.enabled) return 'full';
+  if (t.mapGuided === undefined || t.mapGuided === false) return 'tracking';
+  return t.mapTrusted ? 'mapTrusted' : 'mapGuided';
+}
+
+/** The fields to set for a mode. Only fields the daemon knows (`has`) are touched; "full" only turns tracking off and keeps the rest. */
+export function searchModePatch(mode: SearchMode, has: { mapGuided: boolean; mapTrusted: boolean }): Partial<TrackingConfig> {
+  if (mode === 'full') return { enabled: false };
+  const out: Partial<TrackingConfig> = { enabled: true };
+  if (has.mapGuided) out.mapGuided = mode === 'mapGuided' || mode === 'mapTrusted';
+  if (has.mapTrusted) out.mapTrusted = mode === 'mapTrusted';
+  return out;
+}
+
+export const SEARCH_MODES: { value: SearchMode; label: string; hint: string; more: string }[] = [
+  {
+    value: 'full',
+    label: 'Full scan',
+    hint: 'Scans the whole frame every time.',
+    more: 'The slowest mode, but nothing depends on earlier frames: every tag is found on the frame it appears.',
+  },
+  {
+    value: 'tracking',
+    label: 'Tracking',
+    hint: 'Searches around tags it already sees and sweeps the rest in the background.',
+    more: 'Tags it is following are detected exactly as in a full scan. A newly appearing tag can be found a few frames later.',
+  },
+  {
+    value: 'mapGuided',
+    label: 'Map-guided',
+    hint: 'Tracking, plus the field map predicts where new tags will appear.',
+    more: "Uses the field layout and the robot's pose (or this camera's last pose turned by the gyro), so tags entering the view are found at once. It only decides where to look: reported tags are unchanged, and a wrong robot pose costs time, not accuracy.",
+  },
+  {
+    value: 'mapTrusted',
+    label: 'Map-trusted',
+    hint: "Test mode. Skips the background sweep while the map's predictions hold. Leave off for competition.",
+    more: 'Looks only where tags are predicted or followed, with a full safety scan every few frames. A tag the field layout does not predict can go unseen until the next safety scan.',
+  },
+];
 
 /** The tracking config with defaults for anything an older daemon did not send. */
 export function trackingOf(cfg: { tracking?: Partial<TrackingConfig> } | undefined): TrackingConfig {

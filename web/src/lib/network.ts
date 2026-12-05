@@ -31,17 +31,17 @@ export const FIELD_MODES: { value: FieldModeSetting; label: string; help: string
   {
     value: 'auto',
     label: 'Auto',
-    help: 'Use the competition budget only while the robot reports that it is connected to a field. At home there is no competition limit.',
+    help: 'Field budget while the robot reports that it is on a field; home budget otherwise.',
   },
   {
     value: 'on',
-    label: 'On',
-    help: 'Always use the competition budget. Use this to rehearse at home, or if your robot code does not report the field.',
+    label: 'Always on',
+    help: 'Always use the field budget. To rehearse at home, or if your robot code does not report the field.',
   },
   {
     value: 'off',
-    label: 'Off',
-    help: 'Never use the competition budget, even on a field. Only the home budget below applies, if you set one.',
+    label: 'Always off',
+    help: 'Never use the field budget, even on a field. Only the home budget applies.',
   },
 ];
 
@@ -58,19 +58,19 @@ export type BudgetWording = {
 
 const COMPETITION_WHY: Record<string, string> = {
   fms_attached: 'robot reports a field connection',
-  forced_on: 'forced on',
+  forced_on: 'field mode is always on',
 };
 const HOME_WHY: Record<string, string> = {
   fms_not_attached: 'the robot reports no field connection',
   no_fms_topic: 'robot code does not report the field',
-  forced_off: 'field mode is off',
+  forced_off: 'field mode is always off',
 };
 
 export function budgetWording(n: NetworkStatus): BudgetWording {
   const reason = n.fieldMode.reason;
   if (n.fieldMode.active) {
     const why = COMPETITION_WHY[reason] ?? reason;
-    return { basis: `Competition budget: ${why}`, why: null };
+    return { basis: `Field budget: ${why}`, why: null };
   }
   const why = HOME_WHY[reason] ?? reason;
   const cap = why.charAt(0).toUpperCase() + why.slice(1);

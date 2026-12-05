@@ -2854,3 +2854,307 @@ body:has(.dirty-bar) .toasts {
   color: var(--text);
   font-weight: 500;
 }
+
+/* ---------- tabs (camera setup, settings) ---------- */
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--hairline);
+  margin-bottom: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--text-2);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--text);
+}
+.tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--text);
+}
+.tab-flag {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--bad);
+  color: var(--surface);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.tab-panel[hidden] {
+  display: none;
+}
+.tab-narrow {
+  max-width: 640px;
+}
+
+/* ---------- segmented choice (search mode, field mode) ---------- */
+.segmented {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.segmented legend {
+  padding: 0 0 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--text);
+}
+.seg-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 6px 8px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  cursor: pointer;
+  box-shadow:
+    -1px 0 0 var(--border),
+    0 -1px 0 var(--border);
+}
+.seg:hover {
+  color: var(--text);
+  background: var(--fill);
+}
+.seg[data-selected] {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.seg input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.seg:has(input:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: -4px;
+}
+.seg[data-selected]:has(input:focus-visible) {
+  outline-color: var(--on-primary);
+}
+.seg-tag {
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--warn);
+}
+.seg[data-selected] .seg-tag {
+  color: inherit;
+  opacity: 0.8;
+}
+.seg-desc {
+  line-height: 18px;
+}
+.search-mode-card .disclosure {
+  margin-top: 12px;
+}
+.segmented .fm-robot {
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* ---------- "More" help, defaults line, badges ---------- */
+.more-btn {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.defaults-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 4px 0 10px;
+}
+.changed-count {
+  font-weight: 400;
+}
+.badge-instant {
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+/* ---------- overflow menu ---------- */
+.menu-wrap {
+  position: relative;
+}
+.icon-btn {
+  width: 44px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+}
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+}
+.menu-item {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  font-weight: 500;
+  cursor: pointer;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--fill);
+}
+.menu-item.danger {
+  color: var(--bad);
+}
+.menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---------- camera setup: header, pinned preview beside the tabs ---------- */
+.cam-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+  margin-top: 24px;
+}
+.cam-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.cam-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  margin-top: 16px;
+  align-items: start;
+}
+@media (min-width: 1180px) {
+  .cam-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 24px 32px;
+  }
+  .cam-preview-col {
+    position: sticky;
+    top: 24px;
+  }
+}
+.cam-settings-col {
+  min-width: 0;
+}
+.cand-disclosure {
+  margin-top: 4px;
+}
+.cand-disclosure .cand-block {
+  border-top: 0;
+  padding-top: 0;
+}
+.preview-opts {
+  margin-top: 8px;
+}
+.preview-opts .kv.edit {
+  border-top: 0;
+}
+/* phones: every tab stays in view; equal columns, a long label wraps onto a second line */
+@media (max-width: 479px) {
+  .tabs {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .tab {
+    justify-content: center;
+    padding: 6px 4px;
+    font-size: 13px;
+    line-height: 16px;
+    white-space: normal;
+    text-align: center;
+  }
+}
+/* touch widths: the inline "More" / "Reset to defaults" links and menu items keep a 44 px hit area without moving the text */
+@media (max-width: 767px) {
+  .more-btn {
+    display: inline-block;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 13px 6px;
+    margin: -13px -6px;
+  }
+  .menu-item {
+    min-height: 44px;
+  }
+}

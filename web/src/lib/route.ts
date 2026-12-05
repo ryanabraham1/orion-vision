@@ -14,9 +14,45 @@ export function parseHash(hash: string): Route {
   return { page, id: id ? decodeURIComponent(id) : undefined };
 }
 
-export function href(page: Page, id?: string): string {
-  if (page === 'overview') return '#/';
-  return `#/${page}${id ? `/${encodeURIComponent(id)}` : ''}`;
+export function href(page: Page, id?: string, query?: Record<string, string>): string {
+  const q = query && Object.keys(query).length ? `?${new URLSearchParams(query).toString()}` : '';
+  if (page === 'overview') return `#/${q}`;
+  return `#/${page}${id ? `/${encodeURIComponent(id)}` : ''}${q}`;
+}
+
+/** A `?name=value` parameter of the current hash (page-local state such as the open tab). */
+export function hashParam(name: string): string | undefined {
+  const q = window.location.hash.split('?')[1];
+  return q ? (new URLSearchParams(q).get(name) ?? undefined) : undefined;
+}
+
+/**
+ * The open tab of a page, kept in the address (`#/settings?tab=device`) so a reload, the back button after a
+ * "leave without saving?" prompt, or a shared link lands on the same tab. Changing tabs replaces the address
+ * (no history entry per click) and never counts as leaving the page.
+ */
+export function useHashTab<T extends string>(ids: readonly T[], fallback: T): [T, (t: T) => void] {
+  const read = (): T => {
+    const v = hashParam('tab');
+    return v && (ids as readonly string[]).includes(v) ? (v as T) : fallback;
+  };
+  const [tab, setTab] = useState<T>(read);
+  useEffect(() => {
+    const f = () => setTab(read());
+    window.addEventListener('hashchange', f);
+    return () => window.removeEventListener('hashchange', f);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const set = (t: T) => {
+    setTab(t);
+    const [path, q] = window.location.hash.split('?');
+    const params = new URLSearchParams(q ?? '');
+    if (t === fallback) params.delete('tab');
+    else params.set('tab', t);
+    const qs = params.toString();
+    history.replaceState(history.state, '', `${path || '#/'}${qs ? `?${qs}` : ''}`);
+  };
+  return [tab, set];
 }
 
 export function sameRoute(a: string, b: string): boolean {
@@ -26,8 +62,8 @@ export function sameRoute(a: string, b: string): boolean {
 }
 
 /** Goes to a page; asks first when something on the current page is unsaved. */
-export function navigate(page: Page, id?: string) {
-  const target = href(page, id);
+export function navigate(page: Page, id?: string, query?: Record<string, string>) {
+  const target = href(page, id, query);
   if (isDirty() && !sameRoute(window.location.hash, target)) {
     requestLeave(() => {
       window.location.hash = target;

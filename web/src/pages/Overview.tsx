@@ -1,5 +1,6 @@
 import type { Camera, CameraStatus, Status } from '../api/types';
 import { fmtAgo, fmtMb, fmtMode, fmtNum, fmtOffset, fmtUs } from '../lib/format';
+import { searchModeOf, trackingOf } from '../lib/tracking';
 import { useDocumentTitle } from '../lib/hooks';
 import { useLatestPose, useLive, useOffline } from '../state/context';
 import { useCameras, useSettings } from '../state/data';
@@ -73,6 +74,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             {synced ? <StatusLabel tone={tone('ok')}>Time synced</StatusLabel> : <StatusLabel tone={tone('warn')}>Time not synced</StatusLabel>}
             {recordingThis && <StatusLabel tone={tone('rec')}>Recording</StatusLabel>}
             {s.timestampSource === 'dequeue' && <StatusLabel tone={tone('warn')}>Timestamps from dequeue</StatusLabel>}
+            {cam.config.tracking && searchModeOf(trackingOf(cam.config)) === 'mapTrusted' && <StatusLabel tone={tone('warn')}>Map-trusted (experimental)</StatusLabel>}
           </div>
           <TrackingLine tracking={s.tracking} />
           {notes.length > 0 && !offline && (

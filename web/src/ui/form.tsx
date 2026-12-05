@@ -1,14 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { fmtNum } from '../lib/format';
+import { MoreHint } from './primitives';
 
 // ---- form validity: Save is disabled while any field holds text that is not a valid value ----
 
 type Validity = { set: (key: string, invalid: boolean) => void; count: number };
 const VCtx = createContext<Validity | null>(null);
 
+/** Scopes nest: an inner scope (one tab) counts its own fields and also reports them to the outer one (the whole form). */
 export function FormScope({ children, onInvalidCount }: { children: ReactNode; onInvalidCount?: (n: number) => void }) {
+  const parent = useContext(VCtx);
+  const parentSet = parent?.set;
   const [bad, setBad] = useState<ReadonlySet<string>>(new Set());
   const set = useCallback((key: string, invalid: boolean) => {
+    parentSet?.(key, invalid);
     setBad((prev) => {
       if (prev.has(key) === invalid) return prev;
       const next = new Set(prev);
@@ -16,7 +21,7 @@ export function FormScope({ children, onInvalidCount }: { children: ReactNode; o
       else next.delete(key);
       return next;
     });
-  }, []);
+  }, [parentSet]);
   const count = bad.size;
   useEffect(() => onInvalidCount?.(count), [count, onInvalidCount]);
   const value = useMemo(() => ({ set, count }), [set, count]);
@@ -116,14 +121,18 @@ export function NumInput({ id, value, onChange, min, max, step = 'any', decimals
 
 // ---- rows in the "key … value" card style ----
 
-export function RowField({ label, children, error, hint, stacked = false }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode; /** Label above a full-width control instead of beside a 112 px one. */ stacked?: boolean }) {
+export function RowField({ label, children, error, hint, more, stacked = false }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode; /** Longer help shown after "More". */ more?: ReactNode; /** Label above a full-width control instead of beside a 112 px one. */ stacked?: boolean }) {
   const id = useId();
   const eid = `${id}-e`;
   return (
     <div className={`kv edit ${stacked ? 'stacked' : ''}`}>
       <label htmlFor={id}>{label}</label>
       <span>{children({ id, describedBy: error ? eid : undefined })}</span>
-      {hint && !error && <span className="row-note muted">{hint}</span>}
+      {hint && !error && (
+        <span className="row-note muted">
+          <MoreHint more={more}>{hint}</MoreHint>
+        </span>
+      )}
       {error && (
         <span id={eid} className="row-note field-error">
           {error}
@@ -133,18 +142,18 @@ export function RowField({ label, children, error, hint, stacked = false }: { la
   );
 }
 
-export function RowNum({ label, hint, ...p }: { label: ReactNode; hint?: ReactNode } & Omit<NumInputProps, 'id' | 'onInvalidText' | 'compact'>) {
+export function RowNum({ label, hint, more, ...p }: { label: ReactNode; hint?: ReactNode; more?: ReactNode } & Omit<NumInputProps, 'id' | 'onInvalidText' | 'compact'>) {
   const [err, setErr] = useState<string | undefined>(undefined);
   return (
-    <RowField label={label} hint={hint} error={err}>
+    <RowField label={label} hint={hint} more={more} error={err}>
       {({ id, describedBy }) => <NumInput id={id} compact aria-describedby={describedBy} onInvalidText={setErr} {...p} />}
     </RowField>
   );
 }
 
-export function RowSelect({ label, value, onChange, options, disabled, hint }: { label: ReactNode; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; disabled?: boolean; hint?: ReactNode }) {
+export function RowSelect({ label, value, onChange, options, disabled, hint, more }: { label: ReactNode; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; disabled?: boolean; hint?: ReactNode; more?: ReactNode }) {
   return (
-    <RowField label={label} hint={hint}>
+    <RowField label={label} hint={hint} more={more}>
       {({ id }) => (
         <select id={id} className="select compact" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
           {options.map((o) => (
@@ -176,10 +185,10 @@ export function RowCheck({ label, checked, onChange, disabled }: { label: ReactN
  * An on/off switch row (role="switch") for a setting that deserves more weight than a checkbox. The state is
  * also spelled out ("On" / "Off") beside the control, so it never relies on position or colour alone.
  */
-export function RowSwitch({ label, checked, onChange, disabled, hint, className = '' }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; hint?: ReactNode; className?: string }) {
+export function RowSwitch({ label, checked, onChange, disabled, hint, more, className = '' }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; hint?: ReactNode; more?: ReactNode; className?: string }) {
   const hid = useId();
   return (
-    <RowField label={label} hint={hint ? <span id={hid}>{hint}</span> : undefined}>
+    <RowField label={label} hint={hint ? <span id={hid}>{hint}</span> : undefined} more={more}>
       {({ id }) => (
         <span className={`switch-ctl ${className}`}>
           <span className="switch-state" aria-hidden="true">
@@ -196,10 +205,42 @@ export function RowSwitch({ label, checked, onChange, disabled, hint, className 
   );
 }
 
-export function RowText({ label, value, onChange, placeholder, error, hint }: { label: ReactNode; value: string; onChange: (v: string) => void; placeholder?: string; error?: string; hint?: ReactNode }) {
+export function RowText({ label, value, onChange, placeholder, error, hint, more }: { label: ReactNode; value: string; onChange: (v: string) => void; placeholder?: string; error?: string; hint?: ReactNode; more?: ReactNode }) {
   return (
-    <RowField label={label} error={error} hint={hint} stacked>
+    <RowField label={label} error={error} hint={hint} more={more} stacked>
       {({ id, describedBy }) => <input id={id} className="input mono" value={value} placeholder={placeholder} aria-invalid={error ? true : undefined} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value)} />}
     </RowField>
+  );
+}
+
+/**
+ * Top line of an "Advanced" section: how many values differ from the defaults, and a way back to them.
+ * Reset only changes the draft; it is saved (or discarded) like any other edit.
+ */
+export function DefaultsBar({ changed, total, onReset, what = 'values' }: { changed: number; total: number; onReset: () => void; what?: string }) {
+  return (
+    <div className="defaults-bar small">
+      <span className="muted">{changed === 0 ? `All ${total} ${what} at their defaults.` : `${changed} of ${total} ${what} changed from the default.`}</span>
+      {changed > 0 && (
+        <button type="button" className="more-btn" onClick={onReset}>
+          Reset to defaults
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** "Advanced detection · 3 changed": the count is part of the label so a tuned section is visible while closed. */
+export function changedLabel(label: string, changed: number): ReactNode {
+  return (
+    <>
+      {label}
+      {changed > 0 && (
+        <>
+          {' '}
+          <span className="muted changed-count">· {changed} changed</span>
+        </>
+      )}
+    </>
   );
 }

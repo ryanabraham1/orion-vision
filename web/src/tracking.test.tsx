@@ -9,6 +9,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 const FRONT = 'usb-0:1.2';
 const HASH = `#/cameras/${encodeURIComponent(FRONT)}`;
+const DET = `${HASH}?tab=detection`;
+const STATS = `${HASH}?tab=stats`;
 const putsTo = (d: MockDaemon, part: string) => d.calls.filter((c) => c.method === 'PUT' && c.path.includes(part));
 
 const base: TrackingStatus = {
@@ -60,71 +62,108 @@ describe('tag tracking labels', () => {
   });
 });
 
-describe('camera setup: tag tracking switch', () => {
-  it('is on by default, and switching it off saves exactly { tracking: { enabled: false } }', async () => {
-    const { daemon, user } = await setup({ hash: HASH });
-    const sw = await screen.findByRole('switch', { name: 'Tag tracking' });
-    expect(sw).toBeChecked();
-    expect(screen.getByText(/searches only around tags it already sees/i)).toBeInTheDocument();
-    await user.click(sw);
-    expect(sw).not.toBeChecked();
+describe('camera setup: search mode', () => {
+  const save = async (user: Awaited<ReturnType<typeof setup>>['user']) => user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+  it('is Map-guided by default, and Full scan saves exactly { tracking: { enabled: false } }', async () => {
+    const { daemon, user } = await setup({ hash: DET });
+    expect(await screen.findByRole('radio', { name: 'Map-guided' })).toBeChecked();
+    expect(screen.getByText(/the field map predicts where new tags will appear/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Full scan' }));
+    expect(screen.getByRole('radio', { name: 'Full scan' })).toBeChecked();
     expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument();
     expect(putsTo(daemon, '/config')).toHaveLength(0); // follows the page's save pattern
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await save(user);
     await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());
     const puts = putsTo(daemon, '/config');
     expect(puts).toHaveLength(1);
     expect(puts[0]!.body).toEqual({ tracking: { enabled: false } });
-    expect(screen.getByRole('switch', { name: 'Tag tracking' })).not.toBeChecked();
-    // and back on
-    await user.click(screen.getByRole('switch', { name: 'Tag tracking' }));
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(screen.getByRole('radio', { name: 'Full scan' })).toBeChecked();
+    // and back
+    await user.click(screen.getByRole('radio', { name: 'Map-guided' }));
+    await save(user);
     await waitFor(() => expect(putsTo(daemon, '/config')).toHaveLength(2));
     expect(putsTo(daemon, '/config')[1]!.body).toEqual({ tracking: { enabled: true } });
   });
 
-  it('discard puts the switch back', async () => {
-    const { user } = await setup({ hash: HASH });
-    const sw = await screen.findByRole('switch', { name: 'Tag tracking' });
-    await user.click(sw);
-    await user.click(screen.getByRole('button', { name: 'Discard' }));
-    expect(screen.getByRole('switch', { name: 'Tag tracking' })).toBeChecked();
+  it('describes only the selected mode, with the longer text behind More', async () => {
+    const { user } = await setup({ hash: DET });
+    const card = (await screen.findByRole('heading', { name: 'Search mode' })).closest('section')!;
+    expect(within(card).queryByText(/Scans the whole frame every time/)).not.toBeInTheDocument();
+    expect(within(card).queryByText(/a wrong robot pose costs time, not accuracy/)).not.toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: 'More' }));
+    expect(within(card).getByText(/a wrong robot pose costs time, not accuracy/)).toBeInTheDocument();
+    await user.click(within(card).getByRole('radio', { name: 'Full scan' }));
+    expect(within(card).getByText(/Scans the whole frame every time/)).toBeInTheDocument();
   });
 
-  it('greys out the advanced tracking fields while tracking is off, but keeps them readable', async () => {
+  it('discard puts the choice back', async () => {
+    const { user } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('radio', { name: 'Full scan' }));
+    await user.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(screen.getByRole('radio', { name: 'Map-guided' })).toBeChecked();
+  });
+
+  it('lives on the Detection tab, which is kept in the address and across cameras', async () => {
     const { user } = await setup({ hash: HASH });
-    await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
-    const group = screen.getByRole('group', { name: 'Tag tracking' });
-    const maxRois = within(group).getByLabelText(/Most windows/);
-    expect(maxRois).toBeEnabled();
-    expect(maxRois).toHaveValue('32');
-    expect(within(group).getByText(/Range 1–256/)).toBeInTheDocument();
-    await user.click(screen.getByRole('switch', { name: 'Tag tracking' }));
-    expect(maxRois).toBeDisabled();
-    expect(maxRois).toHaveValue('32');
-    expect(within(group).getAllByRole('textbox').every((i) => (i as HTMLInputElement).disabled)).toBe(true);
-    expect(within(group).getByText(/switched off/i)).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Image' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('radio', { name: 'Full scan' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Detection' }));
+    expect(window.location.hash).toContain('tab=detection');
+    expect(screen.getByRole('radio', { name: 'Full scan' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^rear/ }));
+    await waitFor(() => expect(window.location.hash).toMatch(/usb-0%3A1\.3.*tab=detection/));
+    expect(await screen.findByRole('tab', { name: 'Detection' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('shows only the tuning of the chosen mode, and none for a full scan', async () => {
+    const { user } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('button', { name: /Tracking tuning/ }));
+    const group = screen.getByRole('group', { name: 'Tracking tuning' });
+    expect(within(group).getByLabelText(/Most windows/)).toHaveValue('32');
+    expect(within(group).getByLabelText(/Robot pose error/)).toBeInTheDocument();
+    expect(within(group).queryByLabelText(/Safety scan when trusting the map/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: /^Map-trusted/ }));
+    expect(within(group).getByLabelText(/Safety scan when trusting the map/)).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Tracking' }));
+    expect(within(group).queryByLabelText(/Robot pose error/)).not.toBeInTheDocument();
+    expect(within(group).getByLabelText(/Most windows/)).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Full scan' }));
+    expect(screen.queryByRole('button', { name: /Tracking tuning/ })).not.toBeInTheDocument();
   });
 
   it('saves an advanced value as a minimal nested patch', async () => {
-    const { daemon, user } = await setup({ hash: HASH });
-    await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
+    const { daemon, user } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('button', { name: /Tracking tuning/ }));
     const bands = screen.getByLabelText(/Background sweep bands/);
     await user.clear(bands);
     await user.type(bands, '8');
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await save(user);
     await waitFor(() => expect(putsTo(daemon, '/config')).toHaveLength(1));
     expect(putsTo(daemon, '/config')[0]!.body).toEqual({ tracking: { scanBands: 8 } });
   });
 
+  it('counts values changed from the defaults and resets them', async () => {
+    const { user } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('button', { name: /Tracking tuning/ }));
+    const group = screen.getByRole('group', { name: 'Tracking tuning' });
+    expect(within(group).getByText(/^All \d+ values at their defaults\.$/)).toBeInTheDocument();
+    const rois = within(group).getByLabelText(/Most windows/);
+    await user.clear(rois);
+    await user.type(rois, '10');
+    expect(screen.getByRole('button', { name: /Tracking tuning · 1 changed/ })).toBeInTheDocument();
+    expect(within(group).getByText(/^1 of \d+ values changed from the default\.$/)).toBeInTheDocument();
+    await user.click(within(group).getByRole('button', { name: 'Reset to defaults' }));
+    expect(rois).toHaveValue('32');
+    expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument();
+  });
+
   it('has the work bound, lost-tag search margin and always-re-scan switch, and saves them as a minimal patch', async () => {
-    const { daemon, user } = await setup({ hash: HASH });
-    await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
-    const group = screen.getByRole('group', { name: 'Tag tracking' });
+    const { daemon, user } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('button', { name: /Tracking tuning/ }));
+    const group = screen.getByRole('group', { name: 'Tracking tuning' });
     expect(within(group).getByLabelText(/Most work per frame/)).toHaveValue('0.85');
     expect(within(group).getByLabelText(/Lost tag search margin/)).toHaveValue('256');
-    expect(within(group).getByText(/Range 0.05–1/)).toBeInTheDocument();
-    expect(within(group).getAllByText(/Range 0–4096/)).toHaveLength(2); // band overlap and lost tag margin
     const strict = within(group).getByRole('switch', { name: 'Always re-scan a lost tag' });
     expect(strict).not.toBeChecked();
     expect(within(group).getByText(/never missed, but worst-case latency is higher/)).toBeInTheDocument();
@@ -132,35 +171,38 @@ describe('camera setup: tag tracking switch', () => {
     await user.clear(work);
     await user.type(work, '0.5');
     await user.click(strict);
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await save(user);
     await waitFor(() => expect(putsTo(daemon, '/config')).toHaveLength(1));
     expect(putsTo(daemon, '/config')[0]!.body).toEqual({ tracking: { maxFrameWork: 0.5, strictRerun: true } });
     await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());
-    expect(within(screen.getByRole('group', { name: 'Tag tracking' })).getByRole('switch', { name: 'Always re-scan a lost tag' })).toBeChecked();
+    expect(within(screen.getByRole('group', { name: 'Tracking tuning' })).getByRole('switch', { name: 'Always re-scan a lost tag' })).toBeChecked();
   });
 
-  it('refuses an out-of-range advanced value before it is sent', async () => {
-    const { daemon, user } = await setup({ hash: HASH });
-    await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
+  it('refuses an out-of-range advanced value before it is sent, and flags its tab', async () => {
+    const { daemon, user } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('button', { name: /Tracking tuning/ }));
     const rois = screen.getByLabelText(/Most windows/);
     await user.clear(rois);
     await user.type(rois, '999');
     expect(await screen.findByText('At most 256')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    expect(screen.getByRole('tab', { name: 'Detection (needs attention)' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Image' }));
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled(); // the hidden tab still counts
     expect(putsTo(daemon, '/config')).toHaveLength(0);
   });
 
   it("shows the daemon's 400 message inline and keeps the change so it can be retried", async () => {
     const { daemon, user } = await setup({
-      hash: HASH,
+      hash: DET,
       before: (d) => d.faults.push({ match: '/config', method: 'PUT', once: true, res: { status: 400, json: { error: { code: 'invalid', message: 'tracking.maxRois: must be in [1, 128]' } } } }),
     });
-    await user.click(await screen.findByRole('switch', { name: 'Tag tracking' }));
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await user.click(await screen.findByRole('radio', { name: 'Full scan' }));
+    await save(user);
     expect(await screen.findByText(/tracking\.maxRois: must be in \[1, 128\]/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
-    expect(screen.getByRole('switch', { name: 'Tag tracking' })).not.toBeChecked();
-    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(screen.getByRole('radio', { name: 'Full scan' })).toBeChecked();
+    await save(user);
     await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());
     expect(putsTo(daemon, '/config')).toHaveLength(2);
   });
@@ -196,7 +238,7 @@ describe('camera setup: tracking readout', () => {
   const readout = () => screen.findByRole('region', { name: 'Tag tracking status' });
 
   it('shows a tracked second with the detect times side by side', async () => {
-    const { pump } = await setup({ hash: HASH, before: (d) => (d.trackingPin = 'tracked') });
+    const { pump } = await setup({ hash: STATS, before: (d) => (d.trackingPin = 'tracked') });
     await pump(500);
     const card = await readout();
     expect(within(card).getByText('Tracked', { selector: '.status span' })).toBeInTheDocument();
@@ -215,7 +257,7 @@ describe('camera setup: tracking readout', () => {
   });
 
   it('shows a full scan with its reason in words', async () => {
-    const { pump } = await setup({ hash: HASH, before: (d) => (d.trackingPin = 'full') });
+    const { pump } = await setup({ hash: STATS, before: (d) => (d.trackingPin = 'full') });
     await pump(500);
     const card = await readout();
     expect(within(card).getByText('Full scan', { selector: '.status span' })).toBeInTheDocument();
@@ -223,7 +265,7 @@ describe('camera setup: tracking readout', () => {
   });
 
   it('shows a fallback full scan, its reason and the fallback column', async () => {
-    const { pump } = await setup({ hash: HASH, before: (d) => (d.trackingPin = 'fallback_full') });
+    const { pump } = await setup({ hash: STATS, before: (d) => (d.trackingPin = 'fallback_full') });
     await pump(500);
     const card = await readout();
     expect(within(card).getByText('Fallback full scan')).toBeInTheDocument();
@@ -232,11 +274,12 @@ describe('camera setup: tracking readout', () => {
   });
 
   it('says "Off — scanning the whole frame." when tracking is disabled', async () => {
-    const { user, daemon, pump } = await setup({ hash: HASH });
-    await user.click(await screen.findByRole('switch', { name: 'Tag tracking' }));
+    const { user, daemon, pump } = await setup({ hash: DET });
+    await user.click(await screen.findByRole('radio', { name: 'Full scan' }));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(putsTo(daemon, '/config')).toHaveLength(1));
     await pump(500);
+    await user.click(screen.getByRole('tab', { name: 'Stats' }));
     const card = await readout();
     expect(within(card).getByText('Off — scanning the whole frame.')).toBeInTheDocument();
     expect(within(card).queryByRole('table')).not.toBeInTheDocument();
@@ -244,7 +287,7 @@ describe('camera setup: tracking readout', () => {
 
   it('shows an unknown fallback reason as the raw string', async () => {
     const { pump } = await setup({
-      hash: HASH,
+      hash: STATS,
       before: (d) => {
         d.trackingPin = 'fallback_full';
         const orig = (d as unknown as { trackNow: (c: unknown, t: number) => { reason: string | null } }).trackNow.bind(d);
@@ -257,7 +300,7 @@ describe('camera setup: tracking readout', () => {
 
   it('shows the lost-tag totals when the daemon reports them', async () => {
     const { pump } = await setup({
-      hash: HASH,
+      hash: STATS,
       before: (d) => {
         d.trackingPin = 'tracked';
         const orig = (d as unknown as { trackingStatus: (...a: unknown[]) => TrackingStatus }).trackingStatus.bind(d);
@@ -272,7 +315,7 @@ describe('camera setup: tracking readout', () => {
 
   it('shows no lost-tag rows when the daemon does not report them', async () => {
     const { pump } = await setup({
-      hash: HASH,
+      hash: STATS,
       before: (d) => {
         d.trackingPin = 'tracked';
         const orig = (d as unknown as { trackingStatus: (...a: unknown[]) => TrackingStatus }).trackingStatus.bind(d);
@@ -289,14 +332,15 @@ describe('camera setup: tracking readout', () => {
     expect(within(card).queryByText('Lost-tag searches, since start')).not.toBeInTheDocument();
   });
 
-  it('renders without any tracking fields (older daemon): no readout, no switch, a plain note, and saving still works', async () => {
-    const { daemon, user } = await setup({ hash: HASH, before: (d) => (d.trackingSupported = false) });
-    await screen.findByLabelText('Max tag distance (m)');
+  it('renders without any tracking fields (older daemon): no readout, no mode choice, a plain note, and saving still works', async () => {
+    const { daemon, user } = await setup({ hash: DET, before: (d) => (d.trackingSupported = false) });
+    expect(await screen.findByText(/Tag tracking is not available/)).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Full scan' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Tracking tuning/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Stats' }));
     expect(screen.queryByRole('region', { name: 'Tag tracking status' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('switch', { name: /Tag tracking|Map-guided|search windows/ })).not.toBeInTheDocument();
-    expect(screen.getByText(/Tag tracking is not available/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Advanced detection/ }));
-    expect(screen.queryByRole('group', { name: 'Tag tracking' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /search windows/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Mounting & pose' }));
     const dist = screen.getByLabelText('Max tag distance (m)');
     await user.clear(dist);
     await user.type(dist, '7');

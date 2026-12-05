@@ -18,7 +18,7 @@ function media(matching: (q: string) => boolean) {
 
 describe('advanced detection settings', () => {
   it('are closed by default, open on demand and keep the basics visible', async () => {
-    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=detection` });
     await screen.findByLabelText('Tag size (mm)');
     expect(screen.getByLabelText('Only these tag IDs')).toBeInTheDocument();
     const toggle = screen.getByRole('button', { name: /Advanced detection/ });
@@ -32,7 +32,7 @@ describe('advanced detection settings', () => {
   });
 
   it('saves a change made inside the disclosure', async () => {
-    const { daemon, user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}` });
+    const { daemon, user } = await setup({ hash: `#/cameras/${encodeURIComponent(FRONT)}?tab=detection` });
     await user.click(await screen.findByRole('button', { name: /Advanced detection/ }));
     const bits = screen.getByLabelText('Max bit errors');
     await user.clear(bits);

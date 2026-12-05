@@ -6,18 +6,18 @@ import { fmtMode, fmtNum, middleTruncate } from '../lib/format';
 import { useDocumentTitle, useStoredFlag } from '../lib/hooks';
 import { PRESET_ORDER, STREAM_PRESETS, fmtPreview, isReduced, presetLabel, presetOf, previewSize, streamFor, streamPatch, withPreset } from '../lib/network';
 import type { StreamPreset } from '../api/types';
-import { href, navigate } from '../lib/route';
+import { hashParam, href, navigate, useHashTab } from '../lib/route';
 import { useUnsavedGuard } from '../lib/guard';
 import { useLive, useOffline } from '../state/context';
 import { useCameras } from '../state/data';
-import { FormScope, NumInput, RowCheck, RowNum, RowSelect, RowSwitch, RowText } from '../ui/form';
+import { changedLabel, DefaultsBar, FormScope, NumInput, RowNum, RowSelect, RowSwitch, RowText } from '../ui/form';
 import { ConfirmDialog } from '../ui/Modal';
 import { Preview } from '../ui/Preview';
 import { DirtyBar } from '../ui/DirtyBar';
-import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status } from '../ui/primitives';
+import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, MenuButton, MoreHint, PageHead, Segmented, StaleTag, Status, TabPanel, Tabs, type TabSpec } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
 import { TrackingReadout } from '../ui/TrackingReadout';
-import { MAP_GUIDED_FIELDS, STRICT_RERUN_HINT, TRACKING_FIELDS, trackingOf } from '../lib/tracking';
+import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SEARCH_MODES, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, searchModeOf, searchModePatch, trackingOf, type MapGuidedField, type MapGuidedKey, type SearchMode, type TrackingField, type TrackingTuningKey } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -101,7 +101,7 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
             {c.name}
             {note}
           </span>
-          <input id={inputId} type="checkbox" checked={local !== 0} disabled={off} onChange={(e) => change(e.target.checked ? 1 : 0, 0)} />
+          <input id={inputId} className="switch" type="checkbox" role="switch" checked={local !== 0} disabled={off} onChange={(e) => change(e.target.checked ? 1 : 0, 0)} />
         </label>
       ) : c.type === 'menu' ? (
         <Field
@@ -141,6 +141,21 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
 
 // ---------- editor ----------
 
+type CamTab = 'image' | 'detection' | 'pose' | 'stats';
+const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'pose', 'stats'];
+
+type DetectorAdvancedKey = 'maxHamming' | 'minDecisionMargin' | 'minTagSidePx' | 'minWhiteBlackDiff' | 'decodeSharpening' | 'quadSigma' | 'threads';
+/** oriond's defaults (daemon/src/config/types.h DetectorCfg). */
+const DETECTOR_ADVANCED_DEFAULTS: Record<DetectorAdvancedKey, number> = {
+  maxHamming: 1,
+  minDecisionMargin: 30,
+  minTagSidePx: 6,
+  minWhiteBlackDiff: 25,
+  decodeSharpening: 0.25,
+  quadSigma: 0,
+  threads: 2,
+};
+
 function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => void }) {
   const notify = useToast();
   const base = cam.config;
@@ -152,6 +167,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   }
   const [idsText, setIdsText] = useState(() => base.detector.allowedIds.join(', '));
   const [invalid, setInvalid] = useState(0);
+  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, pose: 0, stats: 0 });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [controls, setControls] = useState<Control[]>(cam.controls);
@@ -159,6 +175,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const offline = useOffline();
   const [confirmForget, setConfirmForget] = useState(false);
   const [forgetError, setForgetError] = useState<string | undefined>(undefined);
+  const [tab, setTab] = useHashTab(CAM_TAB_IDS, 'image');
 
   const set = useCallback((path: string[], v: unknown) => {
     setDraft((d) => setPath(d, path, v));
@@ -211,6 +228,12 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
     return list;
   }, [cam.modes, draft.mode]);
 
+  const tabCounter = useMemo(() => {
+    const out = {} as Record<CamTab, (n: number) => void>;
+    for (const t of CAM_TAB_IDS) out[t] = (n: number) => setTabInvalid((s) => (s[t] === n ? s : { ...s, [t]: n }));
+    return out;
+  }, []);
+
   const status = cam.status;
   const t = draft.robotToCamera;
   const d = draft.detector;
@@ -232,260 +255,235 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   };
 
   const problem = invalid > 0 || !nickOk || idsParsed === undefined ? 'Fix the highlighted fields to save.' : undefined;
+  const idBase = 'cam';
+  const tabs: TabSpec<CamTab>[] = [
+    { id: 'image', label: 'Image', flagged: tabInvalid.image > 0 },
+    { id: 'detection', label: 'Detection', flagged: tabInvalid.detection > 0 || idsParsed === undefined },
+    { id: 'pose', label: 'Mounting & pose', flagged: tabInvalid.pose > 0 },
+    { id: 'stats', label: 'Stats' },
+  ];
+
+  // detector "Advanced": count and reset against the daemon defaults (minWhiteBlackDiff only when the daemon has it)
+  const advKeys = (Object.keys(DETECTOR_ADVANCED_DEFAULTS) as DetectorAdvancedKey[]).filter((k) => d[k] !== undefined);
+  const advChanged = advKeys.filter((k) => d[k] !== DETECTOR_ADVANCED_DEFAULTS[k]).length;
+  const resetAdvanced = () => {
+    for (const k of advKeys) set(['detector', k], DETECTOR_ADVANCED_DEFAULTS[k]);
+  };
 
   return (
     <FormScope onInvalidCount={setInvalid}>
-      <div className="cols cam-cols">
-        <div className="stack-24 cam-main">
-          <div className="cam-name-row">
-            <div className="cam-name">
-              <Field label="Name" error={nickOk ? undefined : 'Use 1 to 32 letters, digits, - or _'}>
-                {({ id, describedBy, invalid: inv }) => <input id={id} className="input" value={draft.nickname} aria-describedby={describedBy} aria-invalid={inv || undefined} onChange={(e) => set(['nickname'], e.target.value)} />}
-              </Field>
-            </div>
-            <div className="cam-calibrated">
-              {offline ? <StaleTag /> : status.calibrated ? <Status tone="ok">Calibrated for {fmtRes(status.mode ?? draft.mode)}</Status> : <Status tone="warn">Not calibrated for this resolution</Status>}
-            </div>
-          </div>
+      <div className="cam-head-row">
+        <div className="cam-name">
+          <Field label="Name" error={nickOk ? undefined : 'Use 1 to 32 letters, digits, - or _'}>
+            {({ id, describedBy, invalid: inv }) => <input id={id} className="input" value={draft.nickname} aria-describedby={describedBy} aria-invalid={inv || undefined} onChange={(e) => set(['nickname'], e.target.value)} />}
+          </Field>
+        </div>
+        <div className="cam-calibrated">
+          {offline ? <StaleTag /> : status.calibrated ? <Status tone="ok">Calibrated for {fmtRes(status.mode ?? draft.mode)}</Status> : <Status tone="warn">Not calibrated for this resolution</Status>}
+        </div>
+        <div className="cam-head-actions">
+          <InlineSwitch label="Enabled" checked={draft.enabled} onChange={(v) => set(['enabled'], v)} />
+          <MenuButton label="More camera actions" items={[{ label: 'Forget this camera', danger: true, needsDaemon: true, onSelect: () => setConfirmForget(true) }]} />
+        </div>
+      </div>
 
+      <div className="cam-layout">
+        <div className="cam-preview-col">
           <Preview camera={cam.id} streaming={status.streaming} offlineReason={status.error ?? (status.connected ? null : 'Camera disconnected')} scale={draft.stream.scale} fps={Math.min(30, draft.stream.maxFps)} quality={draft.stream.quality} className="cam-edit-video" label="Live camera view" tagDistance searchWindows={showWindows && supportsTracking && tr.enabled}>
             <div className="chip" aria-label="Frame rate and latency">
               {fmtNum(status.fps, 1)} fps · {fmtNum(status.latencyMs.total, 1)} ms
             </div>
           </Preview>
-
-          <TrackingReadout tracking={status.tracking} streaming={status.streaming} searchWindows={showWindows} onSearchWindows={supportsTracking ? setShowWindows : undefined} />
-
-          <Card title="Detection">
-            {supportsTracking ? (
+          {supportsTracking && (
+            <div className="preview-opts">
               <RowSwitch
-                className="track-switch"
-                label="Tag tracking"
-                checked={tr.enabled}
-                onChange={(v) => set(['tracking', 'enabled'], v)}
-                hint="When on, Orion searches only around tags it already sees and sweeps the rest of the frame in the background. Tags it is following are detected exactly as before; a newly appearing tag can be seen a few frames later. Turn off to scan the whole frame every time."
+                className="win-switch"
+                label="Show search windows"
+                checked={showWindows}
+                onChange={setShowWindows}
+                hint={`Outlines where the detector searched on the latest frame.${status.tracking && !status.tracking.enabled ? ' Tracking is off, so nothing is drawn.' : ''}`}
+                more="Search windows are solid; the band it sweeps for new tags is dashed. Remembered in this browser, not saved to the camera."
               />
-            ) : (
-              <div className="row-note-block small muted">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
-            )}
-            {supportsTracking && draft.tracking?.mapGuided !== undefined && (
-              <RowSwitch
-                className="map-switch"
-                label="Map-guided"
-                checked={tr.mapGuided ?? true}
-                disabled={!tr.enabled}
-                onChange={(v) => set(['tracking', 'mapGuided'], v)}
-                hint="Uses the field layout and the robot's pose (or this camera's last pose turned by the gyro) to predict where tags will appear, so tags entering the view are found at once. It only decides where to look: reported tags are unchanged, and a wrong robot pose costs time, not accuracy."
-              />
-            )}
-            {supportsTracking && draft.tracking?.mapTrusted !== undefined && (
-              <RowSwitch
-                className="map-trust-switch"
-                label="Trust the map (experimental)"
-                checked={tr.mapTrusted ?? false}
-                disabled={!tr.enabled || tr.mapGuided === false}
-                onChange={(v) => set(['tracking', 'mapTrusted'], v)}
-                hint="Test mode. While the map's predictions match what the camera sees, skip the background sweep and look only where tags are predicted or followed, with a full safety scan every few frames. A tag the field layout does not predict can go unseen until the next safety scan. Needs Map-guided on. Leave off for competition."
-              />
-            )}
-            <RowSelect
-              label="Tag family"
-              value={d.family}
-              onChange={(v) => set(['detector', 'family'], v)}
-              options={[
-                { value: 'tag36h11', label: '36h11' },
-                { value: 'tag16h5', label: '16h5' },
-                { value: 'tag25h9', label: '25h9' },
-              ]}
-              hint="36h11 is the family used in FRC."
-            />
-            <RowNum label="Tag size (mm)" value={p.tagSizeM * 1000} min={10} max={2000} decimals={1} onChange={(v) => set(['pose', 'tagSizeM'], Math.round(v * 10) / 10 / 1000)} />
-            <RowNum label="Decimation" hint="1 detects at full resolution; higher is faster but misses small tags." value={d.quadDecimate} min={1} max={8} decimals={2} onChange={(v) => set(['detector', 'quadDecimate'], v)} />
-            <RowCheck label="Sub-pixel corners" checked={d.subpixelRefine} onChange={(v) => set(['detector', 'subpixelRefine'], v)} />
-            <RowCheck label="Refine edges" checked={d.refineEdges} onChange={(v) => set(['detector', 'refineEdges'], v)} />
-            <RowText
-              label="Only these tag IDs"
-              value={idsText}
-              placeholder="all"
-              hint="Comma separated. Leave empty to use every tag."
-              error={idsParsed === undefined ? 'Use whole numbers from 0 to 4095, separated by commas' : undefined}
-              onChange={(v) => {
-                setIdsText(v);
-                const parsed = parseIds(v);
-                if (parsed) set(['detector', 'allowedIds'], parsed);
-              }}
-            />
-            <Disclosure label="Advanced detection" className="advanced">
-              <RowNum label="Max bit errors" value={d.maxHamming} min={0} max={3} integer onChange={(v) => set(['detector', 'maxHamming'], v)} />
-              <RowNum label="Min margin" hint="Minimum decision margin; weaker detections are dropped." value={d.minDecisionMargin} min={0} max={1000} decimals={1} onChange={(v) => set(['detector', 'minDecisionMargin'], v)} />
-              <RowNum label="Min tag side (px)" value={d.minTagSidePx} min={1} max={2000} decimals={1} onChange={(v) => set(['detector', 'minTagSidePx'], v)} />
-              {d.minWhiteBlackDiff !== undefined && (
-                <RowNum label="Min edge contrast" hint="Brightness difference (0-255) a tag edge needs. Higher ignores sensor noise and is much faster; 50 and up starts to miss faint tags." value={d.minWhiteBlackDiff} min={0} max={255} integer onChange={(v) => set(['detector', 'minWhiteBlackDiff'], v)} />
-              )}
-              <RowNum label="Sharpening" hint="Decode sharpening." value={d.decodeSharpening} min={0} max={5} decimals={2} onChange={(v) => set(['detector', 'decodeSharpening'], v)} />
-              <RowNum label="Blur sigma" value={d.quadSigma} min={-5} max={5} decimals={2} onChange={(v) => set(['detector', 'quadSigma'], v)} />
-              <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />
-              {supportsTracking && (
-                <div className="subgroup" role="group" aria-labelledby="track-adv-h">
-                  <h3 id="track-adv-h" className="subhead">
-                    Tag tracking
-                  </h3>
-                  {!tr.enabled && <div className="row-note-block small muted">Tag tracking is switched off, so these values are not used. They are kept.</div>}
-                  {TRACKING_FIELDS.map((f) => (
-                    <RowNum
-                      key={f.key}
-                      label={f.unit ? `${f.label} (${f.unit})` : f.label}
-                      hint={
-                        <>
-                          {f.hint} <span className="range">Range {f.min}–{f.max}.</span>
-                        </>
-                      }
-                      value={tr[f.key]}
-                      min={f.min}
-                      max={f.max}
-                      integer={f.integer}
-                      decimals={f.decimals}
-                      disabled={!tr.enabled}
-                      onChange={(v) => set(['tracking', f.key], v)}
-                    />
-                  ))}
-                  <RowSwitch label="Always re-scan a lost tag" checked={tr.strictRerun} onChange={(v) => set(['tracking', 'strictRerun'], v)} disabled={!tr.enabled} hint={STRICT_RERUN_HINT} />
-                  {draft.tracking?.mapGuided !== undefined &&
-                    MAP_GUIDED_FIELDS.map((f) => (
-                      <RowNum
-                        key={f.key}
-                        label={f.unit ? `${f.label} (${f.unit})` : f.label}
-                        hint={
-                          <>
-                            {f.hint} <span className="range">Range {f.min}–{f.max}.</span>
-                          </>
-                        }
-                        value={Number(tr[f.key] ?? 0)}
-                        min={f.min}
-                        max={f.max}
-                        integer={f.integer}
-                        decimals={f.decimals}
-                        disabled={!tr.enabled || tr.mapGuided === false}
-                        onChange={(v) => set(['tracking', f.key], v)}
-                      />
-                    ))}
-                </div>
-              )}
-            </Disclosure>
-          </Card>
-          <Card title="Pose">
-            <RowCheck label="Combine tags" checked={p.multiTag} onChange={(v) => set(['pose', 'multiTag'], v)} />
-            <RowSelect
-              label="Use gyro heading"
-              value={p.headingConstrained}
-              onChange={(v) => set(['pose', 'headingConstrained'], v)}
-              options={[
-                { value: 'off', label: 'Off' },
-                { value: 'auto', label: 'Auto' },
-                { value: 'always', label: 'Always' },
-              ]}
-            />
-            <RowNum label="Max ambiguity" value={p.maxAmbiguity} min={0} max={1} decimals={3} onChange={(v) => set(['pose', 'maxAmbiguity'], v)} />
-            <RowNum label="Max tag distance (m)" value={p.maxTagDistanceM} min={0.1} max={100} decimals={2} onChange={(v) => set(['pose', 'maxTagDistanceM'], v)} />
-            {p.weightedSolve !== undefined && (
-              <>
-                <RowSwitch
-                  label="Weighted solve"
-                  checked={p.weightedSolve}
-                  onChange={(v) => set(['pose', 'weightedSolve'], v)}
-                  hint="Trusts each tag corner by how sharply the detector located it, and sends the robot a real uncertainty with every pose (std devs and correlations). Off: every corner counts the same and std devs come from a distance rule, as in 0.2."
-                />
-                <RowNum label="Corner model error (px)" hint="Added to every corner's uncertainty for calibration and tag placement error." value={p.modelSigmaPx ?? 0.25} min={0} max={10} decimals={2} disabled={!p.weightedSolve} onChange={(v) => set(['pose', 'modelSigmaPx'], v)} />
-                <RowNum label="Gyro heading error (°)" hint="Used for the uncertainty of gyro-constrained poses." value={p.headingSigmaDeg ?? 0.5} min={0} max={45} decimals={2} disabled={!p.weightedSolve} onChange={(v) => set(['pose', 'headingSigmaDeg'], v)} />
-              </>
-            )}
-          </Card>
-          <Card title="Timing" live>
-            <Kv k="Timestamp source" ui>
-              {status.timestampSource === 'kernel' ? 'Kernel, start of frame' : 'Dequeue time (estimated)'}
-            </Kv>
-            <RowNum label="Sensor delay (ms)" value={draft.sensorLatencyMs} min={0} max={100} decimals={2} onChange={(v) => set(['sensorLatencyMs'], v)} />
-            <Kv k="Frames dropped">{status.droppedFrames}</Kv>
-            <Kv k="Capture rate">{fmtNum(status.captureFps, 1)} fps</Kv>
-            <Kv k="Latency p99">{fmtNum(status.latencyP99Ms, 1)} ms</Kv>
-          </Card>
+            </div>
+          )}
         </div>
 
-        <div className="stack-24 cam-side">
-          <Card title="Video mode" stack>
-            <Field label="Resolution, rate and format" htmlFor="mode">
-              {({ id }) => (
-                <select
-                  id={id}
-                  className="select"
-                  value={modeKey(draft.mode)}
-                  disabled={modes.length <= 1}
-                  onChange={(e) => {
-                    const m = modes.find((x) => modeKey(x) === e.target.value);
-                    if (m) set(['mode'], m);
-                  }}
-                >
-                  {modes.map((m) => (
-                    <option key={modeKey(m)} value={modeKey(m)}>
-                      {fmtMode(m)}
-                    </option>
+        <div className="cam-settings-col">
+          <Tabs label="Camera settings" idBase={idBase} tabs={tabs} value={tab} onChange={setTab} />
+
+          <TabPanel idBase={idBase} id="image" active={tab === 'image'}>
+            <FormScope onInvalidCount={tabCounter.image}>
+              <div className="stack-24">
+                <Card title="Video mode" stack>
+                  <Field label="Resolution, rate and format" htmlFor="mode">
+                    {({ id }) => (
+                      <select
+                        id={id}
+                        className="select"
+                        value={modeKey(draft.mode)}
+                        disabled={modes.length <= 1}
+                        onChange={(e) => {
+                          const m = modes.find((x) => modeKey(x) === e.target.value);
+                          if (m) set(['mode'], m);
+                        }}
+                      >
+                        {modes.map((m) => (
+                          <option key={modeKey(m)} value={modeKey(m)}>
+                            {fmtMode(m)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
+                </Card>
+                <Card title="Exposure and gain" stack aside={controls.length > 0 ? <span className="badge-instant">Applies instantly</span> : undefined}>
+                  {controls.length === 0 && <div className="small muted">This camera reports no adjustable controls.</div>}
+                  {controls.map((c) => (
+                    <ControlField key={c.id} c={c} onCommit={commitControl} status={ctlStatus[c.id]} />
                   ))}
-                </select>
-              )}
-            </Field>
-            {controls.length === 0 && <div className="small muted">This camera reports no adjustable controls.</div>}
-            {controls.map((c) => (
-              <ControlField key={c.id} c={c} onCommit={commitControl} status={ctlStatus[c.id]} />
-            ))}
-            {controls.length > 0 && <div className="small muted">Controls apply right away. Short exposure keeps tags sharp while the robot moves. Raise gain before exposure if the image is too dark.</div>}
-          </Card>
+                  {controls.length > 0 && <div className="small muted">Not part of Save: each change goes to the camera right away. Short exposure keeps tags sharp while the robot moves; raise gain before exposure if the image is too dark.</div>}
+                </Card>
+                <PreviewStreamCard camera={cam.id} stream={draft.stream} mode={status.mode ?? draft.mode} onPreset={(pr) => set(['stream'], withPreset(draft.stream, pr))} onValue={(k, v) => set(['stream', k], v)} />
+              </div>
+            </FormScope>
+          </TabPanel>
 
-          <Card title="Camera position on robot" stack>
-            <div className="form-grid two">
-              {(
-                [
-                  ['x', 'Forward (m)'],
-                  ['y', 'Left (m)'],
-                  ['z', 'Up (m)'],
-                  ['rollDeg', 'Roll (°)'],
-                  ['pitchDeg', 'Pitch (°)'],
-                  ['yawDeg', 'Yaw (°)'],
-                ] as const
-              ).map(([k, label]) => (
-                <Field key={k} label={label}>
-                  {({ id, describedBy }) => <NumInput id={id} aria-describedby={describedBy} value={t[k]} min={k.endsWith('Deg') ? -360 : -100} max={k.endsWith('Deg') ? 360 : 100} decimals={k.endsWith('Deg') ? 1 : 3} onChange={(v) => set(['robotToCamera', k], v)} />}
-                </Field>
-              ))}
-            </div>
-            <div className="small muted">Measured from the robot centre on the floor. Forward, left and up are positive. Robot code can override these values.</div>
-          </Card>
+          <TabPanel idBase={idBase} id="detection" active={tab === 'detection'}>
+            <FormScope onInvalidCount={tabCounter.detection}>
+              <div className="stack-24">
+                <SearchModeCard draft={draft} set={set} />
+                <Card title="Tags">
+                  <RowSelect
+                    label="Tag family"
+                    value={d.family}
+                    onChange={(v) => set(['detector', 'family'], v)}
+                    options={[
+                      { value: 'tag36h11', label: '36h11' },
+                      { value: 'tag16h5', label: '16h5' },
+                      { value: 'tag25h9', label: '25h9' },
+                    ]}
+                    hint="36h11 is the family used in FRC."
+                  />
+                  <RowNum label="Tag size (mm)" value={p.tagSizeM * 1000} min={10} max={2000} decimals={1} onChange={(v) => set(['pose', 'tagSizeM'], Math.round(v * 10) / 10 / 1000)} />
+                  <RowNum label="Decimation" hint="1 is full resolution; higher is faster but misses small tags." value={d.quadDecimate} min={1} max={8} decimals={2} onChange={(v) => set(['detector', 'quadDecimate'], v)} />
+                  <RowSwitch label="Sub-pixel corners" checked={d.subpixelRefine} onChange={(v) => set(['detector', 'subpixelRefine'], v)} />
+                  <RowSwitch label="Refine edges" checked={d.refineEdges} onChange={(v) => set(['detector', 'refineEdges'], v)} />
+                  <RowText
+                    label="Only these tag IDs"
+                    value={idsText}
+                    placeholder="all"
+                    hint="Comma separated. Leave empty to use every tag."
+                    error={idsParsed === undefined ? 'Use whole numbers from 0 to 4095, separated by commas' : undefined}
+                    onChange={(v) => {
+                      setIdsText(v);
+                      const parsed = parseIds(v);
+                      if (parsed) set(['detector', 'allowedIds'], parsed);
+                    }}
+                  />
+                  <Disclosure label={changedLabel('Advanced detection', advChanged)} className="advanced">
+                    <DefaultsBar changed={advChanged} total={advKeys.length} onReset={resetAdvanced} />
+                    <RowNum label="Max bit errors" value={d.maxHamming} min={0} max={3} integer onChange={(v) => set(['detector', 'maxHamming'], v)} />
+                    <RowNum label="Min margin" hint="Weaker detections are dropped." value={d.minDecisionMargin} min={0} max={1000} decimals={1} onChange={(v) => set(['detector', 'minDecisionMargin'], v)} />
+                    <RowNum label="Min tag side (px)" value={d.minTagSidePx} min={1} max={2000} decimals={1} onChange={(v) => set(['detector', 'minTagSidePx'], v)} />
+                    {d.minWhiteBlackDiff !== undefined && (
+                      <RowNum label="Min edge contrast" hint="Higher ignores sensor noise and is much faster." more="Brightness difference (0-255) a tag edge needs. 50 and up starts to miss faint tags." value={d.minWhiteBlackDiff} min={0} max={255} integer onChange={(v) => set(['detector', 'minWhiteBlackDiff'], v)} />
+                    )}
+                    <RowNum label="Sharpening" hint="Decode sharpening." value={d.decodeSharpening} min={0} max={5} decimals={2} onChange={(v) => set(['detector', 'decodeSharpening'], v)} />
+                    <RowNum label="Blur sigma" value={d.quadSigma} min={-5} max={5} decimals={2} onChange={(v) => set(['detector', 'quadSigma'], v)} />
+                    <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />
+                  </Disclosure>
+                </Card>
+              </div>
+            </FormScope>
+          </TabPanel>
 
-          <PreviewStreamCard
-            camera={cam.id}
-            stream={draft.stream}
-            mode={status.mode ?? draft.mode}
-            onPreset={(p) => set(['stream'], withPreset(draft.stream, p))}
-            onValue={(k, v) => set(['stream', k], v)}
-          />
-          <Card title="Camera" stack>
-            <RowCheck label="Enabled" checked={draft.enabled} onChange={(v) => set(['enabled'], v)} />
-            <Kv k="Source">
-              <span className="src-val">
-                <span className="mono src-text" title={draft.source}>
-                  {middleTruncate(draft.source)}
-                </span>
-                <CopyButton text={draft.source} what="source" />
-              </span>
-            </Kv>
-            <Kv k="Device" ui>
-              {cam.device.name || '—'}
-            </Kv>
-            <div>
-              <Button variant="danger" needsDaemon onClick={() => setConfirmForget(true)}>
-                Forget this camera
-              </Button>
+          <TabPanel idBase={idBase} id="pose" active={tab === 'pose'}>
+            <FormScope onInvalidCount={tabCounter.pose}>
+              <div className="stack-24">
+                <Card title="Camera position on robot" stack>
+                  <div className="form-grid two">
+                    {(
+                      [
+                        ['x', 'Forward (m)'],
+                        ['y', 'Left (m)'],
+                        ['z', 'Up (m)'],
+                        ['rollDeg', 'Roll (°)'],
+                        ['pitchDeg', 'Pitch (°)'],
+                        ['yawDeg', 'Yaw (°)'],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <Field key={k} label={label}>
+                        {({ id, describedBy }) => <NumInput id={id} aria-describedby={describedBy} value={t[k]} min={k.endsWith('Deg') ? -360 : -100} max={k.endsWith('Deg') ? 360 : 100} decimals={k.endsWith('Deg') ? 1 : 3} onChange={(v) => set(['robotToCamera', k], v)} />}
+                      </Field>
+                    ))}
+                  </div>
+                  <div className="small muted">Measured from the robot centre on the floor. Forward, left and up are positive. Robot code can override these values.</div>
+                </Card>
+                <Card title="Pose">
+                  <RowSwitch label="Combine tags" checked={p.multiTag} onChange={(v) => set(['pose', 'multiTag'], v)} hint="Solve one pose from every tag in view." />
+                  <RowSelect
+                    label="Use gyro heading"
+                    value={p.headingConstrained}
+                    onChange={(v) => set(['pose', 'headingConstrained'], v)}
+                    options={[
+                      { value: 'off', label: 'Off' },
+                      { value: 'auto', label: 'Auto' },
+                      { value: 'always', label: 'Always' },
+                    ]}
+                  />
+                  <RowNum label="Max ambiguity" hint="Single-tag poses above this are flagged invalid." value={p.maxAmbiguity} min={0} max={1} decimals={3} onChange={(v) => set(['pose', 'maxAmbiguity'], v)} />
+                  <RowNum label="Max tag distance (m)" value={p.maxTagDistanceM} min={0.1} max={100} decimals={2} onChange={(v) => set(['pose', 'maxTagDistanceM'], v)} />
+                  {p.weightedSolve !== undefined && (
+                    <>
+                      <RowSwitch
+                        label="Weighted solve"
+                        checked={p.weightedSolve}
+                        onChange={(v) => set(['pose', 'weightedSolve'], v)}
+                        hint="Weights corners by how sharply they were found, and sends a real uncertainty with every pose."
+                        more="Std devs and correlations are sent with each pose. Off: every corner counts the same and std devs come from a distance rule, as in 0.2."
+                      />
+                      {p.weightedSolve && (
+                        <>
+                          <RowNum label="Corner model error (px)" hint="Added to every corner's uncertainty for calibration and tag placement error." value={p.modelSigmaPx ?? 0.25} min={0} max={10} decimals={2} onChange={(v) => set(['pose', 'modelSigmaPx'], v)} />
+                          <RowNum label="Gyro heading error (°)" hint="Used for the uncertainty of gyro-constrained poses." value={p.headingSigmaDeg ?? 0.5} min={0} max={45} decimals={2} onChange={(v) => set(['pose', 'headingSigmaDeg'], v)} />
+                        </>
+                      )}
+                    </>
+                  )}
+                </Card>
+                <Card title="Timing">
+                  <Kv k="Timestamp source" ui>
+                    {status.timestampSource === 'kernel' ? 'Kernel, start of frame' : 'Dequeue time (estimated)'}
+                  </Kv>
+                  <RowNum label="Sensor delay (ms)" hint="The camera's own delay. Subtracted from the frame timestamp to find when the picture was taken." value={draft.sensorLatencyMs} min={0} max={100} decimals={2} onChange={(v) => set(['sensorLatencyMs'], v)} />
+                </Card>
+              </div>
+            </FormScope>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="stats" active={tab === 'stats'}>
+            <div className="stack-24">
+              <TrackingReadout tracking={status.tracking} streaming={status.streaming} />
+              <Card title="Frames" live>
+                <Kv k="Capture rate">{fmtNum(status.captureFps, 1)} fps</Kv>
+                <Kv k="Frames dropped">{status.droppedFrames}</Kv>
+                <Kv k="Latency p99">{fmtNum(status.latencyP99Ms, 1)} ms</Kv>
+              </Card>
+              <Card title="Device">
+                <Kv k="Source">
+                  <span className="src-val">
+                    <span className="mono src-text" title={draft.source}>
+                      {middleTruncate(draft.source)}
+                    </span>
+                    <CopyButton text={draft.source} what="source" />
+                  </span>
+                </Kv>
+                <Kv k="Device" ui>
+                  {cam.device.name || '—'}
+                </Kv>
+              </Card>
             </div>
-          </Card>
+          </TabPanel>
         </div>
       </div>
 
@@ -505,6 +503,73 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
         />
       )}
     </FormScope>
+  );
+}
+
+/** A labelled switch for a page header (no form row around it). */
+function InlineSwitch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="inline-switch">
+      <span>{label}</span>
+      <input className="switch" type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
+/** Full scan / Tracking / Map-guided / Map-trusted as one choice, with the tuning for the chosen mode under it. */
+function SearchModeCard({ draft, set }: { draft: CameraConfig; set: (path: string[], v: unknown) => void }) {
+  if (draft.tracking === undefined) {
+    return (
+      <Card title="Search mode">
+        <div className="small muted">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
+      </Card>
+    );
+  }
+  const tr = trackingOf(draft);
+  const has = { mapGuided: draft.tracking.mapGuided !== undefined, mapTrusted: draft.tracking.mapTrusted !== undefined && draft.tracking.mapGuided !== undefined };
+  const mode = searchModeOf(tr);
+  const options = SEARCH_MODES.filter((m) => (m.value === 'mapGuided' ? has.mapGuided : m.value === 'mapTrusted' ? has.mapTrusted : true));
+  const sel = SEARCH_MODES.find((m) => m.value === mode)!;
+  const choose = (m: SearchMode) => {
+    for (const [k, v] of Object.entries(searchModePatch(m, has))) set(['tracking', k], v);
+  };
+  const mapOn = mode === 'mapGuided' || mode === 'mapTrusted';
+  const fields: { key: TrackingTuningKey | MapGuidedKey; spec: TrackingField | MapGuidedField; def: number }[] = [
+    ...TRACKING_FIELDS.map((f) => ({ key: f.key, spec: f, def: TRACKING_DEFAULTS[f.key] as number })),
+    ...(mapOn && has.mapGuided ? MAP_GUIDED_FIELDS.filter((f) => f.key !== 'trustedFullScanInterval' || mode === 'mapTrusted').map((f) => ({ key: f.key, spec: f, def: MAP_GUIDED_DEFAULTS[f.key] })) : []),
+  ];
+  const value = (k: TrackingTuningKey | MapGuidedKey) => Number(tr[k] ?? 0);
+  const changed = fields.filter((f) => value(f.key) !== f.def).length + (tr.strictRerun !== TRACKING_DEFAULTS.strictRerun ? 1 : 0);
+  const reset = () => {
+    for (const f of fields) set(['tracking', f.key], f.def);
+    set(['tracking', 'strictRerun'], TRACKING_DEFAULTS.strictRerun);
+  };
+  return (
+    <Card title="Search mode" className="search-mode-card">
+      <Segmented
+        legend={<span className="sr-only">Search mode</span>}
+        name="search-mode"
+        value={mode}
+        onChange={choose}
+        describedBy="search-mode-desc"
+        options={options.map((o) => ({ value: o.value, label: o.label, tag: o.value === 'mapTrusted' ? 'Experimental' : undefined }))}
+      >
+        <div id="search-mode-desc" className="seg-desc small muted">
+          <MoreHint more={sel.more}>{sel.hint}</MoreHint>
+        </div>
+      </Segmented>
+      {mode !== 'full' && (
+        <Disclosure label={changedLabel('Tracking tuning', changed)} className="advanced">
+          <div role="group" aria-label="Tracking tuning" className="subgroup">
+            <DefaultsBar changed={changed} total={fields.length + 1} onReset={reset} />
+            {fields.map(({ key, spec: f }) => (
+              <RowNum key={key} label={f.unit ? `${f.label} (${f.unit})` : f.label} hint={f.hint} value={value(key)} min={f.min} max={f.max} integer={f.integer} decimals={f.decimals} onChange={(v) => set(['tracking', key], v)} />
+            ))}
+            <RowSwitch label="Always re-scan a lost tag" checked={tr.strictRerun} onChange={(v) => set(['tracking', 'strictRerun'], v)} hint={STRICT_RERUN_HINT} />
+          </div>
+        </Disclosure>
+      )}
+    </Card>
   );
 }
 
@@ -670,7 +735,10 @@ export default function Cameras({ routeId }: { routeId?: string }) {
               const live = liveStatus?.cameras.find((x) => x.id === c.id) ?? c.status;
               const isNew = isNewCamera(c);
               return (
-                <button key={c.id} type="button" className={`tile ${isNew ? 'dashed' : ''}`} aria-pressed={sel?.id === c.id} onClick={() => navigate('cameras', c.id)}>
+                <button key={c.id} type="button" className={`tile ${isNew ? 'dashed' : ''}`} aria-pressed={sel?.id === c.id} onClick={() => {
+                    const tab = hashParam('tab'); // keep the open tab when switching cameras
+                    navigate('cameras', c.id, tab ? { tab } : undefined);
+                  }}>
                   <span className="t1">
                     <span>{isNew ? 'New camera found' : c.config.nickname}</span>
                     {isNew ? (

@@ -10,7 +10,8 @@ import { ConfirmDialog } from '../ui/Modal';
 import { FIELD_LIMIT_MBPS, FIELD_MODES, NETWORK_RANGES } from '../lib/network';
 import { validateNumber } from '../ui/form';
 import { BandwidthUsage, NoBandwidthReport } from '../ui/BandwidthUsage';
-import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, SelectField, Status, TextField } from '../ui/primitives';
+import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, MoreHint, PageHead, Segmented, SelectField, Status, TabPanel, Tabs, TextField, type TabSpec } from '../ui/primitives';
+import { useHashTab } from '../lib/route';
 import { useToast } from '../ui/Toasts';
 import { TimeSyncRows } from './Overview';
 
@@ -187,7 +188,9 @@ function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; set
       {net && (
         <>
           <div className="small muted">
-            The field radio allows each team {FIELD_LIMIT_MBPS} Mbit/s, shared with the robot. Orion keeps the camera previews and dashboard traffic under a budget; the vision pipeline, NetworkTables and recording are never slowed.
+            <MoreHint more="The vision pipeline, NetworkTables and recording are never slowed.">
+              Orion keeps camera previews and dashboard traffic under a budget. The field radio allows each team {FIELD_LIMIT_MBPS} Mbit/s, shared with the robot.
+            </MoreHint>
           </div>
           <BandwidthUsage />
         </>
@@ -196,29 +199,18 @@ function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; set
         <NoBandwidthReport />
       ) : (
         <>
-          <fieldset className="radio-group" aria-describedby="fm-robot">
-            <legend>Field mode</legend>
-            {FIELD_MODES.map((m) => (
-              <label key={m.value} className="radio-row">
-                <input type="radio" name="field-mode" value={m.value} checked={net.fieldMode === m.value} onChange={() => set({ fieldMode: m.value })} aria-labelledby={`fm-${m.value}-t`} aria-describedby={`fm-${m.value}-h`} />
-                <span className="rr-text">
-                  <span id={`fm-${m.value}-t`} className="rr-t">
-                    {m.label}
-                  </span>
-                  <span id={`fm-${m.value}-h`} className="small muted">
-                    {m.help}
-                  </span>
-                </span>
-              </label>
-            ))}
+          <Segmented legend="Field mode" name="field-mode" value={net.fieldMode} onChange={(v) => set({ fieldMode: v })} describedBy="fm-desc fm-robot" options={FIELD_MODES.map((m) => ({ value: m.value, label: m.label }))}>
+            <div id="fm-desc" className="seg-desc small muted">
+              {FIELD_MODES.find((m) => m.value === net.fieldMode)?.help}
+            </div>
             <div id="fm-robot" className="small muted fm-robot">
               {robotReport(fms)}
             </div>
             {errors.fieldMode && <div className="field-error">{errors.fieldMode}</div>}
-          </fieldset>
+          </Segmented>
           <div className="form-grid">
             <TextField
-              label="Competition budget (Mbit/s)"
+              label="Field budget (Mbit/s)"
               inputMode="decimal"
               autoComplete="off"
               className="mono"
@@ -226,10 +218,11 @@ function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; set
               error={errors.comp}
               hint={
                 <>
-                  Used while field mode is in force. The field limit is {FIELD_LIMIT_MBPS}: keep this below it to leave room for the robot.
+                  Used while field mode is on. Keep it below the {FIELD_LIMIT_MBPS} Mbit/s field limit.
                   {!errors.comp && comp >= FIELD_LIMIT_MBPS && <span className="warn"> This is at or above the field limit.</span>}
                 </>
               }
+              more="The robot shares the same limit, so leave it room."
               onChange={(e) => set({ comp: e.target.value })}
             />
             <TextField
@@ -240,7 +233,7 @@ function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; set
               value={net.home}
               error={errors.home}
               placeholder="No limit"
-              hint="Used when field mode is not in force. Leave empty for no limit, so previews can be as sharp as you like."
+              hint="Used while field mode is off. Empty = no limit."
               onChange={(e) => set({ home: e.target.value })}
             />
           </div>
@@ -253,7 +246,8 @@ function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; set
                 className="mono"
                 value={net.sseHz}
                 error={errors.sseHz}
-                hint="Most tag updates per second sent to each open dashboard, per camera. Lower uses less bandwidth but moves the tag outlines less smoothly. 1 to 30."
+                hint="Tag updates per second to each open dashboard, per camera."
+                more="Lower uses less bandwidth but moves the tag outlines less smoothly. 1 to 30."
                 onChange={(e) => set({ sseHz: e.target.value })}
               />
               <TextField
@@ -264,7 +258,8 @@ function BandwidthCard({ form, setForm, errors, fms }: { form: SettingsForm; set
                 value={net.ntHz}
                 error={errors.ntHz}
                 placeholder="Every frame"
-                hint="How often the extra topics (pose, tag ids, fps …) are published. Empty = every frame, 0 = off. The observation topic your robot code reads is always published every frame."
+                hint="How often the extra topics (pose, tag ids, fps …) are published. Empty = every frame, 0 = off."
+                more="The observation topic your robot code reads is always published every frame."
                 onChange={(e) => set({ ntHz: e.target.value })}
               />
             </div>
@@ -369,8 +364,12 @@ function layoutNameFromFile(name: string): string {
 
 type Confirm = 'restart' | 'reboot' | 'import' | 'delete-layout' | null;
 
+type SettingsTab = 'robot' | 'field' | 'device' | 'diagnostics';
+const SETTINGS_TAB_IDS: readonly SettingsTab[] = ['robot', 'field', 'device', 'diagnostics'];
+
 export default function SettingsPage() {
   useDocumentTitle('Settings');
+  const [tab, setTab] = useHashTab(SETTINGS_TAB_IDS, 'robot');
   const notify = useToast();
   const status = useLive((s) => s.status);
   const settings = useAsync((signal) => api.settings({ signal }), 'settings');
@@ -462,6 +461,15 @@ export default function SettingsPage() {
   const nt = status?.nt;
   const candidates = nt?.candidates ?? [];
 
+  const idBase = 'settings';
+  const has = (...keys: FormKey[]) => keys.some((k) => !!errors[k]);
+  const tabs: TabSpec<SettingsTab>[] = [
+    { id: 'robot', label: 'Robot', flagged: has('team', 'ntServer', 'fieldMode', 'comp', 'home', 'sseHz', 'ntHz') },
+    { id: 'field', label: 'Field', flagged: has('fieldLayout') },
+    { id: 'device', label: 'Device', flagged: has('hostname') },
+    { id: 'diagnostics', label: 'Diagnostics' },
+  ];
+
   const confirmText: Record<Exclude<Confirm, null>, { title: string; body: string; label: string }> = {
     restart: { title: 'Restart the vision software?', body: 'Detection and any recording stop while it restarts, usually for a few seconds.', label: 'Restart software' },
     reboot: { title: 'Reboot the device?', body: 'The whole coprocessor restarts. Detection and recording stop for about a minute. The dashboard reconnects when it is back.', label: 'Reboot device' },
@@ -478,54 +486,75 @@ export default function SettingsPage() {
       ) : !form ? (
         <Loading label="Loading settings…" />
       ) : (
-        <div className="cols">
-          <div className="stack-24" style={{ flex: '3 1 480px' }}>
-            <Card title="Robot" stack>
-              <div className="form-grid">
-                <TextField
-                  label="Team number"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={form.team}
-                  error={errors.team}
-                  hint={teamN != null ? `Robot address: ${derived}` : 'Enter 1 to 25599 to find the robot (10.TE.AM.2)'}
-                  onChange={(e) => setForm({ ...form, team: e.target.value })}
-                  placeholder="e.g. 3256"
-                />
-                <TextField
-                  label="Robot address"
-                  hint="Optional. Overrides the team number: the dashboard then talks only to this host or address (host, a.b.c.d or [v6], each with an optional :port)."
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={form.ntServer}
-                  error={errors.ntServer}
-                  onChange={(e) => setForm({ ...form, ntServer: e.target.value })}
-                  placeholder={derived}
-                />
+        <>
+          <Tabs label="Settings sections" idBase={idBase} tabs={tabs} value={tab} onChange={setTab} />
+
+          <TabPanel idBase={idBase} id="robot" active={tab === 'robot'}>
+            <div className="cols">
+              <div className="stack-24">
+                <Card title="Robot" stack>
+                  <div className="form-grid">
+                    <TextField
+                      label="Team number"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={form.team}
+                      error={errors.team}
+                      hint={teamN != null ? `Robot address: ${derived}` : 'Enter 1 to 25599 to find the robot (10.TE.AM.2)'}
+                      onChange={(e) => setForm({ ...form, team: e.target.value })}
+                      placeholder="e.g. 3256"
+                    />
+                    <TextField
+                      label="Robot address"
+                      hint="Optional. Overrides the team number."
+                      more="The dashboard then talks only to this host or address: host, a.b.c.d or [v6], each with an optional :port."
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={form.ntServer}
+                      error={errors.ntServer}
+                      onChange={(e) => setForm({ ...form, ntServer: e.target.value })}
+                      placeholder={derived}
+                    />
+                  </div>
+                </Card>
+                <BandwidthCard form={form} setForm={setForm} errors={errors} fms={status?.network?.fieldMode.fmsAttached} />
               </div>
-            </Card>
-            <Card title="Robot connection" live>
-              <Kv k="Status" ui>
-                {nt ? nt.connected ? <Status tone="ok">Connected</Status> : <Status tone="warn">Not connected</Status> : '—'}
-              </Kv>
-              <Kv k="Connected address">{nt?.connected ? (nt.connectedAddress ?? nt.server ?? '—') : '—'}</Kv>
-              <Kv k="Found by" ui>
-                {nt?.discovery === 'explicit' ? 'Robot address' : nt?.discovery === 'team' ? `Team number${nt.teamNumber ? ` ${nt.teamNumber}` : ''}` : nt?.discovery === 'none' ? 'Nothing set: enter a team number' : '—'}
-              </Kv>
-              {nt?.protocol && <Kv k="Protocol" ui>{nt.protocol}</Kv>}
-              {nt?.lastError && !nt.connected && <Kv k="Last error" ui>{nt.lastError}</Kv>}
-              {candidates.length > 0 && (
-                <div className="cand-block">
-                  <div className="small muted">{nt?.discovery === 'explicit' ? 'The address in use' : `Every address is tried on each reconnect; the first to answer is kept (${candidates.length} tried)`}</div>
-                  <CandidateList candidates={candidates} />
-                </div>
-              )}
-            </Card>
-            <BandwidthCard form={form} setForm={setForm} errors={errors} fms={status?.network?.fieldMode.fmsAttached} />
-            <Card title="Device" stack>
-              <div className="form-grid">
-                <TextField label="Device name" autoComplete="off" spellCheck={false} value={form.hostname} error={errors.hostname} hint="Used as the host name on the network." onChange={(e) => setForm({ ...form, hostname: e.target.value })} />
-                <SelectField label="Field layout" value={form.fieldLayout} onChange={(e) => setForm({ ...form, fieldLayout: e.target.value })}>
+              <div className="stack-24">
+                <Card title="Robot connection" live>
+                  <Kv k="Status" ui>
+                    {nt ? nt.connected ? <Status tone="ok">Connected</Status> : <Status tone="warn">Not connected</Status> : '—'}
+                  </Kv>
+                  <Kv k="Connected address">{nt?.connected ? (nt.connectedAddress ?? nt.server ?? '—') : '—'}</Kv>
+                  <Kv k="Found by" ui>
+                    {nt?.discovery === 'explicit' ? 'Robot address' : nt?.discovery === 'team' ? `Team number${nt.teamNumber ? ` ${nt.teamNumber}` : ''}` : nt?.discovery === 'none' ? 'Nothing set: enter a team number' : '—'}
+                  </Kv>
+                  {nt?.protocol && <Kv k="Protocol" ui>{nt.protocol}</Kv>}
+                  {nt?.lastError && !nt.connected && <Kv k="Last error" ui>{nt.lastError}</Kv>}
+                  {candidates.length > 1 ? (
+                    // Open by itself while nothing is connected: that is when the list is the diagnosis.
+                    <Disclosure label={`${candidates.length} addresses tried`} forceOpen={!nt?.connected} className="cand-disclosure">
+                      <div className="cand-block">
+                        <div className="small muted">Every address is tried on each reconnect; the first to answer is kept.</div>
+                        <CandidateList candidates={candidates} />
+                      </div>
+                    </Disclosure>
+                  ) : (
+                    candidates.length === 1 && (
+                      <div className="cand-block">
+                        <div className="small muted">{nt?.discovery === 'explicit' ? 'The address in use' : 'The address tried'}</div>
+                        <CandidateList candidates={candidates} />
+                      </div>
+                    )
+                  )}
+                </Card>
+              </div>
+            </div>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="field" active={tab === 'field'}>
+            <div className="tab-narrow stack-24">
+              <Card title="Field layout" stack>
+                <SelectField label="Layout in use" hint="Where every tag is on the field. Used for the robot pose and by map-guided search." value={form.fieldLayout} onChange={(e) => setForm({ ...form, fieldLayout: e.target.value })}>
                   {fields.data
                     ? fields.data.map((l) => (
                         <option key={l.name} value={l.name}>
@@ -536,124 +565,143 @@ export default function SettingsPage() {
                     : <option value={form.fieldLayout}>{form.fieldLayout}</option>}
                   {fields.data && !fields.data.some((l) => l.name === form.fieldLayout) && <option value={form.fieldLayout}>{form.fieldLayout}</option>}
                 </SelectField>
-              </div>
-              {fields.error && <ErrorNotice title="Cannot load the field layouts" error={fields.error} onRetry={fields.reload} />}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <Button onClick={() => layoutRef.current?.click()} busy={uploading.pending} needsDaemon>
-                  Upload layout file
-                </Button>
-                {canDeleteLayout && (
-                  <Button variant="danger" needsDaemon onClick={() => setConfirm('delete-layout')}>
-                    Delete this layout
+                {fields.error && <ErrorNotice title="Cannot load the field layouts" error={fields.error} onRetry={fields.reload} />}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <Button onClick={() => layoutRef.current?.click()} busy={uploading.pending} needsDaemon>
+                    Upload layout file
                   </Button>
-                )}
-              </div>
-              <InlineError error={uploading.error} />
-              <div className="small muted">Upload a WPILib AprilTagFieldLayout JSON file. It appears in the list under the file name.</div>
-              <input
-                ref={layoutRef}
-                type="file"
-                accept=".json,application/json"
-                className="sr-only"
-                tabIndex={-1}
-                aria-label="Field layout file to upload"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) upload(f);
-                }}
-              />
-            </Card>
-            <Card title="Network" live>
-              <Kv k="Hostname" ui>
-                {status ? `${status.hostname}.local` : '—'}
-              </Kv>
-              <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
-              {status && <NetworkRows status={status} />}
-            </Card>
-            <LogViewer />
-          </div>
-          <div className="stack-24" style={{ flex: '2 1 340px' }}>
-            <Card title="Time sync" live>
-              {status ? <TimeSyncRows status={status} /> : <Loading />}
-            </Card>
-            <Card title="Settings and backup">
-              <div className="row-item">
-                <div className="grow">
-                  <div className="t">Export settings</div>
-                  <div className="small muted">Save all settings, camera setups and calibrations to a file.</div>
+                  {canDeleteLayout && (
+                    <Button variant="danger" needsDaemon onClick={() => setConfirm('delete-layout')}>
+                      Delete this layout
+                    </Button>
+                  )}
                 </div>
-                <LinkButton href={urls.exportConfig()} download="orion-config.zip" needsDaemon>
-                  Export
-                </LinkButton>
-              </div>
-              <div className="row-item">
-                <div className="grow">
-                  <div className="t">Import settings</div>
-                  <div className="small muted">Load settings from an exported file. Replaces what is here now.</div>
-                </div>
-                <Button onClick={() => importRef.current?.click()} needsDaemon>
-                  Import
-                </Button>
+                <InlineError error={uploading.error} />
+                <div className="small muted">Upload a WPILib AprilTagFieldLayout JSON file. It appears in the list under the file name.</div>
                 <input
-                  ref={importRef}
+                  ref={layoutRef}
                   type="file"
-                  accept=".zip,application/zip"
+                  accept=".json,application/json"
                   className="sr-only"
                   tabIndex={-1}
-                  aria-label="Settings file to import"
+                  aria-label="Field layout file to upload"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     e.target.value = '';
-                    if (f) {
-                      setPendingImport(f);
-                      setConfirm('import');
-                    }
+                    if (f) upload(f);
                   }}
                 />
+              </Card>
+            </div>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="device" active={tab === 'device'}>
+            <div className="cols">
+              <div className="stack-24">
+                <Card title="Device" stack>
+                  <TextField label="Device name" autoComplete="off" spellCheck={false} value={form.hostname} error={errors.hostname} hint="Used as the host name on the network." onChange={(e) => setForm({ ...form, hostname: e.target.value })} />
+                </Card>
+                <Card title="Settings and backup">
+                  <div className="row-item">
+                    <div className="grow">
+                      <div className="t">Export settings</div>
+                      <div className="small muted">Save all settings, camera setups and calibrations to a file.</div>
+                    </div>
+                    <LinkButton href={urls.exportConfig()} download="orion-config.zip" needsDaemon>
+                      Export
+                    </LinkButton>
+                  </div>
+                  <div className="row-item">
+                    <div className="grow">
+                      <div className="t">Import settings</div>
+                      <div className="small muted">Load settings from an exported file. Replaces what is here now.</div>
+                    </div>
+                    <Button onClick={() => importRef.current?.click()} needsDaemon>
+                      Import
+                    </Button>
+                    <input
+                      ref={importRef}
+                      type="file"
+                      accept=".zip,application/zip"
+                      className="sr-only"
+                      tabIndex={-1}
+                      aria-label="Settings file to import"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) {
+                          setPendingImport(f);
+                          setConfirm('import');
+                        }
+                      }}
+                    />
+                  </div>
+                </Card>
               </div>
-            </Card>
-            <Card title="Software" live>
-              {status ? (
-                <>
-                  {status.system.deviceModel && (
-                    <Kv k="Device" ui>
-                      {status.system.deviceModel}
-                    </Kv>
-                  )}
-                  <Kv k="Version">{status.version}</Kv>
-                  <Kv k="Build">{status.gitSha}</Kv>
-                  <Kv k="Detector" ui>
-                    {status.simdBackend}
+              <div className="stack-24">
+                <Card title="Restart">
+                  <div className="row-item">
+                    <div className="grow">
+                      <div className="t">Restart vision software</div>
+                      <div className="small muted">Stops detection and recording while it restarts.</div>
+                    </div>
+                    <Button needsDaemon onClick={() => setConfirm('restart')}>
+                      Restart software
+                    </Button>
+                  </div>
+                  <div className="row-item">
+                    <div className="grow">
+                      <div className="t">Reboot device</div>
+                      <div className="small muted">Restarts the whole coprocessor. The dashboard reconnects when it is back.</div>
+                    </div>
+                    <Button needsDaemon onClick={() => setConfirm('reboot')}>
+                      Reboot device
+                    </Button>
+                  </div>
+                </Card>
+              </div>
+            </div>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="diagnostics" active={tab === 'diagnostics'}>
+            <div className="cols">
+              <div className="stack-24">
+                <LogViewer />
+                <Card title="Network" live>
+                  <Kv k="Hostname" ui>
+                    {status ? `${status.hostname}.local` : '—'}
                   </Kv>
-                  <Kv k="Uptime">{fmtUptime(status.uptimeS)}</Kv>
-                </>
-              ) : (
-                <Loading />
-              )}
-            </Card>
-            <Card title="Restart">
-              <div className="row-item">
-                <div className="grow">
-                  <div className="t">Restart vision software</div>
-                  <div className="small muted">Stops detection and recording while it restarts.</div>
-                </div>
-                <Button needsDaemon onClick={() => setConfirm('restart')}>
-                  Restart software
-                </Button>
+                  <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
+                  {status && <NetworkRows status={status} />}
+                </Card>
               </div>
-              <div className="row-item">
-                <div className="grow">
-                  <div className="t">Reboot device</div>
-                  <div className="small muted">Restarts the whole coprocessor. The dashboard reconnects when it is back.</div>
-                </div>
-                <Button needsDaemon onClick={() => setConfirm('reboot')}>
-                  Reboot device
-                </Button>
+              <div className="stack-24">
+                <Card title="Time sync" live>
+                  {status ? <TimeSyncRows status={status} /> : <Loading />}
+                </Card>
+                <Card title="Software" live>
+                  {status ? (
+                    <>
+                      {status.system.deviceModel && (
+                        <Kv k="Device" ui>
+                          {status.system.deviceModel}
+                        </Kv>
+                      )}
+                      <Kv k="Version">{status.version}</Kv>
+                      <Kv k="Build">{status.gitSha}</Kv>
+                      <Kv k="Detector" ui>
+                        {status.simdBackend}
+                      </Kv>
+                      <Kv k="Uptime">{fmtUptime(status.uptimeS)}</Kv>
+                    </>
+                  ) : (
+                    <Loading />
+                  )}
+                </Card>
               </div>
-            </Card>
-          </div>
-        </div>
+            </div>
+          </TabPanel>
+        </>
       )}
       <DirtyBar dirty={dirty} saving={saving.pending} error={dirty && saving.error && !rejectedField(saving.error) ? errorMessage(saving.error) : undefined} problem={valid ? undefined : 'Fix the highlighted fields to save.'} onSave={() => save()} onDiscard={() => {
           saving.clear();

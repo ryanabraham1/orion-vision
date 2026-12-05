@@ -74,7 +74,7 @@ describe('dialog labels say what they do', () => {
   });
 
   it('returns focus to the Import button after the file picker and the confirmation', async () => {
-    const { user } = await setup({ hash: '#/settings' });
+    const { user } = await setup({ hash: '#/settings?tab=device' });
     const importBtn = await screen.findByRole('button', { name: 'Import' });
     await user.click(importBtn);
     importBtn.blur(); // a native file picker leaves <body> focused
@@ -116,8 +116,11 @@ describe('automatic capture is live', () => {
 
 describe('robot connection (discovery, candidates)', () => {
   it('lists every candidate with a text state and the last error, and the connected address', async () => {
-    await setup({ hash: '#/settings' });
+    const { user } = await setup({ hash: '#/settings' });
     const card = (await screen.findByRole('heading', { name: 'Robot connection' })).closest('section')!;
+    // folded away while connected
+    expect(within(card).queryByRole('list', { name: 'Robot addresses tried' })).not.toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: '9 addresses tried' }));
     expect(within(card).getByText('Connected address').nextElementSibling).toHaveTextContent('10.32.56.2:5810');
     expect(within(card).getByText('Found by').nextElementSibling).toHaveTextContent('Team number 3256');
     const list = within(card).getByRole('list', { name: 'Robot addresses tried' });
@@ -232,7 +235,7 @@ describe('configured flag', () => {
     expect(within(tiles).queryByText('Disabled')).not.toBeInTheDocument();
     // switch the rear camera off: saved config, enabled false
     await user.click(within(tiles).getByRole('button', { name: /rear/ }));
-    const enabled = await screen.findByRole('checkbox', { name: /Enabled/ });
+    const enabled = await screen.findByRole('switch', { name: 'Enabled' });
     await user.click(enabled);
     await user.click(await screen.findByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(daemon.cams.find((c) => c.id === 'usb-0:1.3')!.config.enabled).toBe(false));
@@ -240,7 +243,7 @@ describe('configured flag', () => {
     expect(within(screen.getByRole('group', { name: 'Cameras' })).getAllByText('New camera found')).toHaveLength(1);
     // its settings stay editable (not the first-time setup card)
     expect(screen.queryByText('Set up this camera')).not.toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: /Enabled/ })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBeInTheDocument();
   });
 });
 
