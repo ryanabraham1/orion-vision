@@ -583,6 +583,7 @@ bool App::start_recording(const std::string& label, const std::vector<std::strin
     ci.nickname = st.nickname;
     ci.width = st.mode->width;
     ci.height = st.mode->height;
+    ci.fps = st.mode->fps;
     ci.format = st.mode->format;
     CameraConfig cfg = p->config();
     json cal = nullptr;

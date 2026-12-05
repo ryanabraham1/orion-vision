@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 
@@ -36,6 +37,14 @@ double RecRateLimiter::target_fps(double max_fps) const {
   return std::max(std::min(kMinFps, base), base / scale_);
 }
 
+double RecRateLimiter::nominal_fps(double camera_fps, double max_fps) {
+  if (camera_fps <= 0) return max_fps > 0 ? max_fps : 0;
+  if (max_fps <= 0) return camera_fps;
+  // accept() keeps a frame once >= 0.85 periods of the cap have passed since the last kept one.
+  const double k = std::max(1.0, std::ceil(kKeepFraction * camera_fps / max_fps - 1e-9));
+  return camera_fps / k;
+}
+
 bool RecRateLimiter::accept(int64_t t, double max_fps, size_t queue_len, size_t queue_cap) {
   if (prev_t_ >= 0 && t > prev_t_) {
     const double d = double(t - prev_t_);
@@ -59,7 +68,7 @@ bool RecRateLimiter::accept(int64_t t, double max_fps, size_t queue_len, size_t 
   }
   const double period = 1e6 / fps;
   // 0.85: keep a frame that arrives a little early (jitter) rather than skipping two in a row.
-  if (last_keep_ < 0 || double(t - last_keep_) >= 0.85 * period || t < last_keep_) {
+  if (last_keep_ < 0 || double(t - last_keep_) >= kKeepFraction * period || t < last_keep_) {
     last_keep_ = t;
     return true;
   }
@@ -125,7 +134,8 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
     t->info = c;
     t->base = sanitize(c.nickname.empty() ? c.id : c.nickname);
     std::string e;
-    if (!t->mkv.open(rec_dir_ + "/" + t->base + ".mkv", c.width, c.height, e)) {
+    if (!t->mkv.open(rec_dir_ + "/" + t->base + ".mkv", c.width, c.height, e,
+                     RecRateLimiter::nominal_fps(c.fps, max_fps_.load()))) {
       err = e;
       tracks_.clear();
       fs::remove_tree(rec_dir_);

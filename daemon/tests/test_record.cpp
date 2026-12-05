@@ -2,7 +2,9 @@
 
 #include <unistd.h>
 
+#include <cstring>
 #include <filesystem>
+#include <functional>
 
 #include "camera/source.h"
 #include "core/fault_hooks.h"
@@ -142,4 +144,115 @@ TEST_CASE("recording rate limit: backs off while the writer is behind, recovers 
   kept(l, 60 * 20, 60, 30, 0, t);
   CHECK(l.scale() == 1);
   CHECK(kept(l, 600, 60, 30, 0, t) == 300);
+}
+
+namespace {
+// Minimal EBML reader for the checks below (independent of MkvWriter's own encoder).
+struct Ebml {
+  const std::vector<uint8_t>& b;
+  size_t p = 0;
+  uint64_t vint(bool keep_marker) {
+    const uint8_t first = b[p];
+    int len = 1;
+    while (len <= 8 && !(first & (0x80 >> (len - 1)))) ++len;
+    uint64_t v = keep_marker ? first : first & (0xFF >> len);
+    for (int i = 1; i < len; ++i) v = (v << 8) | b[p + size_t(i)];
+    p += size_t(len);
+    return v;
+  }
+};
+uint64_t be_uint(const std::vector<uint8_t>& b, size_t p, uint64_t n) {
+  uint64_t v = 0;
+  for (uint64_t i = 0; i < n; ++i) v = (v << 8) | b[p + i];
+  return v;
+}
+struct MkvTimes {
+  uint64_t default_duration_ns = 0;
+  double duration = -1;
+  std::vector<uint64_t> cluster_ts;
+};
+// Walks Segment > {Info > Duration, Tracks > TrackEntry > DefaultDuration, Cluster > Timestamp}.
+MkvTimes read_times(const std::vector<uint8_t>& b) {
+  MkvTimes out;
+  Ebml e{b};
+  std::function<void(size_t, int)> walk = [&](size_t end, int depth) {
+    while (e.p < end) {
+      const uint64_t id = e.vint(true);
+      uint64_t size = e.vint(false);
+      if (size == (uint64_t(1) << 56) - 1 || e.p + size > b.size()) size = b.size() - e.p;   // unknown size
+      const size_t body = e.p, stop = e.p + size_t(size);
+      if (id == 0x18538067 || id == 0x1654AE6B || id == 0xAE || id == 0x1F43B675 || id == 0x1549A966) {
+        walk(stop, depth + 1);
+      } else if (id == 0x23E383) {
+        out.default_duration_ns = be_uint(b, body, size);
+      } else if (id == 0xE7) {
+        out.cluster_ts.push_back(be_uint(b, body, size));
+      } else if (id == 0x4489 && size == 8) {
+        const uint64_t u = be_uint(b, body, 8);
+        std::memcpy(&out.duration, &u, 8);
+      }
+      e.p = stop;
+    }
+  };
+  walk(b.size(), 0);
+  return out;
+}
+}  // namespace
+
+TEST_CASE("mkv: nominal frame rate as DefaultDuration, timestamps start at 0 whatever the origin") {
+  std::string d = tmpdir("rate");
+  MkvWriter w;
+  std::string err;
+  REQUIRE(w.open(d + "/r.mkv", 160, 120, err, 30.0));
+  // Monotonic capture times on the camera clock (seconds since boot), not relative to the recording.
+  const int64_t t0 = 12'345'678'901;
+  const std::vector<int64_t> t = {t0, t0 + 33'300, t0 + 66'800, t0 + 100'000, t0 + 140'000};
+  for (size_t i = 0; i < t.size(); ++i) {
+    auto j = make_jpeg(160, 120, int(i));
+    uint64_t off;
+    REQUIRE(w.write_frame(j.data(), j.size(), t[i], off, err));
+  }
+  REQUIRE(w.close(&err));
+  auto f = fs::read_file(d + "/r.mkv");
+  REQUIRE(f);
+  const std::vector<uint8_t> bytes(f->begin(), f->end());
+  const MkvTimes m = read_times(bytes);
+  CHECK(m.default_duration_ns == 33'333'333);
+  REQUIRE(m.cluster_ts.size() == t.size());
+  for (size_t i = 0; i < t.size(); ++i) CHECK(m.cluster_ts[i] == uint64_t(t[i] - t0));   // true VFR times, from 0
+  CHECK(m.duration == doctest::Approx(140'000 + 33'333));                              // last frame + 1 period
+  fs::remove_tree(d);
+
+  // Without a nominal rate no DefaultDuration is written (unknown camera rate).
+  std::string d2 = tmpdir("rate0");
+  MkvWriter w2;
+  REQUIRE(w2.open(d2 + "/r.mkv", 160, 120, err));
+  auto j = make_jpeg(160, 120, 0);
+  uint64_t off;
+  REQUIRE(w2.write_frame(j.data(), j.size(), 5, off, err));
+  REQUIRE(w2.close(&err));
+  auto f2 = fs::read_file(d2 + "/r.mkv");
+  REQUIRE(f2);
+  const MkvTimes m2 = read_times(std::vector<uint8_t>(f2->begin(), f2->end()));
+  CHECK(m2.default_duration_ns == 0);
+  REQUIRE(m2.cluster_ts.size() == 1);
+  CHECK(m2.cluster_ts[0] == 0);
+  fs::remove_tree(d2);
+}
+
+TEST_CASE("recording rate limit: nominal recorded rate matches what accept() keeps") {
+  CHECK(orion::RecRateLimiter::nominal_fps(60, 30) == doctest::Approx(30));
+  CHECK(orion::RecRateLimiter::nominal_fps(50, 30) == doctest::Approx(25));
+  CHECK(orion::RecRateLimiter::nominal_fps(60, 25) == doctest::Approx(20));
+  CHECK(orion::RecRateLimiter::nominal_fps(60, 120) == doctest::Approx(60));
+  CHECK(orion::RecRateLimiter::nominal_fps(60, 0) == doctest::Approx(60));
+  CHECK(orion::RecRateLimiter::nominal_fps(0, 30) == doctest::Approx(30));
+  CHECK(orion::RecRateLimiter::nominal_fps(0, 0) == 0);
+  for (double cam : {30.0, 50.0, 60.0, 90.0})
+    for (double cap : {10.0, 15.0, 25.0, 30.0, 60.0}) {
+      orion::RecRateLimiter l;
+      int64_t ts = 1'000'000;
+      const int k = kept(l, int(cam * 10), cam, cap, 0, ts);   // 10 s
+      CHECK(double(k) / 10.0 == doctest::Approx(orion::RecRateLimiter::nominal_fps(cam, cap)).epsilon(0.02));
+    }
 }

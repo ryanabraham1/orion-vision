@@ -5,7 +5,9 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 
 namespace orion {
@@ -83,7 +85,7 @@ bool MkvWriter::write_all(const void* p, size_t n, std::string& err) {
   return true;
 }
 
-bool MkvWriter::open(const std::string& path, int width, int height, std::string& err) {
+bool MkvWriter::open(const std::string& path, int width, int height, std::string& err, double nominal_fps) {
   close();
   fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
   if (fd_ < 0) {
@@ -94,6 +96,7 @@ bool MkvWriter::open(const std::string& path, int width, int height, std::string
   frames_ = 0;
   first_pts_ = -1;
   last_pts_ = 0;
+  frame_us_ = nominal_fps > 0 ? std::max<int64_t>(1, std::llround(1e6 / nominal_fps)) : 16667;
   cues_.clear();
   last_cue_t_ = -1000000000;
   std::vector<uint8_t> b;
@@ -141,6 +144,7 @@ bool MkvWriter::open(const std::string& path, int width, int height, std::string
   put_uint(entry, 0x83, 1);
   put_uint(entry, 0x9C, 0);
   put_str(entry, 0x86, "V_MJPEG");
+  if (nominal_fps > 0) put_uint(entry, 0x23E383, uint64_t(std::llround(1e9 / nominal_fps)));   // DefaultDuration, ns
   put_master(entry, 0xE0, video);
   put_master(tracks, 0xAE, entry);
   put_master(b, 0x1654AE6B, tracks);
@@ -158,6 +162,7 @@ bool MkvWriter::write_frame(const uint8_t* jpeg, size_t n, int64_t pts_us, uint6
     return false;
   }
   if (first_pts_ < 0) first_pts_ = pts_us;
+  pts_us -= first_pts_;                          // the file starts at 0 whatever the caller's origin
   if (pts_us < last_pts_) pts_us = last_pts_;   // never go backwards
   last_pts_ = pts_us;
   const uint64_t cluster_pos = pos_;
@@ -262,7 +267,7 @@ bool MkvWriter::close(std::string* err) {
       if (pwrite(fd_, sh.data(), sh.size(), off_t(seekhead_pos_)) != ssize_t(sh.size())) ok = false;
     }
     // Duration (µs units, float)
-    double dur = double(last_pts_ - std::max<int64_t>(first_pts_, 0)) + 16667.0;
+    double dur = double(last_pts_ + frame_us_);
     uint64_t u;
     std::memcpy(&u, &dur, 8);
     uint8_t d8[8];

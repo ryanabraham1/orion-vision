@@ -50,11 +50,15 @@ class RecRateLimiter {
   static constexpr double kMinFps = 5.0;
   static constexpr int64_t kBackoffUs = 250'000;    // at most one back-off step per 250 ms
   static constexpr int64_t kRecoverUs = 2'000'000;  // one step back per 2 s of an empty queue
+  static constexpr double kKeepFraction = 0.85;      // keep a frame >= 0.85 cap periods after the last
   /// `t_us`: capture time of the offered frame (monotonic). Returns true to keep it.
   bool accept(int64_t t_us, double max_fps, size_t queue_len, size_t queue_cap);
   int scale() const { return scale_; }
   /// The current target rate in fps (0 = every frame).
   double target_fps(double max_fps) const;
+  /// Rate a steady `camera_fps` stream is recorded at under `max_fps` with no back-off (every k-th
+  /// frame, k = ceil(0.85 * camera_fps / max_fps)); 0 when the camera rate is unknown and there is no cap.
+  static double nominal_fps(double camera_fps, double max_fps);
 
  private:
   int scale_ = 1;
@@ -76,6 +80,7 @@ struct RecordingState {
 struct RecCameraInfo {
   std::string id, nickname;
   int width = 0, height = 0;
+  double fps = 0;           // camera mode frame rate (0 = unknown)
   std::string format;
   nlohmann::json meta;      // mode, calibration, etc. for the sidecar
 };
