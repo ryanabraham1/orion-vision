@@ -1402,7 +1402,7 @@ def kill_during_recording(srig):
     rec = d.get(f"/recordings/{rid}").json()
     f0 = rec["files"][0]
     check(f0.get("interrupted") is True and f0.get("complete") is False, f0)
-    check(f0["frames"] > 150, f"frames counted from the CSV: {f0['frames']}")
+    check(f0["frames"] > 75, f"frames counted from the CSV: {f0['frames']}")   # 3 s at recording.maxFps = 30
     path = os.path.join(srig.work, "cut.mkv")
     with open(path, "wb") as f:
         f.write(d.get(f"/recordings/{rid}/files/{f0['video']}").content)

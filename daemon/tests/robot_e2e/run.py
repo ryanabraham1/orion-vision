@@ -287,7 +287,7 @@ def run_generation(gen, binary, keep, R):
             check(rec["match"] == MATCH, f"recording match {rec['match']!r}")
             check(MATCH in rec_id or MATCH in (rec.get("label") or ""), f"match not in the recording name: {rec_id}")
             frames = sum(f["frames"] for f in rec["files"])
-            check(frames > 90, f"{frames} frames recorded")
+            check(frames > 45, f"{frames} frames recorded")   # ~2 s at the default recording.maxFps = 30
             check(rec["timeSynced"], "recording is time-synced")
             metrics["record"] = {"startS": round(started, 3), "id": rec_id, "frames": frames}
             return f"recording started {started * 1000:.0f} ms after SetEnabled(true), id {rec_id}, {frames} frames, stopped on disable"

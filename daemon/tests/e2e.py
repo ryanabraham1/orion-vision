@@ -479,11 +479,13 @@ def recording(d, nt, fidx_sub):
     time.sleep(4)
     st = d.get("/recording").json()
     check(st["active"] and st["trigger"] == "manual" and len(st["files"]) == 2, st)
+    check(all(f["skippedFrames"] > 0 for f in st["files"]), f"frames above maxFps counted as skipped: {st['files']}")
     r = d.post("/recording/stop")
     check(r.status_code == 200 and not r.json()["active"], r.text)
     rid = r.json()["id"]
     vals = fidx_sub.readQueue()
-    check(len(vals) > 150, f"frame_index NT values: {len(vals)}")
+    # 4 s of two 60 fps cameras, recorded at the default recording.maxFps = 30
+    check(len(vals) > 90, f"frame_index NT values: {len(vals)}")
     recs = d.get("/recordings").json()
     check(any(x["id"] == rid for x in recs), "listed")
     rec = d.get(f"/recordings/{rid}").json()
@@ -493,7 +495,9 @@ def recording(d, nt, fidx_sub):
     csv = d.get(f"/recordings/{rid}/files/{f0['index']}").text.strip().split("\n")
     check(csv[0].startswith("frame_index,capture_mono_us,capture_server_us,synced,exposure_us,num_tags,file_offset"), csv[0])
     rows = [list(map(int, x.split(","))) for x in csv[1:]]
-    check(len(rows) == f0["frames"] and len(rows) > 200, f"{len(rows)} rows vs {f0['frames']} frames")
+    check(len(rows) == f0["frames"] and len(rows) > 90, f"{len(rows)} rows vs {f0['frames']} frames")
+    gaps = sorted(b[1] - a[1] for a, b in zip(rows, rows[1:]))
+    check(25000 < gaps[len(gaps) // 2] < 42000, f"recorded at ~30 fps: median frame gap {gaps[len(gaps) // 2]} us")
     check(all(r_[3] == 1 for r_ in rows), "all synced")
     # NT frame_index values carry the capture server time of the same frame
     csv_by_idx = {r_[0]: r_[2] for r_ in rows}
@@ -511,6 +515,8 @@ def recording(d, nt, fidx_sub):
     p = subprocess.run([ffmpeg(), "-v", "info", "-i", path, "-vf", "showinfo", "-f", "null", "-"],
                        capture_output=True, text=True, timeout=120)
     pts = [float(m) for m in re.findall(r"pts_time:([0-9.]+)", p.stderr)]
+    check(re.search(r"Video: mjpeg.*, 30 fps", p.stderr) is not None and pts and pts[0] == 0,
+          f"MKV reports its frame rate and starts at 0: {[l for l in p.stderr.splitlines() if 'Video:' in l]} first pts {pts[:1]}")
     p = subprocess.run([ffmpeg(), "-v", "error", "-i", path, "-f", "null", "-"], capture_output=True, text=True, timeout=120)
     check(len(pts) == len(rows), f"ffmpeg decoded {len(pts)} frames, csv has {len(rows)}")
     t0 = rows[0][1]
