@@ -49,6 +49,7 @@ struct Opts {
   int seq_frames = 120;
   std::vector<std::string> tsets;
   std::string hints = "none";
+  std::string export_dir;
 };
 
 void usage() {
@@ -57,7 +58,7 @@ void usage() {
       "  --threads N          worker threads inside one detect() call (default 1)\n"
       "  --backend B          fast | reference (default fast)\n"
       "  --width W --height H frame size (default 1600x1200; ThriftyCam native is 1600x1304)\n"
-      "  --scene S            typical | clutter | far | empty (default typical)\n"
+      "  --scene S            typical | clutter | far | noisy | empty (default typical)\n"
       "  --dataset DIR        use frames from a orion-dataset directory instead of --scene\n"
       "  --frames N           timed detect() calls (default 300), cycling over --distinct frames\n"
       "  --distinct N         distinct frames rendered (default 24)\n"
@@ -67,6 +68,8 @@ void usage() {
       "  --set key=value      detector option (threads, decimate, subpixel, refine, ...)\n"
       "  --no-compare         skip the reference-backend comparison\n"
       "  --json FILE          also write results as JSON\n"
+      "  --export DIR         write the --distinct rendered frames to DIR as NNNNN.pgm + NNNNN.txt\n"
+      "                       (ground truth, orion-dataset format) and exit (for other detectors)\n"
       "  --seed S             scene seed (default 42)\n"
       "  --tracking           temporal tracking: play a synthetic motion sequence (--scene typical |\n"
       "                       clutter) forth and back with 60 fps timestamps; time Detector (off) and\n"
@@ -311,6 +314,7 @@ int main(int argc, char** argv) {
     else if (a == "--scene") o.scene = next();
     else if (a == "--dataset") o.dataset = next();
     else if (a == "--json") o.json = next();
+    else if (a == "--export") o.export_dir = next();
     else if (a == "--no-compare") o.compare = false;
     else if (a == "--seed") o.seed = std::strtoull(next().c_str(), nullptr, 10);
     else if (a == "--set") o.sets.push_back(next());
@@ -378,6 +382,20 @@ int main(int argc, char** argv) {
     for (auto& f : frames) ntags += f.gt.size();
     std::printf("frames: %d rendered '%s' scenes %dx%d, %.1f tags/frame (synthetic, exact ground truth)\n", o.distinct,
                 o.scene.c_str(), o.width, o.height, double(ntags) / o.distinct);
+  }
+  if (!o.export_dir.empty()) {
+    for (int i = 0; i < o.distinct; ++i) {
+      char p[1024];
+      std::snprintf(p, sizeof p, "%s/%05d.pgm", o.export_dir.c_str(), i);
+      bool ok = write_pgm(p, frames[i].img);
+      std::snprintf(p, sizeof p, "%s/%05d.txt", o.export_dir.c_str(), i);
+      if (!ok || !write_gt(p, frames[i])) {
+        std::fprintf(stderr, "cannot write %s\n", p);
+        return 2;
+      }
+    }
+    std::printf("exported %d frames to %s\n", o.distinct, o.export_dir.c_str());
+    return 0;
   }
 
   DetectorConfig cfg;

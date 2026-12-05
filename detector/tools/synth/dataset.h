@@ -48,7 +48,8 @@ void generate_dataset_frame(uint64_t seed, int index, Frame& out);
 void generate_dataset_frame(uint64_t seed, int index, Frame& out, int width, int height);
 
 /// Benchmark scenes: "typical" (3-5 mid-size tags, light clutter), "clutter" (heavy clutter,
-/// 6-8 tags), "far" (8 small tags), "empty" (FRC-like background, no tags).
+/// 6-8 tags), "far" (8 small tags), "empty" (FRC-like background, no tags), "noisy" (3-5 tags,
+/// dark, grainy, MJPEG-compressed: like a real UVC camera in a dim room).
 bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, int width, int height, Frame& out);
 
 /// FRC-like background with clutter on an image of any size (used for sequence panoramas):
