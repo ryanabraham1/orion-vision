@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -255,4 +256,75 @@ TEST_CASE("recording rate limit: nominal recorded rate matches what accept() kee
       const int k = kept(l, int(cam * 10), cam, cap, 0, ts);   // 10 s
       CHECK(double(k) / 10.0 == doctest::Approx(orion::RecRateLimiter::nominal_fps(cam, cap)).epsilon(0.02));
     }
+}
+
+TEST_CASE("recorder: drop_camera finishes that camera's files and returns its frames; the rest keeps recording") {
+  // App::forget_camera destroys the pipeline (and its frame pools) right after drop_camera:
+  // nothing of that camera may stay queued in the recorder.
+  const std::string dir = tmpdir("drop");
+  Recorder rec(dir, nullptr);
+  rec.set_limits(1e6, 0, 80, 0);   // no frame-rate cap: every frame is kept
+  std::vector<RecCameraInfo> cams(2);
+  cams[0].id = "a";
+  cams[1].id = "b";
+  for (auto& c : cams) {
+    c.nickname = c.id;
+    c.width = 64;
+    c.height = 48;
+    c.fps = 30;
+    c.format = "MJPG";
+  }
+  std::string err;
+  REQUIRE(rec.start("drop", "", "manual", cams, err));
+  const std::vector<uint8_t> j = make_jpeg(64, 48, 1);
+  auto pool_a = std::make_unique<FramePool>();
+  FramePool pool_b;
+  pool_a->init(8, j.size());
+  pool_b.init(8, j.size());
+  auto frame = [&](FramePool& p, int k) {
+    RecFrame f;
+    f.jpeg = p.acquire();
+    REQUIRE(f.jpeg);
+    std::memcpy(f.jpeg->data, j.data(), j.size());
+    f.jpeg->meta.bytes = j.size();
+    f.jpeg->meta.width = 64;
+    f.jpeg->meta.height = 48;
+    f.capture_mono_us = 1'000'000 + int64_t(k) * 33'333;
+    return f;
+  };
+  int kept_a = 0;
+  for (int k = 0; k < 6; ++k) {
+    kept_a += rec.submit("a", frame(*pool_a, k)) >= 0;
+    rec.submit("b", frame(pool_b, k));
+  }
+  rec.drop_camera("a");
+  CHECK(pool_a->in_use() == 0);    // queue drained and released: the pool can go now
+  pool_a.reset();
+  CHECK(rec.active());
+  CHECK_FALSE(rec.recording_camera("a"));
+  CHECK(rec.recording_camera("b"));
+  CHECK(rec.submit("a", RecFrame{}) == -1);
+  for (int k = 6; k < 9; ++k) rec.submit("b", frame(pool_b, k));
+  auto files_of = [](const RecordingState& s, const std::string& cam) {
+    return std::count_if(s.files.begin(), s.files.end(), [&](const RecFileState& f) { return f.camera == cam; });
+  };
+  RecordingState mid = rec.state();
+  CHECK(files_of(mid, "a") == 1);   // the finished file is still listed while recording
+  CHECK(files_of(mid, "b") == 1);
+  rec.drop_camera("b");             // last camera: the recording ends
+  CHECK_FALSE(rec.active());
+  CHECK(pool_b.in_use() == 0);
+  RecordingState end = rec.state();
+  REQUIRE(end.files.size() == 2);
+  for (const auto& f : end.files) {
+    const std::string base = dir + "/" + end.id + "/" + f.file.substr(0, f.file.size() - 4);
+    auto meta = fs::read_file(base + ".json");
+    REQUIRE(meta);
+    auto m = nlohmann::json::parse(*meta);
+    CHECK(m["complete"] == true);
+    CHECK(m["frames"].get<uint64_t>() == f.frames);
+    if (f.camera == "a") CHECK(f.frames == uint64_t(kept_a));
+    if (f.camera == "b") CHECK(f.frames == 9);
+  }
+  fs::remove_tree(dir);
 }

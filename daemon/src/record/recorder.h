@@ -97,6 +97,10 @@ class Recorder {
   bool start(const std::string& label, const std::string& match, const std::string& trigger,
              const std::vector<RecCameraInfo>& cams, std::string& err);
   void stop(const std::string& why = "");
+  /// Finish one camera's files now (writer joined, MKV/CSV closed, sidecar complete) and stop
+  /// taking its frames; the rest of the recording continues (and stops when no camera is left).
+  /// Call before a camera pipeline is destroyed: queued frames point into its frame pools.
+  void drop_camera(const std::string& cam_id);
   bool active() const { return active_.load(); }
   bool recording_camera(const std::string& cam_id) const;
   /// Non-blocking. Returns the frame index assigned, or -1 if dropped / not recording.
@@ -127,13 +131,22 @@ class Recorder {
     int64_t first_server = 0;
     bool first_synced = false;
     std::string error;
+    ~Track() {
+      if (csv) std::fclose(csv);   // only on a failed start(); finish_track() closes it otherwise
+    }
   };
   void writer_loop(Track* t);
   void write_meta(Track* t, bool complete);
+  RecFileState finish_track(Track* t);       // join the writer, close and finalize the files
+  void stop_locked(const std::string& why);  // op_mu_ held
 
   std::string dir_;
   SyncInfo sync_info_;
+  // Serialises start / stop / drop_camera / retention (whole operations, including the joins and
+  // fsyncs that run outside mu_). Lock order: op_mu_ -> mu_ -> Track::mu.
+  std::mutex op_mu_;
   mutable std::mutex mu_;
+  std::vector<RecFileState> done_files_;   // cameras dropped from the active recording (mu_)
   std::atomic<bool> active_{false};
   std::map<std::string, std::unique_ptr<Track>> tracks_;
   RecordingState st_;

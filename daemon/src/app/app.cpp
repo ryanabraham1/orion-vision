@@ -379,6 +379,8 @@ void App::forget_camera(const std::string& id) {
     pipes_.erase(it);
   }
   p->stop();
+  // Frames queued for the recorder point into this pipeline's frame pools, which die with it.
+  if (recorder_) recorder_->drop_camera(id);
 }
 
 std::shared_ptr<CameraPipeline> App::pipeline(const std::string& id) {
