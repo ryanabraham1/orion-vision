@@ -365,3 +365,16 @@ TEST_CASE("config: pose uncertainty + map-guided tracking keys (defaults, old co
   bad("tracking", "trustedFullScanInterval", 0, "tracking.trustedFullScanInterval");
   bad("tracking", "trustedFullScanInterval", 10001, "tracking.trustedFullScanInterval");
 }
+
+TEST_CASE("config: detector minWhiteBlackDiff defaults to 25, round trips, old configs get the default") {
+  CameraConfig c;
+  CHECK(c.detector.min_white_black_diff == 25);
+  json j = to_json(c);
+  CHECK(j["detector"]["minWhiteBlackDiff"] == 25);
+  j["detector"]["minWhiteBlackDiff"] = 40;
+  CHECK(camera_config_from_json(j).detector.min_white_black_diff == 40);
+  j["detector"].erase("minWhiteBlackDiff");   // config saved by an older daemon
+  CHECK(camera_config_from_json(j).detector.min_white_black_diff == 25);
+  j["detector"]["minWhiteBlackDiff"] = 300;
+  CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("minWhiteBlackDiff"), ConfigError);
+}

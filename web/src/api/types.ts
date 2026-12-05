@@ -130,6 +130,8 @@ export type DetectorConfig = {
   maxHamming: number;
   minDecisionMargin: number;
   minTagSidePx: number;
+  /** Additive: minimum edge contrast (0-255); absent on older daemons. */
+  minWhiteBlackDiff?: number;
   allowedIds: number[];
 };
 

@@ -250,6 +250,8 @@ type CameraConfig = {
     threads: number; quadDecimate: number; quadSigma: number;
     refineEdges: boolean; subpixelRefine: boolean; decodeSharpening: number;
     maxHamming: number; minDecisionMargin: number; minTagSidePx: number;
+    minWhiteBlackDiff: number;            // additive, default 25: minimum tag-edge contrast (0-255); higher skips
+                                          // noise (faster), 50+ starts to miss faint tags
     allowedIds: number[];
   };
   pose: {

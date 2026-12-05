@@ -36,6 +36,13 @@ struct DetectorCfg {
   int max_hamming = 1;
   double min_decision_margin = 30.0;
   double min_tag_side_px = 6.0;
+  /// Minimum black/white contrast of a tag edge (detector min_white_black_diff). 25 instead of the
+  /// upstream 5 (12 with the derived contrast floor): sensor noise and JPEG artifacts stop reaching
+  /// segmentation and quad fitting. Measured 2026-12-04: real Orange Pi 5 camera frames detect
+  /// 4-6x faster (cam1 3.3 -> 0.50 ms on an M5), and the synthetic accuracy set (600 frames, 2549
+  /// tags incl. low_contrast / lighting / defocus) is identical in recall, false positives and
+  /// corner error; tags only start to be lost at 50.
+  int min_white_black_diff = 25;
   std::vector<int> allowed_ids;
 };
 

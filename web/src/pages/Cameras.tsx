@@ -319,6 +319,9 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
               <RowNum label="Max bit errors" value={d.maxHamming} min={0} max={3} integer onChange={(v) => set(['detector', 'maxHamming'], v)} />
               <RowNum label="Min margin" hint="Minimum decision margin; weaker detections are dropped." value={d.minDecisionMargin} min={0} max={1000} decimals={1} onChange={(v) => set(['detector', 'minDecisionMargin'], v)} />
               <RowNum label="Min tag side (px)" value={d.minTagSidePx} min={1} max={2000} decimals={1} onChange={(v) => set(['detector', 'minTagSidePx'], v)} />
+              {d.minWhiteBlackDiff !== undefined && (
+                <RowNum label="Min edge contrast" hint="Brightness difference (0-255) a tag edge needs. Higher ignores sensor noise and is much faster; 50 and up starts to miss faint tags." value={d.minWhiteBlackDiff} min={0} max={255} integer onChange={(v) => set(['detector', 'minWhiteBlackDiff'], v)} />
+              )}
               <RowNum label="Sharpening" hint="Decode sharpening." value={d.decodeSharpening} min={0} max={5} decimals={2} onChange={(v) => set(['detector', 'decodeSharpening'], v)} />
               <RowNum label="Blur sigma" value={d.quadSigma} min={-5} max={5} decimals={2} onChange={(v) => set(['detector', 'quadSigma'], v)} />
               <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />

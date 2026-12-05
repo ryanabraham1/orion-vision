@@ -215,7 +215,7 @@ json to_json(const CameraConfig& c) {
         {"quadSigma", d.quad_sigma}, {"refineEdges", d.refine_edges}, {"subpixelRefine", d.subpixel_refine},
         {"decodeSharpening", d.decode_sharpening}, {"maxHamming", d.max_hamming},
         {"minDecisionMargin", d.min_decision_margin}, {"minTagSidePx", d.min_tag_side_px},
-        {"allowedIds", d.allowed_ids}}},
+        {"minWhiteBlackDiff", d.min_white_black_diff}, {"allowedIds", d.allowed_ids}}},
       {"pose",
        {{"tagSizeM", p.tag_size_m}, {"multiTag", p.multi_tag}, {"headingConstrained", p.heading_constrained},
         {"maxAmbiguity", p.max_ambiguity}, {"maxTagDistanceM", p.max_tag_distance_m},
@@ -269,6 +269,7 @@ CameraConfig camera_config_from_json(const json& j) {
     o.max_hamming = integer(*d, "maxHamming", o.max_hamming, 0, 3, ctx);
     o.min_decision_margin = num(*d, "minDecisionMargin", o.min_decision_margin, 0, 1000, ctx);
     o.min_tag_side_px = num(*d, "minTagSidePx", o.min_tag_side_px, 1, 2000, ctx);
+    o.min_white_black_diff = integer(*d, "minWhiteBlackDiff", o.min_white_black_diff, 0, 255, ctx);
     o.allowed_ids = int_list(*d, "allowedIds", 0, 4095, 1024, ctx);
   }
   if (const json* p = get(j, "pose")) {

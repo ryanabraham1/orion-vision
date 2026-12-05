@@ -51,6 +51,7 @@ DetectorConfig detector_config(const DetectorCfg& d) {
   c.max_hamming = d.max_hamming;
   c.min_decision_margin = float(d.min_decision_margin);
   c.min_tag_side_px = float(d.min_tag_side_px);
+  c.min_white_black_diff = d.min_white_black_diff;
   return c;   // allowed ids are filtered after detection (they may change per frame via NT)
 }
 
@@ -59,7 +60,7 @@ bool same_detector(const DetectorConfig& a, const DetectorConfig& b) {
          a.quad_sigma == b.quad_sigma && a.refine_edges == b.refine_edges && a.subpixel_refine == b.subpixel_refine &&
          a.decode_sharpening == b.decode_sharpening && a.max_hamming == b.max_hamming &&
          a.min_decision_margin == b.min_decision_margin && a.min_tag_side_px == b.min_tag_side_px &&
-         a.cpu_affinity == b.cpu_affinity;
+         a.min_white_black_diff == b.min_white_black_diff && a.cpu_affinity == b.cpu_affinity;
 }
 
 bool same_pose(const Pose3& a, const Pose3& b) {
