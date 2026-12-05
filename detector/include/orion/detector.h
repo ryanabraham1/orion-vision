@@ -97,6 +97,15 @@ struct DetectorConfig {
   /// otherwise produce most of the segmentation work. Accuracy-neutral by construction (and
   /// verified by the accuracy gate); set false for exact upstream thresholding.
   bool contrast_floor_from_margin = true;
+
+  /// Fast backend only. Clusters whose bounding box is more than this many times longer than wide
+  /// are rejected before quad fitting (0 = off). Window blinds, cables and table edges give long
+  /// thin clusters that otherwise cost a full angle sort and corner search each. The box is axis
+  /// aligned, so only clusters running along x or y are caught. 20:1 is a square tag turned about
+  /// 87 deg from the camera (an 80 deg tag is 5.8:1). 12:1 was tried first and lost two tags of
+  /// the accuracy set (at 85.6 and 87.2 deg); at 20:1 the accuracy gate and the detections on every
+  /// bench scene are identical to off.
+  float max_cluster_aspect = 20.0f;
 };
 
 struct Detection {
