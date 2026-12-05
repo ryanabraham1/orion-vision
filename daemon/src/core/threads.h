@@ -6,7 +6,8 @@
 
 namespace orion {
 
-/// CPUs this process may run on (sched_getaffinity), sorted.
+/// CPUs this process may run on (the main thread's affinity), sorted. Independent of the calling
+/// thread's own pinning, so it is safe to call from a thread pinned to the background cores.
 std::vector<int> available_cpus();
 
 struct CpuPlan {

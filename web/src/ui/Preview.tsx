@@ -129,6 +129,17 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   useEffect(() => {
     if (!offline) setFrozen(null);
   }, [offline]);
+  // Close the stream when the preview unmounts (switching tabs). Removing an <img> from the page
+  // does not cancel its multipart request in Chromium until the element is garbage collected, so
+  // each tab switch could leave a stream open. The browser allows 6 connections per host; leaked
+  // streams plus the event stream used them up and every API call of the next tab queued behind
+  // them. Pointing the (captured) element at the blank gif cancels the request at once.
+  useEffect(() => {
+    const img = imgRef.current;
+    return () => {
+      if (img) img.src = BLANK;
+    };
+  }, []);
   const want = inView && docVisible && streaming && !offline;
   const [nonce, setNonce] = useState(0);
   const [phase, setPhase] = useState<'idle' | 'loading' | 'live' | 'error' | 'refused'>('idle');

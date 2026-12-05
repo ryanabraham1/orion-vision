@@ -297,7 +297,7 @@ export type RecordingState = {
   startedAtUs: number | null;
   durationS: number;
   trigger: 'manual' | 'nt' | 'auto' | null;
-  files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number }[];
+  files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number; skippedFrames?: number }[];
   error?: string | null; // daemon extra
   id?: string | null; // daemon extra
 };
@@ -447,6 +447,8 @@ export type Settings = {
     maxDiskUseMb: number;
     reserveFreeMb: number;
     rawJpegQuality: number;
+    /** Additive: recorded frame-rate cap, 0 = every frame (absent on older daemons). */
+    maxFps?: number;
     cameras: string[];
   };
 };

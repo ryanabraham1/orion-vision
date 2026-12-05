@@ -342,7 +342,8 @@ json to_json(const Settings& s) {
       {"fieldLayout", s.field_layout},
       {"recording",
        {{"autoRecordOnEnable", r.auto_record_on_enable}, {"maxDiskUseMb", r.max_disk_use_mb},
-        {"reserveFreeMb", r.reserve_free_mb}, {"rawJpegQuality", r.raw_jpeg_quality}, {"cameras", r.cameras}}},
+        {"reserveFreeMb", r.reserve_free_mb}, {"rawJpegQuality", r.raw_jpeg_quality}, {"maxFps", r.max_fps},
+        {"cameras", r.cameras}}},
       {"network",
        {{"fieldMode", s.network.field_mode},
         {"competitionBudgetMbps", s.network.competition_budget_mbps},
@@ -390,6 +391,7 @@ Settings settings_from_json(const json& j) {
     o.max_disk_use_mb = num(*r, "maxDiskUseMb", o.max_disk_use_mb, 10, 1e8, ctx);
     o.reserve_free_mb = num(*r, "reserveFreeMb", o.reserve_free_mb, 0, 1e8, ctx);
     o.raw_jpeg_quality = integer(*r, "rawJpegQuality", o.raw_jpeg_quality, 10, 100, ctx);
+    o.max_fps = num(*r, "maxFps", o.max_fps, 0, 240, ctx);
     if (const json* cams = get(*r, "cameras")) {
       if (!cams->is_array() || cams->size() > 64) bad("recording.cameras", "must be an array of camera ids");
       for (const auto& c : *cams) {

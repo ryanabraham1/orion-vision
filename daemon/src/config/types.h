@@ -28,7 +28,7 @@ struct VideoMode {
 struct DetectorCfg {
   std::string family = "tag36h11";
   int threads = 2;
-  double quad_decimate = 1.0;
+  double quad_decimate = 1.5;   // 1.5: 1600x1304 holds 60 fps on an Orange Pi 5 A76 pair
   double quad_sigma = 0.0;
   bool refine_edges = true;
   bool subpixel_refine = true;
@@ -123,6 +123,9 @@ struct RecordingSettings {
   double max_disk_use_mb = 20000;
   double reserve_free_mb = 1000;
   int raw_jpeg_quality = 85;
+  /// Recorded frame rate cap (0 = every frame). Below the camera rate so a typical SD card keeps
+  /// up with two 1600x1304 MJPEG cameras; the recorder also backs off on its own when it falls behind.
+  double max_fps = 30;
   std::vector<std::string> cameras;
 };
 

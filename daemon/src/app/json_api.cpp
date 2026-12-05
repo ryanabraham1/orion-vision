@@ -205,7 +205,8 @@ json frame_result(const FrameResultData& r) {
 json recording_state(const RecordingState& s) {
   json files = json::array();
   for (const auto& f : s.files)
-    files.push_back({{"camera", f.camera}, {"file", f.file}, {"frames", f.frames}, {"droppedFrames", f.dropped}, {"bytes", f.bytes}});
+    files.push_back({{"camera", f.camera}, {"file", f.file}, {"frames", f.frames}, {"droppedFrames", f.dropped}, {"bytes", f.bytes},
+                     {"skippedFrames", f.skipped}});
   return {{"active", s.active},
           {"label", s.label.empty() ? json(nullptr) : json(s.label)},
           {"startedAtUs", s.started_at_us ? json(*s.started_at_us) : json(nullptr)},

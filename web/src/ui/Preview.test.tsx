@@ -58,6 +58,17 @@ describe('MJPEG preview', () => {
     expect(img().src).toMatch(/^data:image\/gif/);
   });
 
+  it('cancels the stream when the preview unmounts (tab switch), not when the element is collected', () => {
+    const r = mount();
+    setIntersecting(true);
+    const el = img();
+    expect(el.src).toContain('stream.mjpg');
+    r.unmount();
+    // Removed from the page AND pointed away from the stream, so the browser aborts the request now.
+    expect(el.isConnected).toBe(false);
+    expect(el.src).toMatch(/^data:image\/gif/);
+  });
+
   it('a preview mounted again (leave the page and come back) asks for a new connection, not the old address', () => {
     const a = mount();
     setIntersecting(true);

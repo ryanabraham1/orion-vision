@@ -295,7 +295,8 @@ void App::apply_settings(bool reload_layout) {
     hnt_->set_convenience_period_us(!s.network.nt_convenience_hz ? 0
                                     : *s.network.nt_convenience_hz <= 0 ? -1
                                     : int64_t(1e6 / *s.network.nt_convenience_hz));
-  recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality);
+  recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality,
+                        s.recording.max_fps);
   std::string ln = s.field_layout.empty() ? FieldLayoutStore::kDefault : s.field_layout;
   {
     std::lock_guard lk(cams_mu_);
@@ -542,13 +543,15 @@ json App::status_json() {
 }
 
 void App::scan_devices() {
-  std::map<std::string, std::string> found;
-  for (const auto& d : v4l2::list_devices()) found[d.id] = d.by_path.empty() ? d.dev : d.by_path.substr(d.by_path.rfind('/') + 1);
   auto cams = config_->cameras();
-  std::lock_guard lk(cams_mu_);
+  std::vector<std::string> configured_ids;
+  for (const auto& [id, c] : cams) configured_ids.push_back(id);
+  // One entry per physical camera: udev's legacy "-usb-" and newer "-usbvN-" by-path links for the
+  // same device would otherwise show a configured camera again as a "new camera".
   std::map<std::string, std::string> unconfigured;
-  for (auto& [id, path] : found)
-    if (!cams.count(id)) unconfigured[id] = path;
+  for (const auto& d : v4l2::unconfigured_devices(v4l2::list_devices(), configured_ids))
+    unconfigured[d.id] = d.by_path.empty() ? d.dev : d.by_path.substr(d.by_path.rfind('/') + 1);
+  std::lock_guard lk(cams_mu_);
   for (auto& [id, path] : unconfigured)
     if (!detected_.count(id)) log::info("detected new camera {} at {} (not configured)", id, path);
   detected_ = std::move(unconfigured);

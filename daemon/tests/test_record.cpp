@@ -9,6 +9,7 @@
 #include "core/fs.h"
 #include "decode/jpeg.h"
 #include "record/mkv_writer.h"
+#include "record/recorder.h"
 
 using namespace orion;
 
@@ -105,4 +106,40 @@ TEST_CASE("mkv: ENOSPC mid-frame truncates the partial cluster") {
   REQUIRE(w.write_frame(j.data(), j.size(), 33333, off, err));
   CHECK(w.close(&err));
   fs::remove_tree(d);
+}
+
+namespace {
+// Feeds `n` frames at `fps` to a limiter with a fixed writer queue length; returns frames kept.
+int kept(orion::RecRateLimiter& l, int n, double fps, double max_fps, size_t q, int64_t& t) {
+  int k = 0;
+  for (int i = 0; i < n; ++i, t += int64_t(1e6 / fps)) k += l.accept(t, max_fps, q, 12) ? 1 : 0;
+  return k;
+}
+}  // namespace
+
+TEST_CASE("recording rate limit: 60 fps camera recorded at 30, every frame when 0") {
+  orion::RecRateLimiter l;
+  int64_t t = 1'000'000;
+  CHECK(kept(l, 600, 60, 30, 0, t) == 300);          // exactly every other frame
+  orion::RecRateLimiter all;
+  int64_t t2 = 1'000'000;
+  CHECK(kept(all, 600, 60, 0, 0, t2) == 600);
+  orion::RecRateLimiter above;                       // cap above the camera rate: no thinning
+  int64_t t3 = 1'000'000;
+  CHECK(kept(above, 600, 60, 120, 0, t3) == 600);
+}
+
+TEST_CASE("recording rate limit: backs off while the writer is behind, recovers after") {
+  orion::RecRateLimiter l;
+  int64_t t = 1'000'000;
+  kept(l, 60, 60, 30, 0, t);
+  // Writer stalled (queue half full or more): the kept rate falls, but never below 5 fps.
+  const int during = kept(l, 120, 60, 30, 8, t);   // 2 s
+  CHECK(l.scale() > 1);
+  CHECK(during < 60);
+  CHECK(during >= 10);
+  // Queue empty again: steps back to the cap within a few seconds.
+  kept(l, 60 * 20, 60, 30, 0, t);
+  CHECK(l.scale() == 1);
+  CHECK(kept(l, 600, 60, 30, 0, t) == 300);
 }

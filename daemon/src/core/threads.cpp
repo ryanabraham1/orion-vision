@@ -11,10 +11,15 @@
 namespace orion {
 
 std::vector<int> available_cpus() {
+  // The process's CPU set, not the calling thread's: camera pipelines are (re)started from the
+  // HTTP and status threads, which are pinned to the background (A55) cores. Asking with pid 0
+  // would return that narrowed set, plan_cpus() would see "fewer than 8 CPUs" and skip pinning,
+  // and the new pipeline threads would stay on the little cores they inherited. getpid() is the
+  // main thread's id, and the main thread is never pinned.
   std::vector<int> out;
   cpu_set_t set;
   CPU_ZERO(&set);
-  if (sched_getaffinity(0, sizeof set, &set) == 0) {
+  if (sched_getaffinity(getpid(), sizeof set, &set) == 0) {
     for (int i = 0; i < CPU_SETSIZE; ++i)
       if (CPU_ISSET(i, &set)) out.push_back(i);
   }

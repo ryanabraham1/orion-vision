@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { api } from '../api/client';
+import { ApiError, api } from '../api/client';
 import type { Camera } from '../api/types';
 import { useAsync } from '../lib/hooks';
 import { useLive } from './context';
@@ -19,6 +19,23 @@ export function useCameras() {
       reload();
     }
   }, [liveIds, loadedIds, reload]);
+
+  // The list failed to load (coprocessor restarting, or the request timed out in the browser's
+  // connection queue) but the live event stream is delivering status, so the daemon is reachable:
+  // load it again by itself instead of leaving "Cannot reach the coprocessor" up until the user
+  // presses Try again. Backs off 1, 2, 4 ... 10 s; counts from zero after a success.
+  const live = liveStatus !== null && liveStatus !== undefined;
+  const transient = a.error instanceof ApiError && a.error.status === 0;
+  const retries = useRef(0);
+  useEffect(() => {
+    if (a.data) retries.current = 0;
+  }, [a.data]);
+  useEffect(() => {
+    if (!transient || a.data || a.loading || !live) return;
+    const t = setTimeout(reload, Math.min(10_000, 1000 * 2 ** retries.current));
+    retries.current += 1;
+    return () => clearTimeout(t);
+  }, [transient, a.data, a.loading, live, reload]);
 
   const cameras = useMemo<Camera[] | undefined>(() => {
     if (!a.data) return undefined;

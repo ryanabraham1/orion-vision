@@ -21,11 +21,49 @@ Recorder::Recorder(std::string dir, SyncInfo sync_info) : dir_(std::move(dir)), 
 
 Recorder::~Recorder() { stop("shutdown"); }
 
-void Recorder::set_limits(double max_mb, double reserve_mb, int q) {
+void Recorder::set_limits(double max_mb, double reserve_mb, int q, double max_fps) {
   std::lock_guard lk(mu_);
   max_mb_ = max_mb;
   reserve_mb_ = reserve_mb;
   quality_ = q;
+  max_fps_ = max_fps;
+}
+
+double RecRateLimiter::target_fps(double max_fps) const {
+  double base = max_fps > 0 ? max_fps : (interval_us_ > 0 ? 1e6 / interval_us_ : 0);
+  if (base <= 0) return 0;
+  if (scale_ <= 1) return max_fps > 0 ? max_fps : 0;
+  return std::max(std::min(kMinFps, base), base / scale_);
+}
+
+bool RecRateLimiter::accept(int64_t t, double max_fps, size_t queue_len, size_t queue_cap) {
+  if (prev_t_ >= 0 && t > prev_t_) {
+    const double d = double(t - prev_t_);
+    interval_us_ = interval_us_ <= 0 ? d : 0.9 * interval_us_ + 0.1 * d;
+  }
+  prev_t_ = t;
+  // Adapt to the writer: back off while it is behind, recover slowly once it has caught up.
+  if (queue_cap > 0 && queue_len * 2 >= queue_cap) {
+    if (last_change_ < 0 || t - last_change_ >= kBackoffUs) {
+      ++scale_;
+      last_change_ = t;
+    }
+  } else if (queue_len == 0 && scale_ > 1 && (last_change_ < 0 || t - last_change_ >= kRecoverUs)) {
+    --scale_;
+    last_change_ = t;
+  }
+  const double fps = target_fps(max_fps);
+  if (fps <= 0) {
+    last_keep_ = t;
+    return true;
+  }
+  const double period = 1e6 / fps;
+  // 0.85: keep a frame that arrives a little early (jitter) rather than skipping two in a row.
+  if (last_keep_ < 0 || double(t - last_keep_) >= 0.85 * period || t < last_keep_) {
+    last_keep_ = t;
+    return true;
+  }
+  return false;
 }
 
 static std::string sanitize(const std::string& s) {
@@ -223,6 +261,10 @@ int64_t Recorder::submit(const std::string& cam, RecFrame&& f) {
   }
   std::lock_guard lk(t->mu);
   if (t->stop) return -1;
+  if (!t->limiter.accept(f.capture_mono_us, max_fps_.load(), t->q.size(), kQueue)) {
+    t->skipped++;
+    return -1;
+  }
   if (t->q.size() >= kQueue) {
     t->dropped++;
     return -1;
@@ -251,6 +293,8 @@ void Recorder::write_meta(Track* t, bool complete) {
       {"complete", complete},
       {"frames", t->frames.load()},
       {"droppedFrames", t->dropped.load()},
+      {"skippedFrames", t->skipped.load()},
+      {"maxFps", max_fps_.load()},
       {"startMonoUs", t->first_mono >= 0 ? nlohmann::json(t->first_mono) : nlohmann::json(nullptr)},
       {"startServerUs", t->first_mono >= 0 ? nlohmann::json(t->first_server) : nlohmann::json(nullptr)},
       {"startSynced", t->first_synced},
@@ -296,7 +340,7 @@ void Recorder::stop(const std::string& why) {
       t->csv = nullptr;
     }
     write_meta(t.get(), true);
-    files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load()});
+    files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load(), t->skipped.load()});
   }
   {
     std::lock_guard lk(mu_);
@@ -315,7 +359,7 @@ RecordingState Recorder::state() const {
     s.duration_s = double(mono_us() - started_mono_) / 1e6;
     s.files.clear();
     for (const auto& [id, t] : tracks_)
-      s.files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load()});
+      s.files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load(), t->skipped.load()});
   }
   return s;
 }

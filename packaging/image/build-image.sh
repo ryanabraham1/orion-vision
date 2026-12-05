@@ -147,7 +147,7 @@ customize() {
     --image-version "$TAG" --board "$BOARD" --base-image "$FILE" --base-sha256 "$SHA" --git-sha "$GIT_SHA" --build-date "$BUILD_DATE"
 }
 snapshot() {  # state that customize.sh writes, to prove a second run changes nothing
-  inchroot /bin/sh -c 'cd / && sha256sum etc/fstab boot/armbianEnv.txt etc/hostname etc/hosts etc/netplan/*.yaml etc/ssh/sshd_config.d/*.conf etc/systemd/journald.conf.d/*.conf etc/systemd/resolved.conf.d/*.conf etc/modprobe.d/orion-no-radio.conf etc/avahi/services/orion.service etc/systemd/system/orion*.service etc/systemd/system/orion-performance.service.d/*.conf etc/systemd/system/systemd-networkd-wait-online.service.d/*.conf etc/default/cpufrequtils usr/local/sbin/orion-set-ip etc/update-motd.d/05-orion opt/orion/bin/* etc/udev/rules.d/99-orion.rules; ls -l etc/systemd/system/*.wants etc/systemd/system/default.target | grep -v " total "; grep "^orion:" etc/passwd etc/group; ls etc/cron.d'
+  inchroot /bin/sh -c 'cd / && sha256sum etc/fstab boot/armbianEnv.txt etc/hostname etc/hosts etc/netplan/*.yaml etc/ssh/sshd_config.d/*.conf etc/systemd/journald.conf.d/*.conf etc/systemd/resolved.conf.d/*.conf etc/modprobe.d/orion-no-radio.conf etc/avahi/services/orion.service etc/systemd/system/orion*.service etc/systemd/system/orion-performance.service.d/*.conf etc/systemd/system/systemd-networkd-wait-online.service.d/*.conf etc/systemd/system/ssh.service.d/*.conf etc/default/cpufrequtils usr/local/sbin/orion-set-ip etc/update-motd.d/05-orion opt/orion/bin/* etc/udev/rules.d/99-orion.rules; ls -l etc/systemd/system/*.wants etc/systemd/system/default.target | grep -v " total "; grep "^orion:" etc/passwd etc/group; ls etc/cron.d'
 }
 customize
 snapshot > "$WORK/snap1.txt"

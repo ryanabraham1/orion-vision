@@ -163,6 +163,14 @@ c_keygen() {
   grep -q '^OPENSSHD_REGENERATE_HOST_KEYS=true' "$R/etc/default/armbian-firstrun" 2>/dev/null && echo "sshd-keygen.service (first boot) + armbian-firstrun regenerate keys" || echo "sshd-keygen.service regenerates keys at first boot"
 }
 check "SSH keys will be generated on first boot" c_keygen
+c_sshkeys_dropin() {
+  local f="$R/etc/systemd/system/ssh.service.d/10-orion-hostkeys.conf"
+  [ -f "$f" ] || { echo "no ssh.service.d/10-orion-hostkeys.conf"; return 1; }
+  grep -q '^ExecStartPre=/usr/bin/ssh-keygen -A' "$f" || { echo "drop-in does not run ssh-keygen -A"; return 1; }
+  grep -q '^Restart=always' "$f" || { echo "drop-in does not restart sshd"; return 1; }
+  echo "ssh.service generates missing host keys before every start and always restarts"
+}
+check "sshd cannot be left down by missing host keys" c_sshkeys_dropin
 
 # ------------------------------------------------------------------ networking
 echo "== networking"

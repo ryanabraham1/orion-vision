@@ -173,6 +173,7 @@ function RecordingSettings({ settings, onSaved }: { settings: Settings; onSaved:
         <RowNum label="Storage limit (GB)" value={draft.maxDiskUseMb / 1000} min={0.01} max={100000} decimals={1} onChange={(v) => setDraft({ ...draft, maxDiskUseMb: Math.round(v * 1000) })} />
         <RowNum label="Keep free (GB)" value={draft.reserveFreeMb / 1000} min={0} max={100000} decimals={1} onChange={(v) => setDraft({ ...draft, reserveFreeMb: Math.round(v * 1000) })} />
         <RowNum label="JPEG quality" hint="For cameras that do not deliver Motion JPEG." integer value={draft.rawJpegQuality} min={10} max={100} onChange={(v) => setDraft({ ...draft, rawJpegQuality: v })} />
+        <RowNum label="Max recorded fps" hint="0 records every frame. Lower keeps a slow SD card from dropping frames; it also lowers on its own while the card falls behind. Vision always runs at the full camera rate." integer value={draft.maxFps ?? 30} min={0} max={240} onChange={(v) => setDraft({ ...draft, maxFps: v })} />
         <Kv k="When full" ui>
           Delete oldest first
         </Kv>

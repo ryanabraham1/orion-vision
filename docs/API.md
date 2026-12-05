@@ -421,13 +421,17 @@ type Settings = {
   recording: {
     autoRecordOnEnable: boolean; maxDiskUseMb: number; reserveFreeMb: number;
     rawJpegQuality: number; cameras: string[];   // camera ids to record; empty = all
+    maxFps: number;            // additive: recorded frame-rate cap, default 30, 0 = every frame. While the writer
+                               // falls behind (queue half full) the kept rate also drops on its own (floor 5 fps)
+                               // and recovers after 2 s of an empty queue. Vision/NT always run at the camera rate.
   };
 };
 
 type RecordingState = {
   active: boolean; label: string | null; startedAtUs: number | null; durationS: number;
   trigger: "manual" | "nt" | "auto" | null;
-  files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number }[];
+  files: { camera: string; file: string; frames: number; droppedFrames: number; bytes: number;
+           skippedFrames: number }[];   // additive: left out on purpose by maxFps / back-off (droppedFrames = lost)
   error: string | null;       // additive: why the last recording stopped on its own (disk full, reserve, write error)
   id: string | null;          // additive: id of the current / last recording (for GET /recordings/{id})
 };

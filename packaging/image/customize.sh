@@ -165,6 +165,24 @@ PubkeyAuthentication yes
 X11Forwarding no
 UseDNS no
 C
+# Host keys are removed when the image is generalized (step 9). Do not rely on a separate
+# first-boot unit to recreate them before sshd starts: on the first real Orange Pi 5 boot SSH
+# never came up (port 22 refused) while everything else ran. Generate any missing keys right
+# before sshd's own config test, every start (ssh-keygen -A only creates what is missing), and
+# never let systemd give up on sshd: it is the only way into a headless coprocessor.
+install -d /etc/systemd/system/ssh.service.d
+cat > /etc/systemd/system/ssh.service.d/10-orion-hostkeys.conf <<'C'
+# Orion Vision image: SSH must always come up on a headless device.
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=
+ExecStartPre=/usr/bin/ssh-keygen -A
+ExecStartPre=/usr/sbin/sshd -t
+Restart=always
+RestartSec=5
+C
 systemctl enable ssh.service
 systemctl set-default multi-user.target    # headless: never start a graphical target
 echo "$HOSTNAME_NEW" > /etc/hostname
