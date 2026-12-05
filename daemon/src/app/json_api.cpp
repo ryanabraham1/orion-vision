@@ -58,6 +58,14 @@ json camera_status(const CameraStatusData& s) {
               {"stalls", s.stalls},
               {"published", s.published}}},
             {"decoder", s.decoder}};
+  if (s.pose_model) {
+    const PoseModelData& m = *s.pose_model;
+    j["poseModel"] = {{"width", m.width},   {"height", m.height}, {"fx", m.fx},
+                      {"fy", m.fy},         {"cx", m.cx},         {"cy", m.cy},
+                      {"distCoeffs", m.dist}, {"tagSizeM", m.tag_size_m}, {"maxAmbiguity", m.max_ambiguity}};
+  } else {
+    j["poseModel"] = nullptr;
+  }
   const auto& t = s.tracking;
   auto opt = [](const std::optional<double>& v) { return v ? json(r3(*v)) : json(nullptr); };
   auto pct = [](const TrackingStatusData::Pct& p) {

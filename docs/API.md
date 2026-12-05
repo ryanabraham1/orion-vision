@@ -146,6 +146,21 @@ type CameraStatus = {
               reconnects: number; stalls: number; published: number };
   decoder: string;            // JPEG decoder backend, e.g. "libjpeg-turbo" ("mpp" if a hardware decoder is added)
   tracking: TrackingStatus;   // additive: temporal tag tracking (see CameraConfig.tracking)
+  poseModel: PoseModel | null;   // additive: the camera model + tag size the pose solver uses for the
+                              // current mode; null when it is not calibrated (no per-tag poses then)
+};
+
+// Projecting TagObservation.cameraToTag with this model reproduces the daemon's own reprojection
+// (the dashboard's 3D tag overlay does): a tag-frame point p (WPILib tag frame) goes to the WPILib
+// camera frame as P = R(rollDeg, pitchDeg, yawDeg)·p + (x, y, z), R = Rz(yaw)·Ry(pitch)·Rx(roll);
+// then xn = -P.y / P.x, yn = -P.z / P.x (optical frame) and pixel = OpenCV distortion of (xn, yn)
+// with distCoeffs (k1 k2 p1 p2 k3 k4 k5 k6 s1 s2 s3 s4; the tilt terms are not applied), fx fy cx cy.
+type PoseModel = {
+  width: number; height: number;          // the mode it belongs to (= FrameResult width / height)
+  fx: number; fy: number; cx: number; cy: number;
+  distCoeffs: number[];                   // 14, OpenCV order, zero-padded
+  tagSizeM: number;                       // CameraConfig.pose.tagSizeM in use
+  maxAmbiguity: number;                   // CameraConfig.pose.maxAmbiguity in use
 };
 
 // additive. Rates / fractions / percentiles are over the frames of the last 1 s (detectUs: last

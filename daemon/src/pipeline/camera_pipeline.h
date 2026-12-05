@@ -2,6 +2,7 @@
 // publish, record). Never queues frames: every hand-off is a latest-value slot.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -106,6 +107,16 @@ struct TrackingStatusData {
   } map;
 };
 
+/// The camera model and tag size the pose solver uses for the current mode (dashboard 3D overlay:
+/// it projects TagObservation.cameraToTag with exactly this model). Absent when not calibrated.
+struct PoseModelData {
+  int width = 0, height = 0;
+  double fx = 0, fy = 0, cx = 0, cy = 0;
+  std::array<double, 14> dist{};   // OpenCV order, zero-padded (CameraModel::d)
+  double tag_size_m = 0;
+  double max_ambiguity = 0;
+};
+
 struct CameraStatusData {
   std::string id, nickname;
   bool connected = false, streaming = false;
@@ -125,6 +136,7 @@ struct CameraStatusData {
            stalls = 0, published = 0;
   std::string decoder;
   TrackingStatusData tracking;
+  std::optional<PoseModelData> pose_model;
 };
 
 class CameraPipeline {

@@ -1074,6 +1074,26 @@ CameraStatusData CameraPipeline::status() const {
   s.tags_seen = s.streaming ? tags_seen_.load() : 0;
   s.pose_valid = s.streaming && pose_valid_.load();
   s.calibrated = calibrated_.load();
+  {
+    std::shared_ptr<const Params> P;
+    {
+      std::lock_guard lk(params_mu_);
+      P = params_;
+    }
+    if (P && P->model) {
+      PoseModelData pm;
+      pm.width = P->width;
+      pm.height = P->height;
+      pm.fx = P->model->fx;
+      pm.fy = P->model->fy;
+      pm.cx = P->model->cx;
+      pm.cy = P->model->cy;
+      pm.dist = P->model->d;
+      pm.tag_size_m = P->popt.tag_size_m;
+      pm.max_ambiguity = P->popt.max_ambiguity;
+      s.pose_model = pm;
+    }
+  }
   int td = ts_detail_.load();
   s.ts_detail = ts_source_name(TsSource(td));
   s.ts_source = TsSource(td) == TsSource::Dequeue ? "dequeue" : "kernel";
