@@ -8,15 +8,16 @@
 //   // every loop (ideally right where the gyro is sampled):
 //   orion.SetHeading(gyro.GetRotation2d(), yawRate);
 //   orion.SetPose(poseEstimator.GetEstimatedPosition(), fieldRelativeSpeeds);
-//   orion.SetEnabled(geo::DriverStation::IsEnabled());
-//   orion.SetFmsAttached(geo::DriverStation::IsFMSAttached());
+//   orion.UpdateFromDriverStation();  // enabled, FMS attached, alliance, match label
 #pragma once
 
+#include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
-
 
 #include "orion/OrionTimeServer.h"
 #include "orion/WpilibCompat.h"
@@ -101,12 +102,63 @@ class OrionRobotState {
     SetPose(pose, ChassisSpeeds{}, timestampMicros);
   }
 
+  /// Publishes everything Orion reads from the DriverStation: enabled, FMS attached, alliance
+  /// ("red" / "blue" / "") and the match label (MatchLabel(), "" outside a match). Call once per
+  /// robot loop. The strings are only republished when they change.
+  void UpdateFromDriverStation() {
+    m_enabledPub.Set(ds::IsEnabled());
+    m_fmsPub.Set(ds::IsFMSAttached());
+    const std::string_view alliance = ds::AllianceName();
+    if (alliance != m_alliance) SetAlliance(alliance);
+    const ds::MatchType type = ds::GetMatchType();
+    const int number = ds::GetMatchNumber();
+    std::string event = ds::GetEventName();
+    if (type != m_dsType || number != m_dsNumber || event != m_dsEvent) {
+      m_dsLabel = MatchLabel(CurrentYear(), event, type, number);
+      m_dsType = type;
+      m_dsNumber = number;
+      m_dsEvent = std::move(event);
+    }
+    if (m_dsLabel != m_match) SetMatch(m_dsLabel);
+  }
+
+  /// The match label published on /orion/robot/match: "<year><event>_<type><number>" with the
+  /// event code lower-cased, e.g. "2027casj_qm42" (the event part is The Blue Alliance event key).
+  /// Type codes: practice "p", qualification "qm" (as on The Blue Alliance), elimination "e"
+  /// (WPILib reports one elimination type for the whole playoff bracket and finals, so the TBA
+  /// "sf" / "f" levels cannot be told apart). "" when there is no match (type none or match
+  /// number 0). The year is left out when unknown (<= 0), the event part when there is no event
+  /// name.
+  static std::string MatchLabel(int year, std::string_view eventName, ds::MatchType type,
+                                int matchNumber) {
+    const char* code = type == ds::MatchType::kPractice        ? "p"
+                       : type == ds::MatchType::kQualification ? "qm"
+                       : type == ds::MatchType::kElimination   ? "e"
+                                                               : nullptr;
+    if (!code || matchNumber <= 0) return "";
+    std::string event;
+    for (char c : eventName) {
+      if (std::isalnum(static_cast<unsigned char>(c))) {
+        event.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+      }
+    }
+    std::string label;
+    if (!event.empty()) label = (year > 0 ? std::to_string(year) : "") + event + "_";
+    return label + code + std::to_string(matchNumber);
+  }
+
   /// Publishes whether the robot is enabled (drives automatic recording).
   void SetEnabled(bool enabled) { m_enabledPub.Set(enabled); }
   /// Publishes a match label such as "2027casj_qm42"; used to name recordings.
-  void SetMatch(std::string_view match) { m_matchPub.Set(match); }
+  void SetMatch(std::string_view match) {
+    m_match = match;
+    m_matchPub.Set(match);
+  }
   /// Publishes the alliance: "red", "blue" or "".
-  void SetAlliance(std::string_view alliance) { m_alliancePub.Set(alliance); }
+  void SetAlliance(std::string_view alliance) {
+    m_alliance = alliance;
+    m_alliancePub.Set(alliance);
+  }
   /// Requests (or stops requesting) a recording from robot code.
   void SetRecording(bool record) { m_recordPub.Set(record); }
   /// Publishes whether the robot is connected to a field (DriverStation::IsFMSAttached()).
@@ -119,6 +171,14 @@ class OrionRobotState {
   const OrionTimeServer* GetTimeServer() const { return m_timeServer.get(); }
 
  private:
+  /// The calendar year (UTC) from the system clock, which the Driver Station sets on the robot;
+  /// 0 if the clock is clearly unset.
+  static int CurrentYear() {
+    using namespace std::chrono;
+    const int y = int(year_month_day{floor<days>(system_clock::now())}.year());
+    return y >= 2020 ? y : 0;
+  }
+
   ntc::NetworkTableInstance m_inst;
   ntc::DoubleArrayPublisher m_headingPub;
   ntc::DoubleArrayPublisher m_posePub;
@@ -129,6 +189,13 @@ class OrionRobotState {
   ntc::BooleanPublisher m_fmsPub;
   ntc::IntegerArrayPublisher m_allowedIdsPub;
   std::unique_ptr<OrionTimeServer> m_timeServer;
+  // Last published strings, and the DriverStation inputs of the last computed match label.
+  std::string m_match;
+  std::string m_alliance;
+  ds::MatchType m_dsType = ds::MatchType::kNone;
+  int m_dsNumber = 0;
+  std::string m_dsEvent;
+  std::string m_dsLabel;
 };
 
 }  // namespace orion

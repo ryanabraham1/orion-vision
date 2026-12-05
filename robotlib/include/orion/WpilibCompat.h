@@ -1,9 +1,19 @@
 // Orion Vision robot library — WPILib version shim.
 //
 // WPILib 2027 (SystemCore) moved every header and namespace (frc:: → wpi::math::, nt:: →
-// wpi::nt::, units:: → wpi::units::, wpi::array → wpi::util::array). The library is written
-// against the aliases below so the same source builds on WPILib 2026 (roboRIO) and 2027+.
+// wpi::nt::, units:: → wpi::units::, wpi::array → wpi::util::array) and split
+// frc::DriverStation into wpi::RobotState and wpi::MatchState. The library is written against
+// the aliases below (and the orion::ds functions) so the same source builds on WPILib 2026
+// (roboRIO) and 2027+.
 #pragma once
+
+#include <optional>
+#include <string>
+
+namespace orion::ds {
+/// The DriverStation match type, the same on every WPILib version.
+enum class MatchType { kNone, kPractice, kQualification, kElimination };
+}  // namespace orion::ds
 
 #if __has_include(<wpi/nt/NetworkTableInstance.hpp>)
 // ---- WPILib 2027+ (SystemCore) ----
@@ -33,6 +43,8 @@
 #include <wpi/units/time.hpp>
 #include <wpi/units/velocity.hpp>
 #include <wpi/util/array.hpp>
+#include <wpi/driverstation/MatchState.hpp>
+#include <wpi/driverstation/RobotState.hpp>
 
 namespace orion {
 namespace geo = ::wpi::math;
@@ -45,6 +57,27 @@ inline constexpr auto kEmptyArray = ::wpi::util::empty_array;
 using ChassisSpeeds = ::wpi::math::ChassisVelocities;
 template <int Rows, int Cols>
 using Matrixd = ::wpi::math::Matrixd<Rows, Cols>;
+
+/// DriverStation state (2027: wpi::RobotState and wpi::MatchState).
+namespace ds {
+inline bool IsEnabled() { return ::wpi::RobotState::IsEnabled(); }
+inline bool IsFMSAttached() { return ::wpi::RobotState::IsFMSAttached(); }
+/// "red", "blue", or "" when the alliance is unknown.
+inline const char* AllianceName() {
+  const auto a = ::wpi::MatchState::GetAlliance();
+  return !a ? "" : *a == ::wpi::Alliance::RED ? "red" : "blue";
+}
+inline MatchType GetMatchType() {
+  switch (::wpi::MatchState::GetMatchType()) {
+    case ::wpi::MatchType::PRACTICE: return MatchType::kPractice;
+    case ::wpi::MatchType::QUALIFICATION: return MatchType::kQualification;
+    case ::wpi::MatchType::ELIMINATION: return MatchType::kElimination;
+    default: return MatchType::kNone;
+  }
+}
+inline int GetMatchNumber() { return ::wpi::MatchState::GetMatchNumber(); }
+inline std::string GetEventName() { return ::wpi::MatchState::GetEventName(); }
+}  // namespace ds
 }  // namespace orion
 
 #else
@@ -75,6 +108,7 @@ using Matrixd = ::wpi::math::Matrixd<Rows, Cols>;
 #include <units/time.h>
 #include <units/velocity.h>
 #include <wpi/array.h>
+#include <frc/DriverStation.h>
 
 namespace orion {
 namespace geo = ::frc;
@@ -87,6 +121,27 @@ inline constexpr auto kEmptyArray = ::wpi::empty_array;
 using ChassisSpeeds = ::frc::ChassisSpeeds;
 template <int Rows, int Cols>
 using Matrixd = ::frc::Matrixd<Rows, Cols>;
+
+/// DriverStation state (2026: frc::DriverStation).
+namespace ds {
+inline bool IsEnabled() { return ::frc::DriverStation::IsEnabled(); }
+inline bool IsFMSAttached() { return ::frc::DriverStation::IsFMSAttached(); }
+/// "red", "blue", or "" when the alliance is unknown.
+inline const char* AllianceName() {
+  const auto a = ::frc::DriverStation::GetAlliance();
+  return !a ? "" : *a == ::frc::DriverStation::kRed ? "red" : "blue";
+}
+inline MatchType GetMatchType() {
+  switch (::frc::DriverStation::GetMatchType()) {
+    case ::frc::DriverStation::kPractice: return MatchType::kPractice;
+    case ::frc::DriverStation::kQualification: return MatchType::kQualification;
+    case ::frc::DriverStation::kElimination: return MatchType::kElimination;
+    default: return MatchType::kNone;
+  }
+}
+inline int GetMatchNumber() { return ::frc::DriverStation::GetMatchNumber(); }
+inline std::string GetEventName() { return ::frc::DriverStation::GetEventName(); }
+}  // namespace ds
 }  // namespace orion
 
 #endif

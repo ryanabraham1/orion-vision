@@ -14,10 +14,19 @@
 
 #include "orion/Orion.h"
 
+#if ORION_WPILIB_2027
+#include <wpi/hal/HAL.h>
+#include <wpi/simulation/DriverStationSim.hpp>
+#else
+#include <frc/simulation/DriverStationSim.h>
+#include <hal/HALBase.h>
+#endif
+
 using namespace orion;
 static int g_failures = 0;
+static int g_checks = 0;
 #define CHECK(c) \
-  do { if (!(c)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); ++g_failures; } } while (0)
+  do { ++g_checks; if (!(c)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); ++g_failures; } } while (0)
 #define NEAR(a, b, e) CHECK(std::abs((a) - (b)) <= (e))
 
 template <typename T>
@@ -327,11 +336,105 @@ static void TestNetworkTables() {
   ntc::NetworkTableInstance::Destroy(robot);
 }
 
+// docs/NT_SCHEMA.md /orion/robot/match: "<year><event>_<type><number>", "" outside a match.
+static void TestMatchLabel() {
+  using T = ds::MatchType;
+  CHECK(OrionRobotState::MatchLabel(2027, "CASJ", T::kQualification, 42) == "2027casj_qm42");
+  CHECK(OrionRobotState::MatchLabel(2026, "casj", T::kPractice, 3) == "2026casj_p3");
+  CHECK(OrionRobotState::MatchLabel(2026, "CASJ", T::kElimination, 13) == "2026casj_e13");
+  CHECK(OrionRobotState::MatchLabel(2026, "CASJ", T::kNone, 5).empty());
+  CHECK(OrionRobotState::MatchLabel(2026, "CASJ", T::kQualification, 0).empty());
+  CHECK(OrionRobotState::MatchLabel(2026, "CASJ", T::kQualification, -1).empty());
+  CHECK(OrionRobotState::MatchLabel(0, "CASJ", T::kQualification, 7) == "casj_qm7");  // clock unset
+  CHECK(OrionRobotState::MatchLabel(2026, "", T::kQualification, 7) == "qm7");
+  // Only [a-z0-9] of the event name: the label is a file-name component on the coprocessor.
+  CHECK(OrionRobotState::MatchLabel(2026, " Ca-SJ/.. ", T::kQualification, 7) == "2026casj_qm7");
+}
+
+// UpdateFromDriverStation() against the real WPILib DriverStation, driven by the simulation HAL.
+static void TestDriverStation() {
+#if ORION_WPILIB_2027
+  namespace sim = ::wpi::sim;
+  const auto kRed2 = HAL_ALLIANCE_STATION_RED_2, kBlue1 = HAL_ALLIANCE_STATION_BLUE_1,
+             kUnknown = HAL_ALLIANCE_STATION_UNKNOWN;
+  const auto kQual = ::wpi::MatchType::QUALIFICATION, kElim = ::wpi::MatchType::ELIMINATION,
+             kNoMatch = ::wpi::MatchType::NONE;
+#else
+  namespace sim = ::frc::sim;
+  const auto kRed2 = HAL_AllianceStationID_kRed2, kBlue1 = HAL_AllianceStationID_kBlue1,
+             kUnknown = HAL_AllianceStationID_kUnknown;
+  const auto kQual = ::frc::DriverStation::kQualification,
+             kElim = ::frc::DriverStation::kElimination, kNoMatch = ::frc::DriverStation::kNone;
+#endif
+  CHECK(HAL_Initialize(500, 0));
+  auto inst = ntc::NetworkTableInstance::Create();
+  OrionRobotState state{inst, -1};
+  auto robot = inst.GetTable("orion")->GetSubTable("robot");
+  auto enabled = robot->GetBooleanTopic("enabled").Subscribe(true);
+  auto fms = robot->GetBooleanTopic("fms_attached").Subscribe(true);
+  auto alliance = robot->GetStringTopic("alliance").Subscribe("?");
+  auto match = robot->GetStringTopic("match").Subscribe("?");
+  const std::string year =
+      std::to_string(int(std::chrono::year_month_day{
+          std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now())}.year()));
+
+  // In a qualification match on the field.
+  sim::DriverStationSim::SetDsAttached(true);
+  sim::DriverStationSim::SetEnabled(true);
+  sim::DriverStationSim::SetFmsAttached(true);
+  sim::DriverStationSim::SetAllianceStationId(kRed2);
+  sim::DriverStationSim::SetEventName("CASJ");
+  sim::DriverStationSim::SetMatchType(kQual);
+  sim::DriverStationSim::SetMatchNumber(42);
+  sim::DriverStationSim::NotifyNewData();
+  state.UpdateFromDriverStation();
+  CHECK(enabled.Get() && fms.Get());
+  CHECK(alliance.Get() == "red");
+  CHECK(match.Get() == year + "casj_qm42");
+
+  // Unchanged DS state: same values. A manual SetMatch() is replaced on the next update.
+  state.UpdateFromDriverStation();
+  CHECK(match.Get() == year + "casj_qm42" && alliance.Get() == "red");
+  state.SetMatch("manual");
+  state.SetAlliance("blue");
+  CHECK(match.Get() == "manual" && alliance.Get() == "blue");
+  state.UpdateFromDriverStation();
+  CHECK(match.Get() == year + "casj_qm42" && alliance.Get() == "red");
+
+  // Next match: playoffs, blue alliance, disabled between matches.
+  sim::DriverStationSim::SetEnabled(false);
+  sim::DriverStationSim::SetAllianceStationId(kBlue1);
+  sim::DriverStationSim::SetMatchType(kElim);
+  sim::DriverStationSim::SetMatchNumber(5);
+  sim::DriverStationSim::NotifyNewData();
+  state.UpdateFromDriverStation();
+  CHECK(!enabled.Get() && fms.Get());
+  CHECK(alliance.Get() == "blue");
+  CHECK(match.Get() == year + "casj_e5");
+
+  // Off the field: no match, alliance unknown.
+  sim::DriverStationSim::SetFmsAttached(false);
+  sim::DriverStationSim::SetAllianceStationId(kUnknown);
+  sim::DriverStationSim::SetEventName("");
+  sim::DriverStationSim::SetMatchType(kNoMatch);
+  sim::DriverStationSim::SetMatchNumber(0);
+  sim::DriverStationSim::NotifyNewData();
+  state.UpdateFromDriverStation();
+  CHECK(!enabled.Get() && !fms.Get());
+  CHECK(alliance.Get().empty());
+  CHECK(match.Get().empty());
+
+  ntc::NetworkTableInstance::Destroy(inst);
+}
+
 int main() {
   TestDecode();
   TestCovariance();
   TestTimeServer();
   TestNetworkTables();
+  TestMatchLabel();
+  TestDriverStation();
   std::printf(g_failures ? "%d FAILURES\n" : "robotlib: all tests passed\n", g_failures);
+  std::printf("robotlib: %d checks, %d failed\n", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

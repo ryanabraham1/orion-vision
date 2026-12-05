@@ -22,7 +22,7 @@ class Vision {
     // Field-relative velocity: rotate the robot-relative speeds by the heading.
     m_state.SetPose(estimator.GetEstimatedPosition(),
                     frc::ChassisSpeeds::FromRobotRelativeSpeeds(robotSpeeds, gyroYaw));
-    m_state.SetEnabled(frc::DriverStation::IsEnabled());
+    m_state.UpdateFromDriverStation();  // enabled, FMS attached, alliance, match label
     for (auto* cam : {&m_front, &m_rear}) {
       for (const auto& obs : cam->ReadObservations()) {
         estimator.AddVisionMeasurement(obs.RobotPose2d(), obs.timestamp, obs.StdDevs());
@@ -45,6 +45,14 @@ class Vision {
 * `OrionRobotState` publishes the gyro heading (enables heading-constrained solving),
   enabled state and match name (automatic, log-synced recording), and runs the time server the
   coprocessor synchronises against.
+* `UpdateFromDriverStation()` publishes, once per loop, everything Orion reads from the
+  DriverStation: enabled, FMS attached, alliance (`red` / `blue` / ``) and the match label
+  `<year><event>_<type><number>`, e.g. `2027casj_qm42` (`""` outside a match). Type codes:
+  practice `p`, qualification `qm` (as on The Blue Alliance), elimination `e` (WPILib has one
+  elimination type for the whole playoff bracket and finals). The year comes from the robot's
+  clock, which the Driver Station sets. Strings are only republished when they change. The
+  individual setters (`SetEnabled`, `SetFmsAttached`, `SetAlliance`, `SetMatch`) remain for robots
+  that want their own values; the next `UpdateFromDriverStation()` overwrites them.
 * `SetPose(pose, fieldRelativeSpeeds)` publishes the robot's fused pose and **field-relative**
   velocity (`/orion/robot/pose`). Publish it every loop next to `SetHeading`. Orion uses it only
   to predict where tags will appear in the image (map-guided detection: smaller search windows,
@@ -82,7 +90,8 @@ A Java port with the same API lives in `java/`.
 
 ## Competition bandwidth
 
-Call `SetFmsAttached(DriverStation::IsFMSAttached())` every loop. While it is true, the
+Call `UpdateFromDriverStation()` (or `SetFmsAttached(DriverStation::IsFMSAttached())`) every
+loop. While FMS is attached, the
 coprocessor limits what its dashboard and previews send to the competition bandwidth budget
 (4 Mbit/s by default, set in the dashboard). At home, with no field attached, previews are not
 limited. Without this call the automatic switch never engages; field mode can still be forced on

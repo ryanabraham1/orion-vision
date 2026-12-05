@@ -11,6 +11,10 @@ import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.NetworkTablesJNI;
 import edu.wpi.first.networktables.PubSubOption;
 import edu.wpi.first.networktables.StringPublisher;
+import edu.wpi.first.wpilibj.DriverStation;
+import java.time.Year;
+import java.time.ZoneOffset;
+import java.util.Optional;
 
 /**
  * Publishes the robot state Orion uses: gyro heading (for heading-constrained pose solving),
@@ -22,8 +26,7 @@ import edu.wpi.first.networktables.StringPublisher;
  * // every loop (ideally from the odometry thread, right when the gyro is sampled):
  * orion.setHeading(gyro.getRotation2d(), gyroYawRateRadPerSec);
  * orion.setPose(poseEstimator.getEstimatedPosition(), fieldRelativeSpeeds);
- * orion.setEnabled(DriverStation.isEnabled());
- * orion.setFmsAttached(DriverStation.isFMSAttached());
+ * orion.updateFromDriverStation(); // enabled, FMS attached, alliance, match label
  * }</pre>
  */
 public class OrionRobotState {
@@ -36,6 +39,13 @@ public class OrionRobotState {
   private final BooleanPublisher recordPub;
   private final BooleanPublisher fmsPub;
   private final IntegerArrayPublisher allowedIdsPub;
+  // Last published strings, and the DriverStation inputs of the last computed match label.
+  private String match = "";
+  private String alliance = "";
+  private DriverStation.MatchType dsType = DriverStation.MatchType.None;
+  private int dsNumber = 0;
+  private String dsEvent = "";
+  private String dsLabel = "";
 
   public OrionRobotState() {
     this(NetworkTableInstance.getDefault());
@@ -137,6 +147,76 @@ public class OrionRobotState {
     inst.flush();
   }
 
+  /**
+   * Publishes everything Orion reads from the DriverStation: enabled, FMS attached, alliance
+   * ({@code "red"} / {@code "blue"} / {@code ""}) and the match label ({@link #matchLabel}, {@code
+   * ""} outside a match). Call once per robot loop. The strings are only republished when they
+   * change.
+   */
+  public void updateFromDriverStation() {
+    enabledPub.set(DriverStation.isEnabled());
+    fmsPub.set(DriverStation.isFMSAttached());
+    Optional<DriverStation.Alliance> a = DriverStation.getAlliance();
+    String newAlliance = a.isEmpty() ? "" : a.get() == DriverStation.Alliance.Red ? "red" : "blue";
+    if (!newAlliance.equals(alliance)) {
+      setAlliance(newAlliance);
+    }
+    DriverStation.MatchType type = DriverStation.getMatchType();
+    int number = DriverStation.getMatchNumber();
+    String event = DriverStation.getEventName();
+    if (type != dsType || number != dsNumber || !event.equals(dsEvent)) {
+      dsLabel = matchLabel(currentYear(), event, type, number);
+      dsType = type;
+      dsNumber = number;
+      dsEvent = event;
+    }
+    if (!dsLabel.equals(match)) {
+      setMatch(dsLabel);
+    }
+  }
+
+  /**
+   * The match label published on {@code /orion/robot/match}: {@code
+   * "<year><event>_<type><number>"} with the event code lower-cased, e.g. {@code "2027casj_qm42"}
+   * (the event part is The Blue Alliance event key). Type codes: practice {@code "p"},
+   * qualification {@code "qm"} (as on The Blue Alliance), elimination {@code "e"} (WPILib reports
+   * one elimination type for the whole playoff bracket and finals, so the TBA {@code "sf"} / {@code
+   * "f"} levels cannot be told apart). {@code ""} when there is no match (type none or match number
+   * 0). The year is left out when unknown (&lt;= 0), the event part when there is no event name.
+   */
+  public static String matchLabel(
+      int year, String eventName, DriverStation.MatchType type, int matchNumber) {
+    String code =
+        switch (type == null ? DriverStation.MatchType.None : type) {
+          case Practice -> "p";
+          case Qualification -> "qm";
+          case Elimination -> "e";
+          default -> null;
+        };
+    if (code == null || matchNumber <= 0) {
+      return "";
+    }
+    StringBuilder event = new StringBuilder();
+    if (eventName != null) {
+      for (char c : eventName.toCharArray()) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+          event.append(Character.toLowerCase(c));
+        }
+      }
+    }
+    String label = event.isEmpty() ? "" : (year > 0 ? Integer.toString(year) : "") + event + "_";
+    return label + code + matchNumber;
+  }
+
+  /**
+   * The calendar year (UTC) from the system clock, which the Driver Station sets on the robot; 0
+   * if the clock is clearly unset.
+   */
+  private static int currentYear() {
+    int y = Year.now(ZoneOffset.UTC).getValue();
+    return y >= 2020 ? y : 0;
+  }
+
   /** Publishes whether the robot is enabled (drives automatic recording). */
   public void setEnabled(boolean enabled) {
     enabledPub.set(enabled);
@@ -144,12 +224,14 @@ public class OrionRobotState {
 
   /** Publishes a match label such as {@code "2027casj_qm42"}; used to name recordings. */
   public void setMatch(String match) {
-    matchPub.set(match == null ? "" : match);
+    this.match = match == null ? "" : match;
+    matchPub.set(this.match);
   }
 
   /** Publishes the alliance: {@code "red"}, {@code "blue"} or {@code ""}. */
   public void setAlliance(String alliance) {
-    alliancePub.set(alliance == null ? "" : alliance);
+    this.alliance = alliance == null ? "" : alliance;
+    alliancePub.set(this.alliance);
   }
 
   /** Requests (or stops requesting) a recording from robot code. */
