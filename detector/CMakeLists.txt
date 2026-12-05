@@ -112,7 +112,11 @@ add_library(orion_apriltag_upstream STATIC
   ${_at}/common/zhash.c
   ${_at}/common/zmaxheap.c
   src/portable_libm/upstream_libm.cpp)
-target_include_directories(orion_apriltag_upstream PUBLIC ${_at})
+# Quote-only include path (-iquote), not -I: the upstream tree has a file named VERSION, which on a
+# case-insensitive filesystem (macOS) would satisfy `#include <version>` from the C++ standard
+# library and break every C++ file that includes a standard header. Everything that includes
+# upstream headers uses the "..." form.
+target_compile_options(orion_apriltag_upstream PUBLIC "-iquote${_at}")
 # Upstream sources are unmodified; their result-affecting libm calls are redirected to the
 # portable implementations (src/portable_libm/upstream_libm.h) so the reference is the same on
 # every platform.
