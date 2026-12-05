@@ -87,6 +87,7 @@ int int_param(const Request& req, const char* name, int def, int lo, int hi) {
 
 std::string file_mime(const std::string& n) {
   if (n.ends_with(".mkv")) return "video/x-matroska";
+  if (n.ends_with(".mp4")) return "video/mp4";
   if (n.ends_with(".csv")) return "text/csv; charset=utf-8";
   if (n.ends_with(".json")) return "application/json";
   return "application/octet-stream";
@@ -958,9 +959,40 @@ void HttpServer::routes() {
     if (!fs::is_dir(d)) return send_error(res, 404, "not_found", "unknown recording");
     RecordingState st = app.recorder().state();
     if (st.active && st.id == id) return send_error(res, 409, "in_use", "recording is in progress");
+    app.exporter().cancel(id);
     if (!fs::remove_tree(d)) return send_error(res, 500, "internal", "could not delete recording");
     log::info("recording {} deleted", id);
     res.status = 204;
+  });
+
+  // ---- MP4 export ------------------------------------------------------------------------------
+  s.Get("/api/v1/export", [&](const Request&, Response& res) {
+    send_json(res, export_state_json(app.exporter().state(), app.exporter().support()));
+  });
+
+  s.Post(R"(/api/v1/recordings/([^/]+)/export)", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!fs::safe_component(id)) return send_error(res, 400, "invalid", "bad id");
+    json body = json::object();
+    if (!req.body.empty() && !parse_object_body(req, res, body)) return;
+    std::string camera;
+    if (body.contains("camera") && !body["camera"].is_null()) {
+      if (!body["camera"].is_string()) return send_error(res, 400, "invalid", "camera must be a string");
+      camera = body["camera"];
+    }
+    std::string err;
+    int code = 500;
+    if (!app.start_export(id, camera, err, code)) {
+      const char* kind = code == 404 ? "not_found" : code == 409 ? "busy" : code == 503 ? "unavailable"
+                         : code == 507 ? "disk_full" : code == 400 ? "invalid" : "internal";
+      return send_error(res, code, kind, err);
+    }
+    send_json(res, export_state_json(app.exporter().state(), app.exporter().support()));
+  });
+
+  s.Post("/api/v1/export/cancel", [&](const Request&, Response& res) {
+    app.exporter().cancel();
+    send_json(res, export_state_json(app.exporter().state(), app.exporter().support()));
   });
 
   // ---- server-sent events ---------------------------------------------------------------------

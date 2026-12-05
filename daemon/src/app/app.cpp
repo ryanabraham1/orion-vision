@@ -85,6 +85,8 @@ bool App::start(std::string& err) {
                 {"steps", c.steps}};
   });
   recorder_->recover();
+  // MP4 export holds still (SIGSTOP) while a recording runs: the SD card belongs to the recorder.
+  exporter_ = std::make_unique<VideoExporter>(d + "/recordings", [this] { return recorder_->active(); });
 
   Settings s = config_->settings();
   std::string name = "orion-" + (s.hostname.empty() ? hostname() : s.hostname);
@@ -114,6 +116,7 @@ bool App::start(std::string& err) {
 void App::stop() {
   if (stop_.exchange(true)) return;
   if (status_th_.joinable()) status_th_.join();
+  if (exporter_) exporter_->stop();
   if (recorder_) recorder_->stop("shutdown");
   std::map<std::string, std::shared_ptr<CameraPipeline>> pipes;
   {
@@ -297,6 +300,7 @@ void App::apply_settings(bool reload_layout) {
                                     : int64_t(1e6 / *s.network.nt_convenience_hz));
   recorder_->set_limits(s.recording.max_disk_use_mb, s.recording.reserve_free_mb, s.recording.raw_jpeg_quality,
                         s.recording.max_fps);
+  if (exporter_) exporter_->set_reserve_mb(s.recording.reserve_free_mb);
   std::string ln = s.field_layout.empty() ? FieldLayoutStore::kDefault : s.field_layout;
   {
     std::lock_guard lk(cams_mu_);
@@ -681,7 +685,11 @@ json App::recording_entry(const std::string& id) {
                      {"startMonoUs", num_or_null("startMonoUs")},
                      {"startServerUs", num_or_null("startServerUs")},
                      {"startSynced", m.value("startSynced", false)},
-                     {"videoStartServerUs", video_start_server}});
+                     {"videoStartServerUs", video_start_server},
+                     // additive: the H.264 MP4 made by POST /recordings/{id}/export, if any
+                     {"mp4", !video.empty() && fs::exists(d + "/" + export_output_name(video))
+                                 ? json(export_output_name(video))
+                                 : json(nullptr)}});
   }
   std::string started = "";
   if (start_wall && *start_wall > 1'600'000'000'000ll) {
@@ -714,6 +722,39 @@ json App::recordings_json() {
 }
 
 json App::recording_json(const std::string& id) { return recording_entry(id); }
+
+bool App::start_export(const std::string& id, const std::string& camera, std::string& err, int& http_code) {
+  json r = recording_entry(id);
+  if (r.is_null()) {
+    err = "unknown recording";
+    http_code = 404;
+    return false;
+  }
+  RecordingState st = recorder_->state();
+  if (st.active && st.id == id) {
+    err = "recording is in progress";
+    http_code = 409;
+    return false;
+  }
+  std::vector<ExportItem> items;
+  for (const auto& f : r["files"]) {
+    const std::string video = f.value("video", "");
+    if (video.empty() || !fs::safe_component(video)) continue;
+    if (!camera.empty() && f.value("camera", "") != camera) continue;
+    // All cameras: only the ones not converted yet. One camera: convert again if asked.
+    if (camera.empty() && f.contains("mp4") && f["mp4"].is_string()) continue;
+    items.push_back({video, export_output_name(video), f.value("camera", ""), f.value("width", 0), f.value("height", 0),
+                     f.value("frames", int64_t(0))});
+  }
+  if (items.empty()) {
+    err = r["files"].empty()  ? "recording has no video"
+          : camera.empty()    ? "nothing to export: every video of this recording already has an MP4"
+                              : "no video from camera " + camera + " in this recording";
+    http_code = 404;
+    return false;
+  }
+  return exporter_->start(id, std::move(items), err, http_code);
+}
 
 void App::reload_all() {
   apply_settings(true);

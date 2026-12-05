@@ -30,6 +30,13 @@ ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="0e", TEST=="../power/co
 U
 udevadm control --reload-rules || true
 
+# ffmpeg: optional, for "Convert to MP4" on the Recordings page. Not fatal without a network.
+if ! command -v ffmpeg >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  echo "installing ffmpeg (MP4 export of recordings)..."
+  apt-get install -y -q --no-install-recommends ffmpeg >/dev/null 2>&1 ||
+    echo "note: could not install ffmpeg (no network?). MP4 export stays off until: sudo apt install ffmpeg"
+fi
+
 systemctl daemon-reload
 systemctl enable --now orion-performance.service orion.service
 sleep 1

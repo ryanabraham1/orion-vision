@@ -124,6 +124,7 @@ add_library(oriond_core STATIC
   ${HD_SRC}/nt/orion_nt.cpp
   ${HD_SRC}/record/mkv_writer.cpp
   ${HD_SRC}/record/recorder.cpp
+  ${HD_SRC}/record/exporter.cpp
   ${HD_SRC}/pipeline/camera_pipeline.cpp
   ${HD_SRC}/pipeline/preview.cpp
   ${HD_SRC}/pipeline/calibration_service.cpp

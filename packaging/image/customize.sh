@@ -85,8 +85,9 @@ if [ "$OFFLINE" = 1 ]; then
   fi
 fi
 for i in 1 2 3; do apt-get -q update && break || { echo "apt update failed (try $i)"; sleep 5; }; done
-# v4l-utils: camera diagnostics (v4l2-ctl). avahi-daemon/libnss-mdns: orion.local. Everything else is in the base.
-"${APT[@]}" install v4l-utils avahi-daemon libnss-mdns openssh-server sudo rfkill iproute2 netplan.io
+# v4l-utils: camera diagnostics (v4l2-ctl). avahi-daemon/libnss-mdns: orion.local. ffmpeg: MP4 export of
+# recordings (dashboard "Convert to MP4"; oriond runs it as a separate process). Everything else is in the base.
+"${APT[@]}" install v4l-utils avahi-daemon libnss-mdns openssh-server sudo rfkill iproute2 netplan.io ffmpeg
 
 # Packages we do not want on a robot coprocessor, if the base image has them.
 for p in unattended-upgrades snapd cloud-init lxd-installer lxd-agent-loader modemmanager; do

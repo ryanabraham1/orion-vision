@@ -22,6 +22,7 @@
 #include "pipeline/calibration_service.h"
 #include "pipeline/camera_pipeline.h"
 #include "pose/field_layout.h"
+#include "record/exporter.h"
 #include "record/recorder.h"
 
 namespace orion {
@@ -75,6 +76,9 @@ class App {
   FieldLayoutStore& layouts() { return *layouts_; }
   CalibrationStore& calibrations() { return *calibs_; }
   Recorder& recorder() { return *recorder_; }
+  VideoExporter& exporter() { return *exporter_; }
+  /// Export recording `id` to MP4 (all cameras, or only `camera` when non-empty).
+  bool start_export(const std::string& id, const std::string& camera, std::string& err, int& http_code);
   ClockSync& clock() { return clock_; }
   EventBus& events() { return events_; }
 
@@ -133,6 +137,7 @@ class App {
   std::unique_ptr<FieldLayoutStore> layouts_;
   std::unique_ptr<CalibrationStore> calibs_;
   std::unique_ptr<Recorder> recorder_;
+  std::unique_ptr<VideoExporter> exporter_;
   ClockSync clock_;
   std::unique_ptr<Nt4Client> nt_;
   std::unique_ptr<OrionNt> hnt_;

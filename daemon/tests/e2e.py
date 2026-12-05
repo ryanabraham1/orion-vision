@@ -92,7 +92,7 @@ def main():
 
     nt = NtServer()
     udp = UdpTimeServer(nt.server_now)
-    d = Daemon(binary, data, env={"ORION_TIMESYNC_PORT": str(udp.port)})
+    d = Daemon(binary, data, env={"ORION_TIMESYNC_PORT": str(udp.port), "ORION_FFMPEG": ffmpeg()})
     sse = None
     try:
         d.start()
@@ -548,6 +548,40 @@ def recording(d, nt, fidx_sub):
           f"videoStartServerUs {lf['videoStartServerUs']} vs first frame {rows[0][2]}")
     check(d.get("/recordings/nope").status_code == 404, "unknown recording 404")
     check(d.get(f"/recordings/{rid}/files/..%2Fconfig.json").status_code in (400, 404), "traversal")
+
+    # MP4 export: both cameras, H.264, every frame at its recorded time
+    check(lf.get("mp4", "missing") is None, f"no mp4 before export: {lf.get('mp4', 'missing')}")
+    check(d.get("/export").json()["available"] is True, f"export available: {d.get('/export').json()}")
+    r = d.post(f"/recordings/{rid}/export", {})
+    check(r.status_code == 200 and r.json()["state"] in ("running", "done") and r.json()["count"] == 2, f"export start {r.status_code} {r.text}")
+    check(d.post(f"/recordings/{rid}/export", {}).status_code in (409, 404), "second export while one runs -> 409")
+    check(d.post("/recordings/nope/export", {}).status_code == 404, "export of an unknown recording -> 404")
+    t_end = time.time() + 120
+    while time.time() < t_end and d.get("/export").json()["state"] in ("running", "paused"):
+        time.sleep(0.2)
+    ex = d.get("/export").json()
+    check(ex["state"] == "done" and len(ex["outputs"]) == 2, f"export finished: {ex}")
+    lf = [f for f in d.get(f"/recordings/{rid}").json()["files"] if f["camera"] == "cam0"][0]
+    check(isinstance(lf.get("mp4"), str) and lf["mp4"].endswith(".mp4"), f"mp4 listed: {lf}")
+    mp4 = d.get(f"/recordings/{rid}/files/{lf['mp4']}")
+    check(mp4.status_code == 200 and mp4.headers.get("Content-Type", "").startswith("video/mp4") and mp4.content[4:8] == b"ftyp",
+          f"mp4 served: {mp4.status_code} {mp4.headers.get('Content-Type')}")
+    mp4_path = os.path.join(tempfile.mkdtemp(prefix="orion-e2e-mp4-"), "cam0.mp4")
+    with open(mp4_path, "wb") as fh:
+        fh.write(mp4.content)
+    p = subprocess.run([ffmpeg(), "-hide_banner", "-nostdin", "-i", mp4_path, "-map", "0:v", "-c", "copy", "-f", "framemd5", "-"],
+                       capture_output=True, text=True)
+    check("Video: h264" in p.stderr, f"mp4 is H.264: {p.stderr[-400:]}")
+    tb = re.search(r"#tb 0: (\d+)/(\d+)", p.stdout)
+    mp4_pts = sorted(int(l.split(",")[2]) * int(tb.group(1)) * 1_000_000 // int(tb.group(2))
+                     for l in p.stdout.splitlines() if l and not l.startswith("#"))
+    check(len(mp4_pts) == len(rows), f"mp4 has every frame: {len(mp4_pts)} vs {len(rows)}")
+    mkv_rel = [r[1] - rows[0][1] for r in rows]
+    mp4_worst = max(abs(a - b) for a, b in zip(mp4_pts, mkv_rel))
+    check(mp4_worst <= 1000, f"mp4 frame times within 1 ms of the recording (worst {mp4_worst} µs)")
+    check(d.post(f"/recordings/{rid}/export", {}).status_code == 404, "nothing left to export -> 404")
+    METRICS["mp4_export"] = {"frames": len(mp4_pts), "pts_worst_us": mp4_worst, "encoder": ex["encoder"]}
+
     check(d.delete(f"/recordings/{rid}").status_code == 204, "delete")
     check(d.get(f"/recordings/{rid}").status_code == 404, "deleted")
     METRICS["recording"] = {"frames_cam0": len(rows), "mkv_pts_worst_us": round(worst, 1), "ffmpeg_frames": len(pts)}

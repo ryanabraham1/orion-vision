@@ -494,7 +494,24 @@ export type Recording = {
     startServerUs?: number | null;
     startSynced?: boolean;
     videoStartServerUs?: number | null;
+    mp4?: string | null; // daemon extra: H.264 MP4 made by POST /recordings/{id}/export
   }[];
+};
+
+/** MP4 export job on the coprocessor (GET /export). One job at a time. */
+export type ExportState = {
+  state: 'idle' | 'running' | 'paused' | 'done' | 'failed' | 'canceled';
+  recording: string | null;
+  video: string | null; // video being converted now
+  outputs: string[]; // MP4 files finished by the current / last job
+  index: number;
+  count: number;
+  frame: number;
+  frames: number;
+  encoder: string | null;
+  error: string | null;
+  available: boolean; // ffmpeg with an H.264 encoder is installed
+  unavailableReason: string | null;
 };
 
 /** Fields of the sidecar `<name>.json` the dashboard reads (daemon: recorder.cpp write_meta). */

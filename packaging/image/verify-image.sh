@@ -111,6 +111,12 @@ c_daemon() {
   echo "status JSON ok, dashboard HTML ok ($(echo "$home" | wc -c) bytes), clean stop"
 }
 check "oriond runs: /api/v1/status and / (dashboard)" c_daemon
+c_ffmpeg() {
+  local e; e="$(inroot ffmpeg -hide_banner -encoders 2>/dev/null)" || { echo "ffmpeg missing or does not run"; return 1; }
+  echo "$e" | grep -Eq '^ V\S* +(libx264|libopenh264|h264_rkmpp) ' || { echo "ffmpeg has no H.264 encoder"; return 1; }
+  echo "ffmpeg with $(echo "$e" | grep -Eo '(libx264|libopenh264|h264_rkmpp)' | head -1) (MP4 export)"
+}
+check "ffmpeg with an H.264 encoder (MP4 export)" c_ffmpeg
 
 # ------------------------------------------------------------------ systemd
 echo "== systemd units"

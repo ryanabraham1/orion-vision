@@ -462,7 +462,23 @@ type Recording = {
            startMonoUs: number | null; startServerUs: number | null; startSynced: boolean;
            videoStartServerUs: number | null;   // robot (log) time of video time 0, from the first TIME_SYNCED
                                                 // frame; null if no frame was synced (see tools/orion-sync)
+           mp4: string | null;    // additive: H.264 MP4 of this video (POST /recordings/{id}/export), fetch it
+                                  // with GET /recordings/{id}/files/{mp4}; null until converted
          }[];
+};
+
+// additive: MP4 export job. One job at a time (all cameras of one recording, or one camera).
+type ExportState = {
+  state: "idle" | "running" | "paused" | "done" | "failed" | "canceled";   // paused: held while a recording runs
+  recording: string | null;  // recording id of the current / last job
+  video: string | null;      // MKV being converted now
+  outputs: string[];         // MP4 files finished by the current / last job
+  index: number; count: number;    // position of `video` in the job
+  frame: number; frames: number;   // progress within `video`
+  encoder: string | null;    // h264_rkmpp | libx264 | libopenh264
+  error: string | null;      // why the job failed
+  available: boolean;        // ffmpeg with an H.264 encoder is installed on the coprocessor
+  unavailableReason: string | null;
 };
 
 type CalibrationBoard =
@@ -541,7 +557,15 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 * `GET /recordings/{id}` → `Recording`
 * `GET /recordings/{id}/files/{file}` → the file, with HTTP Range support (video playback/seek in the browser)
 * `GET /recordings/{id}/download` → `application/zip` (video + sidecars)
-* `DELETE /recordings/{id}` → 204
+* `DELETE /recordings/{id}` → 204 (cancels an MP4 export of that recording first)
+* additive: `POST /recordings/{id}/export` `{ camera?: string }` → `ExportState`. Converts the MKV (Motion JPEG)
+  to H.264 MP4 next to it (`<video>.mp4`): every camera that has no MP4 yet, or only `camera` (converted again
+  if it already has one). Keeps the recorded frame times (variable frame rate, video time 0 = first frame), so
+  `videoStartServerUs` applies to the MP4 too. Runs `ffmpeg` as a child process on the background cores at
+  `SCHED_IDLE` / nice 19, paused (`SIGSTOP`) while a recording runs, stopped if free disk falls below the
+  recording reserve. 409 `busy` (another job runs, or the recording is in progress), 503 `unavailable` (no
+  ffmpeg with an H.264 encoder: `unavailableReason`), 507 `disk_full`, 404.
+* additive: `GET /export` → `ExportState`; `POST /export/cancel` → `ExportState`
 
 ### Test only
 * `GET /debug/fault`, `POST /debug/fault` exist only when the daemon runs with

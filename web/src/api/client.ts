@@ -8,6 +8,7 @@ import type {
   DeepPartial,
   FieldLayout,
   LogLine,
+  ExportState,
   Recording,
   RecordingMeta,
   RecordingState,
@@ -189,6 +190,9 @@ export const api = {
   recordings: (o?: Sig) => request<Recording[]>('/recordings', o),
   recordingMeta: (id: string, file: string, o?: Sig) => request<RecordingMeta>(`/recordings/${enc(id)}/files/${enc(file)}`, o),
   deleteRecording: (id: string) => request<void>(`/recordings/${enc(id)}`, { method: 'DELETE', timeoutMs: 30_000 }),
+  exportState: (o?: Sig) => request<ExportState>('/export', o),
+  startExport: (id: string, camera?: string) => request<ExportState>(`/recordings/${enc(id)}/export`, { method: 'POST', body: { camera: camera || undefined } }),
+  cancelExport: () => request<ExportState>('/export/cancel', { method: 'POST', timeoutMs: 15_000 }),
 };
 
 /** URLs that the browser fetches itself (images, downloads); never fetched through `request`. */

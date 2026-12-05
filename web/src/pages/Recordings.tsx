@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
-import type { Recording, RecordingMeta, Settings } from '../api/types';
+import type { ExportState, Recording, RecordingMeta, Settings } from '../api/types';
 import { fmtBytes, fmtDate, fmtDuration, fmtMb, fmtNum, groupDigits } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle, useMedia } from '../lib/hooks';
 import { useUnsavedGuard } from '../lib/guard';
@@ -32,9 +32,87 @@ function DownloadLink({ id, label, offline }: { id: string; label: string; offli
   );
 }
 
+// ---------- MP4 export ----------
+
+const exportActive = (s: ExportState | undefined) => s?.state === 'running' || s?.state === 'paused';
+
+/** The coprocessor's export job, polled once a second while it runs. Calls `onFinished` when a job ends. */
+function useExportState(onFinished: () => void): [ExportState | undefined, (s: ExportState) => void] {
+  const [st, setSt] = useState<ExportState | undefined>(undefined);
+  const active = exportActive(st);
+  const finished = useRef(onFinished);
+  useEffect(() => {
+    finished.current = onFinished;
+  });
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (wasActive.current && !active) finished.current();
+    wasActive.current = active;
+  }, [active]);
+  useEffect(() => {
+    const ac = new AbortController();
+    const poll = () =>
+      api.exportState({ signal: ac.signal }).then(setSt, () => {
+        /* older daemon without /export, or offline: keep the last state */
+      });
+    void poll();
+    const t = active ? setInterval(() => void poll(), 1000) : undefined;
+    return () => {
+      ac.abort();
+      if (t) clearInterval(t);
+    };
+  }, [active]);
+  return [st, setSt];
+}
+
+function ExportCard({ rec, file, camName, exp, setExp }: { rec: Recording; file: Recording['files'][number] | undefined; camName: (id: string) => string; exp: ExportState; setExp: (s: ExportState) => void }) {
+  const [start, starting] = useAction(async () => setExp(await api.startExport(rec.id)));
+  const [cancel, canceling] = useAction(async () => setExp(await api.cancelExport()));
+  const mine = exp.recording === rec.id;
+  const running = mine && exportActive(exp);
+  const otherRunning = !mine && exportActive(exp);
+  const missing = rec.files.filter((f) => !f.mp4);
+  const pct = exp.frames > 0 ? Math.min(100, Math.round((exp.frame / exp.frames) * 100)) : 0;
+  const curCam = exp.video ? rec.files.find((f) => f.video === exp.video)?.camera : undefined;
+  return (
+    <Card title="MP4 video" stack aria-label="MP4 video">
+      <div className="small muted">H.264 MP4 plays almost anywhere: browsers, Windows, phones and video editors. It keeps the recorded frame times, so the offset above still applies. The conversion runs on the spare cores and pauses while a recording runs, so vision is not affected.</div>
+      {file?.mp4 && (
+        <LinkButton href={urls.recordingFile(rec.id, file.mp4)} download={`${recordingTitle(rec)}-${camName(file.camera)}.mp4`} needsDaemon>
+          <IconDownload /> Download MP4{rec.files.length > 1 ? ` (${camName(file.camera)})` : ''}
+        </LinkButton>
+      )}
+      {running ? (
+        <>
+          <div className="small" aria-live="polite">
+            {exp.state === 'paused' ? 'Paused while a recording runs' : `Converting${curCam ? ` ${camName(curCam)}` : ''}${exp.count > 1 ? ` (${exp.index + 1} of ${exp.count})` : ''}…`} <span className="mono">{pct} %</span>
+          </div>
+          <div className="bar" role="progressbar" aria-label="MP4 conversion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <div style={{ width: `${pct}%`, background: 'var(--text)' }} />
+          </div>
+          <Button size="sm" busy={canceling.pending} onClick={() => cancel()} needsDaemon>
+            Cancel
+          </Button>
+        </>
+      ) : !exp.available ? (
+        <Status tone="warn">{exp.unavailableReason ?? 'MP4 export is not available on this coprocessor.'}</Status>
+      ) : missing.length > 0 ? (
+        <Button busy={starting.pending} disabled={otherRunning} title={otherRunning ? 'Another recording is being converted' : undefined} onClick={() => start()} needsDaemon>
+          Convert to MP4{rec.files.length > 1 ? (missing.length < rec.files.length ? ` (${missing.length} more ${missing.length === 1 ? 'camera' : 'cameras'})` : ' (all cameras)') : ''}
+        </Button>
+      ) : null}
+      {otherRunning && <div className="small muted">Another recording is being converted. One at a time.</div>}
+      {mine && exp.state === 'failed' && <InlineError error={new Error(`Conversion failed: ${exp.error ?? 'unknown error'}`)} />}
+      {starting.error && <InlineError error={starting.error} />}
+      {canceling.error && <InlineError error={canceling.error} />}
+    </Card>
+  );
+}
+
 // ---------- selected recording ----------
 
-function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => string }) {
+function Detail({ rec, camName, onChanged }: { rec: Recording; camName: (id: string) => string; onChanged: () => void }) {
+  const [exp, setExp] = useExportState(onChanged);
   const [fileIdx, setFileIdx] = useState(0);
   const [showVideo, setShowVideo] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
@@ -92,17 +170,17 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
           {showVideo && file && !videoFailed ? (
             // Recordings have no audio and no captions to show.
             // eslint-disable-next-line jsx-a11y/media-has-caption
-            <video key={file.video} controls autoPlay preload="metadata" src={urls.recordingFile(rec.id, file.video)} onError={() => setVideoFailed(true)} aria-label={`Recorded video, ${camName(file.camera)}`} />
+            <video key={file.mp4 ?? file.video} controls autoPlay preload="metadata" src={urls.recordingFile(rec.id, file.mp4 ?? file.video)} onError={() => setVideoFailed(true)} aria-label={`Recorded video, ${camName(file.camera)}`} />
           ) : (
             <div className="msg" style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 16, textAlign: 'center', fontSize: 13 }}>
               {videoFailed ? (
                 <>
                   <strong>This browser cannot play the video</strong>
-                  <span>Recordings are Motion JPEG in Matroska. Download them and open with VLC or AdvantageScope.</span>
+                  <span>Recordings are Motion JPEG in Matroska. Convert to MP4 below, or download them and open with VLC or AdvantageScope.</span>
                 </>
               ) : (
                 <>
-                  <span>Recorded video</span>
+                  <span>Recorded video{file?.mp4 ? ' (MP4)' : ''}</span>
                   <Button size="sm" onClick={() => setShowVideo(true)} disabled={!file} needsDaemon>
                     <IconPlay /> Load video
                   </Button>
@@ -143,6 +221,7 @@ function Detail({ rec, camName }: { rec: Recording; camName: (id: string) => str
           Download video and timestamps
         </LinkButton>
       </Card>
+      {exp && <ExportCard rec={rec} file={file} camName={camName} exp={exp} setExp={setExp} />}
     </>
   );
 }
@@ -404,7 +483,7 @@ export default function Recordings() {
         </div>
         <aside className="stack-24 rec-side-col">
           {selected ? (
-            <Detail key={selected.id} rec={selected} camName={camName} />
+            <Detail key={selected.id} rec={selected} camName={camName} onChanged={reload} />
           ) : (
             <Card title="Recording">
               <div className="small muted">Select a recording to see its video and the offset for your robot log.</div>

@@ -21,6 +21,15 @@ if(CMAKE_CROSSCOMPILING)
 endif()
 add_test(NAME daemon.unit COMMAND test_daemon)
 set_tests_properties(daemon.unit PROPERTIES LABELS "unit" TIMEOUT 600)
+# The MP4 export test runs a real ffmpeg when one is found ($ORION_FFMPEG, PATH, or the
+# imageio-ffmpeg binary in the repo's Python venv); without one it only checks the pure logic.
+if(NOT CMAKE_CROSSCOMPILING)
+  file(GLOB _orion_test_ffmpeg "${CMAKE_SOURCE_DIR}/.deps/py/venv/lib/python3*/site-packages/imageio_ffmpeg/binaries/ffmpeg-*")
+  if(_orion_test_ffmpeg)
+    list(GET _orion_test_ffmpeg 0 _orion_test_ffmpeg)
+    set_tests_properties(daemon.unit PROPERTIES ENVIRONMENT "ORION_TEST_FFMPEG=${_orion_test_ffmpeg}")
+  endif()
+endif()
 
 # Offline study of the weighted pose solve on the synthetic scene (prints tables; not a test).
 add_executable(pose_study EXCLUDE_FROM_ALL pose_study.cpp)

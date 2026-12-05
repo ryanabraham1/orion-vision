@@ -17,6 +17,7 @@ import type {
   FrameResult,
   LogLevel,
   LogLine,
+  ExportState,
   Recording,
   RecordingMeta,
   TrackingMode,
@@ -194,6 +195,10 @@ export class MockDaemon {
   fields: FieldStore[];
   recordings: Recording[];
   recording: RecordingState = { active: false, label: null, startedAtUs: null, durationS: 0, trigger: null, files: [] };
+  /** MP4 export job; `exportAvailable = false` mimics a coprocessor without ffmpeg. */
+  exportAvailable = true;
+  exportJob: ExportState = { state: 'idle', recording: null, video: null, outputs: [], index: 0, count: 0, frame: 0, frames: 0, encoder: null, error: null, available: true, unavailableReason: null };
+  private exportQueue: { rec: Recording; file: Recording['files'][number] }[] = [];
   logs: LogLine[] = [];
   root: boolean;
   /** When set, the "daemon" is down until this time (ms). */
@@ -775,6 +780,7 @@ export class MockDaemon {
     this.now = nowMs;
     const out: ServerEvent[] = this.events.splice(0);
     if (this.recording.active) this.recMs += dt;
+    this.tickExport(dt);
     for (const c of this.cams) {
       if (c.session) this.tickSession(c, dt, out);
     }
@@ -1014,6 +1020,27 @@ export class MockDaemon {
       return ok(this.recording);
     }
     if (m === 'GET' && p === '/recordings') return ok(this.recordings);
+    if (m === 'GET' && p === '/export') return ok(this.exportJson());
+    if (m === 'POST' && p === '/export/cancel') {
+      if (this.exportJob.state === 'running' || this.exportJob.state === 'paused') {
+        this.exportQueue = [];
+        this.exportJob = { ...this.exportJob, state: 'canceled' };
+      }
+      return ok(this.exportJson());
+    }
+    if ((r = p.match(/^\/recordings\/([^/]+)\/export$/)) && m === 'POST') {
+      const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
+      if (!rec) return err(404, 'not_found', 'unknown recording');
+      if (!this.exportAvailable) return err(503, 'unavailable', this.exportJson().unavailableReason ?? '');
+      if (this.exportJob.state === 'running' || this.exportJob.state === 'paused') return err(409, 'busy', 'an export is already running');
+      const camera = (body as { camera?: string } | undefined)?.camera;
+      const files = rec.files.filter((f) => (camera ? f.camera === camera : !f.mp4));
+      if (!files.length) return err(404, 'not_found', 'nothing to export');
+      this.exportQueue = files.map((file) => ({ rec, file }));
+      const first = files[0]!;
+      this.exportJob = { ...this.exportJob, state: 'running', recording: rec.id, video: first.video, outputs: [], index: 0, count: files.length, frame: 0, frames: first.frames, encoder: 'libx264', error: null };
+      return ok(this.exportJson());
+    }
     if ((r = p.match(/^\/recordings\/([^/]+)$/))) {
       const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
       if (m === 'GET') return rec ? ok(rec) : err(404, 'not_found', 'unknown recording');
@@ -1026,17 +1053,45 @@ export class MockDaemon {
     if ((r = p.match(/^\/recordings\/([^/]+)\/files\/([^/]+)$/)) && m === 'GET') {
       const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
       const file = decodeURIComponent(r[2]!);
-      const f = rec?.files.find((x) => x.meta === file || x.video === file || x.index === file);
+      const f = rec?.files.find((x) => x.meta === file || x.video === file || x.index === file || (!!x.mp4 && x.mp4 === file));
       if (!rec || !f) return err(404, 'not_found', 'no such file');
       if (file === f.meta) {
         const meta: RecordingMeta = { camera: f.camera, frames: f.frames, droppedFrames: 0, startServerUs: 31_184_000 + rec.files.indexOf(f) * 1200, startSynced: rec.timeSynced, trigger: 'auto', complete: true };
         return ok(meta);
       }
-      return { status: 200, raw: { type: file.endsWith('.mkv') ? 'video/x-matroska' : 'text/csv', data: 'mock' } };
+      return { status: 200, raw: { type: file.endsWith('.mkv') ? 'video/x-matroska' : file.endsWith('.mp4') ? 'video/mp4' : 'text/csv', data: 'mock' } };
     }
     if ((r = p.match(/^\/recordings\/([^/]+)\/download$/)) && m === 'GET') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: `${r[1]}.zip` } };
 
     return err(404, 'not_found', 'no such API endpoint');
+  }
+
+  private exportJson(): ExportState {
+    return { ...this.exportJob, available: this.exportAvailable, unavailableReason: this.exportAvailable ? null : 'ffmpeg is not installed on the coprocessor (sudo apt install ffmpeg)' };
+  }
+
+  /** Converts 600 frames a second; held while a recording runs, like the real one. */
+  private tickExport(dt: number) {
+    const j = this.exportJob;
+    if (j.state !== 'running' && j.state !== 'paused') return;
+    if (this.recording.active) {
+      this.exportJob = { ...j, state: 'paused' };
+      return;
+    }
+    const cur = this.exportQueue[0];
+    if (!cur) return;
+    const frame = Math.min(j.frames, j.frame + Math.round(dt * 0.6));
+    if (frame < j.frames) {
+      this.exportJob = { ...j, state: 'running', frame };
+      return;
+    }
+    cur.file.mp4 = cur.file.video.replace(/\.mkv$/, '') + '.mp4';
+    this.exportQueue.shift();
+    const outputs = [...j.outputs, cur.file.mp4];
+    const next = this.exportQueue[0];
+    this.exportJob = next
+      ? { ...j, state: 'running', outputs, index: j.index + 1, video: next.file.video, frame: 0, frames: next.file.frames }
+      : { ...j, state: 'done', outputs, frame: j.frames };
   }
 
   private settingsJson(): Settings {
