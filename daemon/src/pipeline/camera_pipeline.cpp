@@ -70,6 +70,19 @@ bool same_pose(const Pose3& a, const Pose3& b) {
   return std::fabs(a.t.x - b.t.x) < 1e-12 && std::fabs(a.t.y - b.t.y) < 1e-12 && std::fabs(a.t.z - b.t.z) < 1e-12;
 }
 
+// A pool-owned (tightly packed) copy of a gray frame, e.g. of a zero-copy V4L2 / synthetic buffer
+// that must not outlive its source. Empty if the pool is exhausted.
+FrameRef pool_copy(const FrameRef& src) {
+  const FrameMeta& m = src->meta;
+  FrameRef cpy = src->pool ? src->pool->acquire() : FrameRef();
+  if (!cpy || cpy->capacity < size_t(m.width) * size_t(m.height)) return FrameRef();
+  for (int y = 0; y < m.height; ++y)
+    std::memcpy(cpy->data + size_t(y) * size_t(m.width), src->pixels() + size_t(y) * size_t(m.stride), size_t(m.width));
+  cpy->meta = m;
+  cpy->meta.stride = m.width;
+  return cpy;
+}
+
 }  // namespace
 
 CameraPipeline::CameraPipeline(std::string id, int index, Deps deps)
@@ -915,15 +928,7 @@ void CameraPipeline::process_loop() {
         rf.jpeg = pf.jpeg;
       } else if (pf.gray->ext_data) {
         // Zero-copy V4L2 buffer: copy so the recorder queue cannot starve the driver.
-        FrameRef cpy = pf.gray->pool ? pf.gray->pool->acquire() : FrameRef();
-        if (cpy) {
-          for (int y = 0; y < m.height; ++y)
-            std::memcpy(cpy->data + size_t(y) * size_t(m.width), pf.gray->pixels() + size_t(y) * size_t(m.stride),
-                        size_t(m.width));
-          cpy->meta = m;
-          cpy->meta.stride = m.width;
-          rf.gray = std::move(cpy);
-        }
+        rf.gray = pool_copy(pf.gray);
       } else {
         rf.gray = pf.gray;
       }
@@ -1022,11 +1027,18 @@ void CameraPipeline::process_loop() {
       r.tinfo = tinfo;
     });
     // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
-    // pool buffer, or a V4L2 buffer when zero-copy).
+    // pool buffer).
     if (watchers_.load(std::memory_order_relaxed) > 0 || calib_->wants_frames()) {
-      gray_.update([&](FrameRef& r) { r = pf.gray; });
-      gray_held = true;
-      calib_->feed(pf.gray, pf.t_cap);
+      // Never hand these consumers a zero-copy frame: they hold it until the next frame, which
+      // does not come while the capture thread reopens the source. The source (owner of the
+      // buffer and of its release callback) is destroyed by that reopen, so the held frame would
+      // release into a dead source and, after close timed out, read unmapped memory.
+      FrameRef held = pf.gray->ext_data ? pool_copy(pf.gray) : pf.gray;
+      if (held) {
+        gray_.update([&](FrameRef& r) { r = held; });
+        gray_held = true;
+        calib_->feed(held, pf.t_cap);
+      }
     } else if (gray_held) {
       gray_.update([](FrameRef& r) { r.reset(); });
       gray_held = false;
