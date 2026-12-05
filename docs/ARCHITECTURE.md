@@ -25,8 +25,8 @@ Rules for everyone working in this repo:
 
 * Stay inside the paths you own. If you need a change elsewhere, write it in your final report.
 * Commit early and often on `main`, staging **only your own paths** (`git add detector/` …,
-  never `git add -A`). If `git` reports `index.lock`, wait a second and retry. Do not push, do not
-  rebase, do not amend other people's commits.
+  never `git add -A`). If `git` reports `index.lock`, wait a second and retry. Always push after
+  committing. Do not rebase, do not amend other people's commits.
 * Use your own build directory: `build/<component>-<variant>` (e.g. `build/detector-host`,
   `build/detector-arm64`). Never delete `build/` or `.deps/` wholesale.
 * C++20, CMake + Ninja, warnings on (`-Wall -Wextra`), no exceptions thrown across the hot path.
