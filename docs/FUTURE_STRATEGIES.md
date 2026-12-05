@@ -1,22 +1,94 @@
 # Future strategies: accuracy and performance
 
-Status: **ideas only, nothing here is built.** Written 2026-12-04 as a list to revisit, ideally
-after there are real measurements from an Orange Pi 5 and a ThriftyCam.
+Status: written 2026-12-04 as a list to revisit. Since then map-guided detection (1) and weighted
+corners with a published covariance (2) were built (see `docs/API.md`, `tracking.mapGuided` and
+`pose.weightedSolve`). The NAPA comparison and the latency profile below were measured on a desktop
+with synthetic frames; nothing here was measured on an Orange Pi 5 or a ThriftyCam.
 
-## Where we stand against NAPA
+## Where we stand against NAPA (measured 2026-12-04)
 
-- NAPA's published detector median is 0.3-0.6 ms on one laptop core; Orion's is 2.9 ms on a
-  comparable desktop core. NAPA's lead comes from a sparse grid that does not process most pixels.
-  Orion processes every pixel and matches upstream AprilTag's detections.
-- The corpora, resolutions and error metrics differ, so this is not a like-for-like comparison.
-  See [`detector/docs/PRIOR_ART.md`](../detector/docs/PRIOR_ART.md).
-- In Orion's own end-to-end bench, detection is about 5 ms of roughly 28 ms total latency
-  (synthetic camera, so the remainder is not a real-hardware breakdown). A 0 ms detector would
-  remove less than a fifth of that.
+Head-to-head on this repo's harness, [`detector/tools/napa_compare/`](../detector/tools/napa_compare/README.md):
+the same PGM frames, the same pinned cores, the same timing code, scored against the synthetic ground
+truth by the same matcher. AMD Ryzen 9 PRO 8945HS, 2 detector threads on 2 physical cores (CPUs 4,5),
+governor powersave. NAPA v0.6.2 (C core, the authors' release flags). Frames are 1600x1304 bench scenes
+(100 each; `noisy` is tuned to the real Orange Pi cam1 profile) and the first 600 frames of the
+accuracy set (seed 1, all scenarios and lenses). Synthetic data only: no real camera, no Orange Pi.
 
-The edge is therefore unlikely to come from raw detector milliseconds. NAPA is a detector that
-knows nothing about the robot or the field. Orion already receives the robot's heading and yaw
-rate, holds the field layout, and runs two cameras.
+| set (2 threads) | detector / config | p50 ms | p95 ms | recall % | FP | corner RMSE px* |
+|---|---|---|---|---|---|---|
+| typical | Orion main (decimate 1, wb 5) | 1.877 | | 99.28 | 0 | |
+| | Orion branch as pushed (decimate 1.5, wb 25) | 1.902 | | 97.36 | 0 | |
+| | **Orion now (decimate 1, wb 25)** | 1.627 | 2.53 | 99.28 | 0 | 0.066 |
+| | NAPA default (min_tag_px 22) | 0.448 | | 97.60 | 0 | |
+| | NAPA min_tag_px 16 | 0.80† | | 98.80 | 0 | 0.070 |
+| clutter | Orion main / branch / now | 5.726 / 4.281 / 5.049 | 7.0 (now) | 89.75 / 81.10 / 89.75 | 0 | 0.104 |
+| | NAPA default / 16 | 0.918 / – | | 80.81 / 91.77 | 0 | 0.082 |
+| far | Orion main / branch / now | 1.617 / 1.610 / 1.360 | 2.16 (now) | 60.25 / 29.62 / 60.25 | 0 | 0.195 |
+| | NAPA default / 16 | 0.422 / 0.800† | 0.60 / 0.93 | 40.00 / 79.75 | 0 | 0.112 |
+| noisy | Orion main / branch / now | 4.591 / 1.761 / 1.413 | 17.8 / – / 2.29 | 95.42 / 91.08 / 95.42 | 0 | 0.109 |
+| | NAPA default / 16 | 0.459 / – | | 90.84 / 98.07 | 0 | 0.118 |
+| accuracy set (600) | Orion main / branch / now | 1.644 / 1.511 / 1.188 | 59.6 / 4.35 / 55.7 | 48.69 / 41.94 / 48.69 | 0 | 0.344 |
+| | NAPA default / 16 | 0.348 / 0.604† | 0.66 / 1.36 | 45.86 / 55.51 | 0 | 0.526 |
+
+\* On the tags both Orion-now and NAPA-16 found (so a detector is not penalised for finding harder
+tags). The accuracy set has lens distortion and NAPA was run without a lens calibration, which biases
+its corners there; on the undistorted bench scenes NAPA's corners are as good or better.
+† measured while other jobs ran on the machine (recall is unaffected; the time is pessimistic).
+No configuration produced a false positive or a wrong id on any set.
+
+Accuracy set, recall per bucket (Orion now / NAPA default / NAPA 16): 8-12 px 5.9 / 5.6 / 17.8;
+12-20 px 50.3 / 36.4 / 61.9; 20-40 px 69.7 / 70.6 / 73.5; tilt 65-80 deg 24.5 / 20.9 / 26.2;
+low contrast 26.6 / 28.9 / 38.5; motion 41.2 / 43.0 / 46.1; defocus 43.6 / 44.4 / 46.1;
+noise 57.0 / 54.5 / 64.7. The worst-case gap is the accuracy set's `noise` scenario: Orion 57 ms
+p50 there, NAPA under 0.7 ms.
+
+What explains it:
+
+- **Speed** comes from NAPA's design (sparse grid, flat tiles skipped, cost proportional to dark runs,
+  cheap shape rejection before any full-resolution work). Orion thresholds and segments every pixel.
+- **Recall on small tags** is a back-end property, not a filter setting: letting Orion accept
+  max_hamming 3 and decision margin 15 adds only 0.3-1.7 points; NAPA 16's edge sampling and line
+  fit keep tags AprilTag-style segmentation loses (8-12 px: 18 % vs 6 %).
+- Orion has no false positives at max_hamming 1; NAPA corrects up to 3 bits and still had none here.
+  Real field footage (crowds, banners, robots) was not available to test that.
+
+### Would a sparse-proposal mode on Orion's back-end pay? (prototype: oracle bound)
+
+`orion-pgm-runner --rois-gt 0.3` gives Orion perfect, free proposals: it searches only the
+ground-truth tag boxes (grown by 30 %) through `Detector::detect(rois)`. Recall is identical to the
+full-frame run on every set (the ROI path is exact), so this is the most any proposal stage could
+save. p50 / p95 ms, 2 threads (1 thread):
+
+| set | full frame | oracle proposals |
+|---|---|---|
+| typical | 1.620 / 2.53 (2.73 / 4.42) | 0.904 / 1.49 (0.99 / 1.64) |
+| clutter | 4.863 / 7.01 (8.99 / 13.2) | 1.248 / 1.95 (1.44 / 2.47) |
+| far | 1.335 / 2.05 (2.29 / 3.65) | 0.249 / 0.45 (0.25 / 0.44) |
+| noisy | 1.406 / 2.15 (2.40 / 3.74) | 0.751 / 1.33 (0.83 / 1.43) |
+| accuracy set | 1.185 / 56.0 (1.94 / 102) | 0.516 / 2.03 (0.57 / 2.95) |
+
+A real proposal stage costs time and can miss tags, so these are upper bounds. A real stage was not
+built: the bound already shows where the value is.
+
+### Verdict
+
+- **Orange Pi end-to-end.** Measured on hardware: about 27 ms total, about 17 ms of it exposure + USB.
+  An A76 core is roughly 1.9x slower than this Ryzen core (estimate), so with today's defaults
+  detection is about 3 ms on a typical frame and 9-10 ms in heavy clutter. JPEG decode of large camera
+  frames costs as much again (below).
+- **Replacing the detector with NAPA (default settings): not worth it.** It saves 1-3.5 ms of about
+  27 ms (4-13 %) on typical frames, but loses a third of the 12-20 px tags and half of the far ones.
+- **NAPA's approach at min_tag_px 16: worth it for small/far tags and for the worst case.** It found
+  more tags than Orion in every bucket here, about 2x faster at p50, and it bounds the pathological
+  frames (Orion's p95 on the accuracy set is 56 ms on this machine, about 100 ms on a Pi, which costs
+  frames). Its corner accuracy is mixed: better on far/clutter, worse with uncorrected lens
+  distortion. Licence: NAPA is GPL-3.0-only (or commercial); Orion is MIT, so its code cannot be used.
+  The ideas are public (docs/how-it-works.md in NAPA): an independent implementation of the small-tag
+  back-end would be its own project, and must be proven on real footage for false positives first.
+- **A proposal mode in front of Orion's back-end: worth it only to bound the worst case.** At best it
+  saves about 0.7 ms on a typical frame (host; about 1.4 ms on a Pi, about 5 % of end-to-end) and
+  gains no recall, because the small-tag loss is in the back-end. Tag tracking and map-guided hints
+  already give most of that saving in steady play. Default stays off / not built.
 
 ## Strategies, ranked by expected edge
 
@@ -52,6 +124,19 @@ rate, holds the field layout, and runs two cameras.
 
 ### 4. Cut the non-detector latency
 
+Measured (daemon `latencyMs`, synthetic 1600x1304 MJPEG camera, 60 fps, idle host): exposure 1.0,
+transfer 16.3 (the synthetic camera's model), **decode 5.8**, detect 1.4, pose < 0.01, publish < 0.01,
+total 24.5 ms; capture-to-process handoff about 0.1 ms. Decode is the only software cost outside the
+detector that matters, and it is already luma-only (no chroma IDCT, upsampling or colour conversion).
+Its time follows the compressed size, because Huffman decoding dominates and has no SIMD path: the
+synthetic camera's 273 KB frames take 5.0 ms in a decode microbenchmark on one core, 41-64 KB frames
+of the bench scenes 1.5-1.7 ms and 103 KB noisy ones 3.6 ms (this host's libjpeg-turbo is built
+without SIMD; the aarch64 build has the NEON IDCT, so on the Pi entropy decoding is an even larger
+share). The fast integer IDCT (JDCT_IFAST) saves only 11-13 % here and changes pixels, so it was not
+adopted. Practical levers:
+
+- **Smaller camera JPEGs:** if the camera exposes a compression-quality control, a lower quality
+  shortens both USB transfer and decode. Must be checked against detection on real frames.
 - **Windowed JPEG decode:** decode only the image rows covering the predicted windows. Pairs with
   strategy 1.
 - **Hardware JPEG decode:** the RK3588 has a hardware decoder, but reports conflict on whether
@@ -64,7 +149,17 @@ rate, holds the field layout, and runs two cameras.
 - Matches NAPA's own technique: a sparse proposal stage, then the exact pipeline inside the
   candidate rectangles, with a full-resolution fallback. Design sketch is in `PRIOR_ART.md`
   ("If the sparse grid is needed").
-- Worth having as an option; not an edge.
+- Measured bound (above): at most about 0.7 ms saved per typical frame, more in clutter, and the
+  pathological p95 drops from 56 ms to about 2 ms; no recall gained. Worth it only to bound the worst
+  case; not an edge.
+
+### 6. A small-tag back-end (NAPA-style edge sampling), independently implemented
+
+- The measured recall gap to NAPA at min_tag_px 16 (far tags 60 % vs 80 %, 8-12 px 6 % vs 18 %) is
+  in the quad finding, not in the thresholds. Sampling each side at full resolution and fitting lines
+  from a rough blob outline keeps tags that AprilTag's segmentation merges away.
+- Must be clean-room (NAPA is GPL), must pass the accuracy gate's no-false-positive bar, and needs
+  real field footage before it can be trusted.
 
 ## Considered and not recommended
 
