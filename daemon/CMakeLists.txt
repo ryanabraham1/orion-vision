@@ -11,6 +11,13 @@ endif()
 
 set(HD_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+# Same policy as detector/: no a*b+c -> FMA contraction, so the pose solver gives bit-identical
+# results on x86-64 and on the Pi (clang contracts within expressions and aarch64 always has FMA;
+# x86-64 without -mfma never fuses). test_pose.cpp "weightedSolve off reproduces the
+# pre-covariance solver exactly" compares against values recorded on x86-64 and failed under
+# qemu-aarch64 by a few ULP without this.
+add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>)
+
 # --- version -----------------------------------------------------------------------------------
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
                 OUTPUT_VARIABLE ORION_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
