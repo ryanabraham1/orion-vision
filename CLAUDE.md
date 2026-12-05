@@ -5,5 +5,5 @@ toolchain (`. scripts/env.sh`), and the contracts (`detector/include/orion/detec
 `docs/API.md`, `docs/NT_SCHEMA.md`).
 
 - Build dirs: `build/<component>-<variant>`. Deps: `.deps/` (never delete).
-- Commit only paths you own; never `git add -A`; never push.
+- Commit only paths you own; never `git add -A`; always push after committing.
 - No cameras, no ARM hardware, no sudo on the dev machine. ARM binaries run under `qemu-aarch64`.
