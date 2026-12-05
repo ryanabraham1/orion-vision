@@ -158,7 +158,8 @@ orion::OrionRobotState orion;          // publishes heading, enabled state, matc
 orion::OrionCamera front{"front"};
 
 void RobotPeriodic() {
-  orion.SetHeading(gyro.GetRotation2d(), yawRate);
+  // Field-relative heading (not the raw gyro), and only once it is known: see robotlib/README.md.
+  if (headingKnown) orion.SetHeading(poseEstimator.GetEstimatedPosition().Rotation(), yawRate);
   for (auto& obs : front.ReadObservations()) {
     poseEstimator.AddVisionMeasurement(obs.robotPose.ToPose2d(), obs.timestamp);
   }

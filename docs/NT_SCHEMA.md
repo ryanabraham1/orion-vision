@@ -92,7 +92,14 @@ field → robot pose, as oriond computes it:
   covariance says nothing about the other IPPE solution.
 * **Heading-constrained** (`HEADING_CONSTRAINED`): `std_theta` = 1000 (the yaw came from your gyro;
   do not feed it back) and both yaw correlations are 0. The x/y covariance includes the gyro
-  heading uncertainty (`pose.headingSigmaDeg`, default 0.5°) pushed through the camera's lever arm.
+  heading uncertainty (`pose.headingSigmaDeg`, default 0.5°) pushed through the camera's lever arm,
+  plus the error a heading stamp off by 10 ms (1 σ) causes while turning: `|yaw rate| × 10 ms`,
+  added in quadrature, with the yaw rate from `/orion/robot/heading`.
+* **Heading gate:** the heading is not used for a frame when it is more than 30° from both
+  single-tag yaw solutions of every tag in the frame (a heading that was never seeded, or is 180°
+  off on the red alliance). That frame is solved as if there were no heading (`HEADING_CONSTRAINED`
+  clear). Smaller heading errors pass: a heading error of e radians moves a single-tag pose by
+  about distance × e.
 * Std devs are clamped to [0.005, 1000]; correlations are unchanged by the clamp.
 * **Not included:** choosing the wrong IPPE solution (a flipped single-tag pose is wrong by far
   more than its covariance; use `ambiguity`); time-sync error times robot speed (a 1 ms capture-time
@@ -158,7 +165,7 @@ carries everything oriond publishes.
 | Topic | Type | Notes |
 |---|---|---|
 | `/orion/robot/fms_attached` | `boolean` | optional; `DriverStation.isFMSAttached()`. While true (and `network.fieldMode` is `auto`), oriond enforces the competition bandwidth budget on its HTTP traffic (see `docs/API.md` Settings.network) |
-| `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
+| `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | heading in the **field frame** (WPILib blue origin, as the pose estimator — not a raw gyro zeroed at boot; publish nothing until it is known), `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
 | `/orion/robot/pose` | `double[]` `{x_m, y_m, yaw_rad, vx_mps, vy_mps, omega_rad_s}` | optional; the robot's fused pose estimate (WPILib blue-origin field frame) and field-relative velocity, `sendAll`, ≥ 50 Hz, NT timestamp = sample time, flushed like `heading`. A 3-element value means zero velocity. Used only to predict where tags will appear in the image (map-guided detection, `docs/API.md` Tracking); it never enters the pose solve. Kept in a 1 s buffer, interpolated at capture time, extrapolated at most 50 ms with the velocity. Without it oriond falls back to its own last vision pose advanced by the gyro heading. |
 | `/orion/robot/enabled` | `boolean` | drives auto-record |
 | `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown |

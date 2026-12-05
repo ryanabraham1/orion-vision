@@ -52,6 +52,9 @@ struct RobotPoseOut {
   bool valid = false;           // POSE_VALID
   bool multi_tag = false;
   bool heading_constrained = false;
+  /// A heading was given (and allowed by the mode) but failed the consistency gate
+  /// (PoseOptions::heading_gate_rad), so the frame was solved without it.
+  bool heading_rejected = false;
   Pose3 field_robot;            // WPILib field -> robot
   Pose3 field_camera;           // WPILib field -> camera
   double reproj_px = 0;
@@ -84,6 +87,15 @@ struct PoseOptions {
   double model_sigma_px = 0.25;
   /// Gyro heading uncertainty pushed into the heading-constrained xy covariance (rad, 1 sigma).
   double heading_sigma_rad = 0.5 * M_PI / 180.0;
+  /// Timing uncertainty of the robot's heading stamp (s, 1 sigma). While the robot turns, the
+  /// heading error it causes, |yaw rate| * this, is added in quadrature to heading_sigma_rad.
+  double heading_time_sigma_s = 0.010;
+  /// Consistency gate: the gyro heading is not used for a frame when it is further than this
+  /// from both IPPE yaw solutions of every used tag (a wrong offset, an unseeded or 180°-flipped
+  /// heading); the frame is then solved as if there were no heading. 0 disables the gate.
+  /// Simulated single-tag frames to 7.5 m: a correct heading is within ~25° of the nearer
+  /// solution (p95, 1 px corner noise); a 180° error stays more than ~37° from both.
+  double heading_gate_rad = 30.0 * M_PI / 180.0;
   /// pose.weightedSolve. false: exactly the pre-0.3 solver (unit weights, no refinement of the
   /// heading-constrained centre, distance-heuristic std devs, covariance_valid false).
   bool weighted = true;
@@ -93,8 +105,10 @@ class PoseSolver {
  public:
   void configure(const CameraModel* model, const FieldLayout* layout, const Pose3& robot_to_camera,
                  const PoseOptions& opt);
-  /// `heading_yaw` = robot yaw (rad, field frame) at capture time, if known and synced.
-  void solve(const TagIn* tags, int n, std::optional<double> heading_yaw, TagOut* out, RobotPoseOut& robot);
+  /// `heading_yaw` = robot yaw (rad, field frame) at capture time, if known and synced;
+  /// `heading_rate` = its rate (rad/s), which widens the heading-constrained xy covariance.
+  void solve(const TagIn* tags, int n, std::optional<double> heading_yaw, TagOut* out, RobotPoseOut& robot,
+             double heading_rate = 0.0);
 
  private:
   /// Weighted LM on the reprojection error; W[i] = 2x2 information {a, b, c} of point i

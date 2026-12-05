@@ -19,12 +19,19 @@ struct CamTopics {
       tracking_mode = 0;
 };
 
+/// Robot heading at one instant: yaw (rad, field frame) and yaw rate (rad/s).
+struct HeadingSample {
+  double yaw = 0, rate = 0;
+};
+
 /// 1 s ring of robot headings in local time, interpolated at capture time.
 class HeadingBuffer {
  public:
   void add(int64_t local_us, double yaw, double rate);
   /// Heading at `local_us`; extrapolates ≤ 50 ms past the newest sample using the yaw rate.
   std::optional<double> at(int64_t local_us) const;
+  /// Same rules as at(), with the yaw rate (interpolated between the bracketing samples).
+  std::optional<HeadingSample> sample(int64_t local_us) const;
   void clear();
   size_t size() const;
 

@@ -222,94 +222,6 @@ TEST_CASE("pose: robot->camera transform helper follows WPILib Rotation3d (Rz*Ry
   CHECK(f.z == doctest::Approx(std::sin(deg2rad(30))));
 }
 
-// ==== TEMP EXPERIMENT (remove) ====
-namespace {
-// Analytic corners for tag `id` seen from field_T_cam (WPILib camera frame), with pixel noise.
-bool exp_corners(const CameraModel& cam, const FieldTag& ft, const Pose3& field_T_cam, double sigma,
-                 std::mt19937& rng, TagIn& t) {
-  std::normal_distribution<double> nd(0, sigma);
-  const double h = 0.1651 / 2;
-  const Vec3 corner_cv[4] = {{-h, h, 0}, {h, h, 0}, {h, -h, 0}, {-h, -h, 0}};
-  Pose3 cam_T_field = field_T_cam.inverse();
-  for (int i = 0; i < 4; ++i) {
-    Vec3 P = ft.pose * (kCvToWpiTag * corner_cv[i]);
-    Vec3 p = cam_T_field * P;
-    if (p.x <= 0.05) return false;
-    double u, v;
-    cam.distort_project(-p.y / p.x, -p.z / p.x, u, v);
-    if (u < 0 || v < 0 || u >= cam.width || v >= cam.height) return false;
-    t.corners[i][0] = u + nd(rng);
-    t.corners[i][1] = v + nd(rng);
-  }
-  t.id = ft.id;
-  return true;
-}
-}  // namespace
-
-TEST_CASE("zz_exp heading") {
-  CameraModel cam = synthetic_camera_model(1600, 1200);
-  const FieldLayout& L = layout2026();
-  const FieldTag* ft = L.find(10);
-  Pose3 r2c = pose_from_transform_cfg(0.3, 0, 0.5, 0, -10, 0);
-  PoseSolver off, con;
-  PoseOptions o; o.heading = PoseOptions::Heading::Off; o.max_ambiguity = 1.0;
-  off.configure(&cam, &L, r2c, o);
-  o.heading = PoseOptions::Heading::Always;
-  con.configure(&cam, &L, r2c, o);
-  std::mt19937 rng(1);
-  const double sig = std::getenv("SIG") ? atof(std::getenv("SIG")) : 0.3;
-  printf("sigma %.2f px\n", sig);
-  printf("dist ang | off: xyRMS yawRMS minYawErr(best/alt)p95 flips | con0: xyRMS | gyro err -> reprojMed xyMed minDiff(best,alt)med\n");
-  for (double dist : {1.5, 3.0, 4.5, 6.0, 7.5}) {
-    for (double ang : {0.0, 30.0, 55.0}) {
-      std::vector<double> exy, eyaw, mind, cxy;
-      int flips = 0, N = 0;
-      const double errs[] = {2, 5, 10, 20, 45, 180};
-      std::vector<double> rp[6], xy[6], md[6];
-      for (int trial = 0; trial < 300; ++trial) {
-        // camera on a ray from the tag at angle `ang`, robot yaw facing tag +/- 10 deg
-        double a = deg2rad(ang) * (trial % 2 ? 1 : -1);
-        Vec3 dir = ft->pose.R * Vec3{std::cos(a), std::sin(a), 0};
-        Vec3 cam_pos = ft->pose.t + dir * dist;
-        std::uniform_real_distribution<double> ud(-0.15, 0.15);
-        double look = std::atan2(-dir.y, -dir.x) + ud(rng);
-        Pose3 field_T_robot{rot_z(look), {cam_pos.x - 0.3 * std::cos(look), cam_pos.y - 0.3 * std::sin(look), 0}};
-        Pose3 f_T_cam = field_T_robot * r2c;
-        TagIn t;
-        if (!exp_corners(cam, *ft, f_T_cam, sig, rng, t)) continue;
-        TagOut out[1]; RobotPoseOut r;
-        off.solve(&t, 1, std::nullopt, out, r);
-        if (!out[0].solved) continue;
-        ++N;
-        double R_, P_, yb; rpy_from_rot(r.field_robot.R, R_, P_, yb);
-        exy.push_back(std::hypot(r.field_robot.t.x - field_T_robot.t.x, r.field_robot.t.y - field_T_robot.t.y));
-        double e_b = std::fabs(wrap_angle(yb - look)), e_a = std::fabs(wrap_angle(r.alt_yaw - look));
-        eyaw.push_back(e_b);
-        if (e_a < e_b) ++flips;
-        mind.push_back(std::min(e_b, e_a));
-        con.solve(&t, 1, look, out, r);
-        cxy.push_back(std::hypot(r.field_robot.t.x - field_T_robot.t.x, r.field_robot.t.y - field_T_robot.t.y));
-        for (int k = 0; k < 6; ++k) {
-          double g = look + deg2rad(errs[k]);
-          con.solve(&t, 1, g, out, r);
-          rp[k].push_back(r.reproj_px);
-          xy[k].push_back(std::hypot(r.field_robot.t.x - field_T_robot.t.x, r.field_robot.t.y - field_T_robot.t.y));
-          double ob = std::fabs(wrap_angle(yb - g)), oa = std::fabs(wrap_angle(r.alt_yaw - g));
-          (void)oa;
-          RobotPoseOut r2; off.solve(&t, 1, std::nullopt, out, r2);
-          oa = std::fabs(wrap_angle(r2.alt_yaw - g));
-          md[k].push_back(std::min(ob, oa));
-        }
-      }
-      auto rms = [](std::vector<double>& v) { double s = 0; for (double x : v) s += x * x; return v.empty() ? 0 : std::sqrt(s / v.size()); };
-      auto pct = [](std::vector<double> v, double p) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[size_t(p * (v.size() - 1))]; };
-      printf("%.1f %2.0f | %.3f %5.1f %5.1f %3d/%d | %.3f |", dist, ang, rms(exy), rad2deg(rms(eyaw)), rad2deg(pct(mind, 0.95)), flips, N, rms(cxy));
-      for (int k = 0; k < 6; ++k) printf(" %g:%.2f/%.2f/%.0f", errs[k], pct(rp[k], 0.5), pct(xy[k], 0.5), rad2deg(pct(md[k], 0.05)));
-      printf("\n");
-    }
-  }
-}
-
 // ---- synthetic geometry (no rendering): exact corner projections --------------------------------
 namespace {
 
@@ -597,6 +509,119 @@ TEST_CASE("pose uncertainty: NEES of the reported covariance (Monte Carlo)") {
     CHECK(r.mean_nees > 2.0 * dim / 3.0);
     CHECK(r.mean_nees < 4.5 * dim / 3.0);
   }
+}
+
+TEST_CASE("pose heading: a right heading beats the plain single-tag solve; a flipped one is rejected") {
+  CameraModel cam = synthetic_camera_model(1600, 1200);
+  const FieldLayout& L = layout2026();
+  const FieldTag* ft = L.find(10);
+  REQUIRE(ft);
+  // One tag, 4.5 m away and 30° off its normal: far enough for single-tag flips.
+  SynthView v = synth_view(cam, L, camera_facing(*ft, 4.5, 30), Pose3{});
+  std::vector<TagIn> only;
+  for (auto& t : v.tags)
+    if (t.id == 10) only.push_back(t);
+  REQUIRE(only.size() == 1);
+  double truth[3];
+  planar_of(v.robot, truth);
+  PoseOptions opt;
+  opt.max_ambiguity = 1.0;   // keep every plain single-tag frame for the comparison
+  PoseSolver plain, gyro;
+  opt.heading = PoseOptions::Heading::Off;
+  plain.configure(&cam, &L, Pose3{}, opt);
+  opt.heading = PoseOptions::Heading::Auto;
+  gyro.configure(&cam, &L, Pose3{}, opt);
+  Mc mc;
+  const int N = 200;
+  double e_plain2 = 0, e_gyro2 = 0, e20_sum = 0;
+  int rejected_true = 0, rejected_flip = 0, rejected_20 = 0, same_as_plain = 0;
+  for (int t = 0; t < N; ++t) {
+    TagIn tag = only[0];
+    for (int i = 0; i < 4; ++i) {
+      tag.corners[i][0] += 0.5 * mc.nd(mc.rng);
+      tag.corners[i][1] += 0.5 * mc.nd(mc.rng);
+    }
+    TagOut out[1];
+    RobotPoseOut rp, rg, rf, r20;
+    auto err = [&](const RobotPoseOut& r) { return std::hypot(r.field_robot.t.x - truth[0], r.field_robot.t.y - truth[1]); };
+    plain.solve(&tag, 1, std::nullopt, out, rp);
+    gyro.solve(&tag, 1, truth[2], out, rg);
+    CHECK(rg.heading_constrained);
+    rejected_true += rg.heading_rejected;
+    e_plain2 += err(rp) * err(rp);
+    e_gyro2 += err(rg) * err(rg);
+    // A heading 180° off (unseeded / red-alliance flip): ignored, the frame solves as without it.
+    gyro.solve(&tag, 1, truth[2] + M_PI, out, rf);
+    rejected_flip += rf.heading_rejected;
+    CHECK_FALSE(rf.heading_constrained);
+    same_as_plain += err(rf) == err(rp) && rf.std_x == rp.std_x;
+    // 20° off: not detectable from one tag; costs about distance * error.
+    gyro.solve(&tag, 1, truth[2] + deg2rad(20), out, r20);
+    rejected_20 += r20.heading_rejected;
+    e20_sum += err(r20);
+  }
+  const double rms_plain = std::sqrt(e_plain2 / N), rms_gyro = std::sqrt(e_gyro2 / N);
+  MESSAGE("4.5 m, 30 deg, 0.5 px: rms xy plain " << rms_plain << " m, gyro " << rms_gyro << " m; mean xy at 20 deg heading error "
+                                               << e20_sum / N << " m; rejected: true " << rejected_true << ", flipped "
+                                               << rejected_flip << ", 20 deg " << rejected_20 << " of " << N);
+  CHECK(rms_gyro < 0.08);
+  CHECK(rms_plain > 3 * rms_gyro);
+  CHECK(rejected_true == 0);
+  CHECK(rejected_flip == N);
+  CHECK(same_as_plain == N);
+  CHECK(rejected_20 == 0);
+  CHECK(e20_sum / N > 1.0);
+
+  // Gate disabled: the flipped heading is used (and is badly wrong).
+  opt.heading_gate_rad = 0;
+  gyro.configure(&cam, &L, Pose3{}, opt);
+  TagOut out[1];
+  RobotPoseOut r;
+  gyro.solve(only.data(), 1, truth[2] + M_PI, out, r);
+  CHECK(r.heading_constrained);
+  CHECK_FALSE(r.heading_rejected);
+}
+
+TEST_CASE("pose heading: the yaw rate widens the heading-constrained x/y std devs") {
+  CameraModel cam = synthetic_camera_model(1600, 1200);
+  const FieldLayout& L = layout2026();
+  const FieldTag* ft = L.find(10);
+  REQUIRE(ft);
+  SynthView v = synth_view(cam, L, camera_facing(*ft, 3.0, 20), Pose3{});
+  std::vector<TagIn> only;
+  for (auto& t : v.tags)
+    if (t.id == 10) only.push_back(t);
+  REQUIRE(only.size() == 1);
+  double truth[3];
+  planar_of(v.robot, truth);
+  PoseOptions opt;
+  opt.heading = PoseOptions::Heading::Auto;
+  PoseSolver s;
+  s.configure(&cam, &L, Pose3{}, opt);
+  TagOut out[1];
+  RobotPoseOut still, spin, spin_neg;
+  s.solve(only.data(), 1, truth[2], out, still, 0.0);
+  s.solve(only.data(), 1, truth[2], out, spin, 2 * M_PI);
+  s.solve(only.data(), 1, truth[2], out, spin_neg, -2 * M_PI);
+  REQUIRE(still.covariance_valid);
+  REQUIRE(spin.covariance_valid);
+  CHECK(spin.heading_constrained);
+  // Same pose; only the uncertainty grows (one full turn per second, 10 ms stamp sigma: 3.6°).
+  CHECK(spin.field_robot.t.x == still.field_robot.t.x);
+  CHECK(spin.field_robot.t.y == still.field_robot.t.y);
+  const double sd_still = std::hypot(still.std_x, still.std_y), sd_spin = std::hypot(spin.std_x, spin.std_y);
+  MESSAGE("3 m: x/y sd still " << sd_still << " m, spinning 1 turn/s " << sd_spin << " m");
+  CHECK(sd_spin > 3 * sd_still);
+  CHECK(spin_neg.std_x == doctest::Approx(spin.std_x));
+  CHECK(spin.std_theta == 1e3);
+  // No timing term: the rate changes nothing.
+  opt.heading_time_sigma_s = 0;
+  s.configure(&cam, &L, Pose3{}, opt);
+  RobotPoseOut a, b;
+  s.solve(only.data(), 1, truth[2], out, a, 0.0);
+  s.solve(only.data(), 1, truth[2], out, b, 2 * M_PI);
+  CHECK(a.std_x == b.std_x);
+  CHECK(a.std_y == b.std_y);
 }
 
 TEST_CASE("pose uncertainty: heterogeneous corner noise -> weighted solve beats unweighted") {

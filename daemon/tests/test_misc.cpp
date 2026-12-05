@@ -46,6 +46,19 @@ TEST_CASE("heading buffer: interpolation and bounded extrapolation") {
   REQUIRE(b);
   CHECK(*b == doctest::Approx(0.04).epsilon(0.05));
   CHECK_FALSE(h.at(1'200'000));   // too far past the newest sample
+  // sample(): same yaw, plus the rate (interpolated between samples, newest when extrapolating)
+  HeadingBuffer hr;
+  hr.add(1'000'000, 0.0, 1.0);
+  hr.add(1'020'000, 0.03, 2.0);
+  auto s1 = hr.sample(1'005'000);
+  REQUIRE(s1);
+  CHECK(s1->yaw == doctest::Approx(*hr.at(1'005'000)));
+  CHECK(s1->rate == doctest::Approx(1.25));
+  auto s2 = hr.sample(1'030'000);
+  REQUIRE(s2);
+  CHECK(s2->rate == doctest::Approx(2.0));
+  CHECK(s2->yaw == doctest::Approx(0.05));
+  CHECK_FALSE(hr.sample(1'100'000));
   CHECK_FALSE(h.at(500'000));     // before the buffer
   // wrap-around near ±pi
   HeadingBuffer w;

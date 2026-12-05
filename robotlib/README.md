@@ -16,12 +16,15 @@ class Vision {
   }
 
   // Call once per robot loop.
-  void Periodic(frc::SwerveDrivePoseEstimator<4>& estimator, frc::Rotation2d gyroYaw,
-                units::radians_per_second_t yawRate, const frc::ChassisSpeeds& robotSpeeds) {
-    m_state.SetHeading(gyroYaw, yawRate);
+  // `headingKnown`: true once the estimator's heading is field-relative, i.e. after the pose was
+  // seeded (auto start pose, or a known starting spot) or after a multi-tag vision fix.
+  void Periodic(frc::SwerveDrivePoseEstimator<4>& estimator, units::radians_per_second_t yawRate,
+                const frc::ChassisSpeeds& robotSpeeds, bool headingKnown) {
+    const frc::Pose2d pose = estimator.GetEstimatedPosition();
+    // Field-relative heading (WPILib blue origin), NOT the raw gyro. See "Heading" below.
+    if (headingKnown) m_state.SetHeading(pose.Rotation(), yawRate);
     // Field-relative velocity: rotate the robot-relative speeds by the heading.
-    m_state.SetPose(estimator.GetEstimatedPosition(),
-                    frc::ChassisSpeeds::FromRobotRelativeSpeeds(robotSpeeds, gyroYaw));
+    m_state.SetPose(pose, frc::ChassisSpeeds::FromRobotRelativeSpeeds(robotSpeeds, pose.Rotation()));
     m_state.SetEnabled(frc::DriverStation::IsEnabled());
     for (auto* cam : {&m_front, &m_rear}) {
       for (const auto& obs : cam->ReadObservations()) {
@@ -70,6 +73,30 @@ Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.0.0-alpha-
 and runs the suite against a real in-process NetworkTables server and client on each.
 
 A Java port with the same API lives in `java/`.
+
+## Heading
+
+`SetHeading` turns on the heading-constrained solve (`pose.headingConstrained`, default `auto`):
+when a camera sees a single tag, Orion takes the robot's yaw from your heading instead of from
+the tag, which is far more accurate at distance and removes the single-tag "flip". It is only as
+good as the heading you publish, so:
+
+- **Publish the field-relative heading** (WPILib blue-origin field frame, the same frame as your
+  pose estimator), e.g. `estimator.GetEstimatedPosition().Rotation()`. A raw gyro that is zeroed
+  at boot, or zeroed facing away from your own driver station, is wrong on the red alliance (by
+  180°) and before the pose is seeded. Feeding the estimator's own heading back is fine: heading-
+  constrained observations carry a huge heading std dev, so they never pull the heading.
+- **Do not publish a heading until it is known.** Without a recent heading (none within 50 ms)
+  Orion uses the plain single-tag solve, so simply not calling `SetHeading` until the pose has been
+  seeded (auto start pose, `ResetPose`) or corrected by a multi-tag vision fix is the safe start of
+  a match. Orion also rejects the heading for a frame when it disagrees grossly with what the tag
+  itself shows (a wrong offset, a 180° flip), but a few degrees of error cannot be detected there.
+- **Timestamp it.** `SetHeading(yaw, rate)` stamps the sample with the time of the call. If your
+  gyro reports when it was sampled, pass that FPGA time (µs) with the three-argument overload:
+  while spinning, every 10 ms of stamp error is `rate × 10 ms` of heading error. Orion widens the
+  reported x/y std devs with the yaw rate to cover this, but a correct stamp is better.
+- Leave `pose.headingConstrained` on `auto`. `always` also constrains multi-tag frames, which
+  are already accurate in heading, and then vision can never correct gyro drift.
 
 ## NetworkTables notes
 

@@ -149,6 +149,7 @@ json frame_result(const FrameResultData& r) {
     pose["tagsUsed"] = r.robot.tags_used;
     pose["multiTag"] = r.robot.multi_tag;
     pose["headingConstrained"] = r.robot.heading_constrained;
+    pose["headingRejected"] = r.robot.heading_rejected;
     pose["ambiguity"] = r.robot.ambiguity;
     pose["stdDevs"] = {r.robot.std_x, r.robot.std_y, r.robot.std_theta};
     // Covariance as published on NT (std devs + correlations): what the robot reconstructs.

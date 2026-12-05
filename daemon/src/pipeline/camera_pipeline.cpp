@@ -842,9 +842,13 @@ void CameraPipeline::process_loop() {
         solver_gen = pgen;
       }
       std::optional<double> heading;
+      double heading_rate = 0;
       if (P->popt.heading != PoseOptions::Heading::Off && deps_.nt && deps_.clock && deps_.clock->state().synced)
-        heading = deps_.nt->heading().at(pf.t_cap);
-      solver.solve(tags.data(), nt_, heading, outs.data(), robot);
+        if (auto hs = deps_.nt->heading().sample(pf.t_cap)) {
+          heading = hs->yaw;
+          heading_rate = hs->rate;
+        }
+      solver.solve(tags.data(), nt_, heading, outs.data(), robot, heading_rate);
       if (robot.valid) {
         // Remember for the vision_gyro hint source (with the gyro heading at this capture time).
         have_vis = true;

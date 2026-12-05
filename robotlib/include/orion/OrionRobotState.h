@@ -5,8 +5,9 @@
 //
 //   orion::OrionRobotState orion;
 //
-//   // every loop (ideally right where the gyro is sampled):
-//   orion.SetHeading(gyro.GetRotation2d(), yawRate);
+//   // every loop (ideally right where the gyro is sampled). Field-relative heading, not the
+//   // raw gyro, and only once it is known (see robotlib/README.md "Heading"):
+//   if (headingKnown) orion.SetHeading(estimator.GetEstimatedPosition().Rotation(), yawRate);
 //   orion.SetPose(poseEstimator.GetEstimatedPosition(), fieldRelativeSpeeds);
 //   orion.SetEnabled(geo::DriverStation::IsEnabled());
 //   orion.SetFmsAttached(geo::DriverStation::IsFMSAttached());
@@ -53,13 +54,16 @@ class OrionRobotState {
     }
   }
 
-  /// Publishes the field-relative gyro heading, timestamped now. Call as close as possible to
-  /// the moment the gyro was read.
+  /// Publishes the field-relative heading (WPILib blue-origin field frame, as your pose
+  /// estimator; not a raw gyro zeroed at boot), timestamped now. Call as close as possible to
+  /// the moment the gyro was read, and only once the heading is known: until then Orion uses the
+  /// plain single-tag solve.
   void SetHeading(const geo::Rotation2d& yaw, un::radians_per_second_t yawRate) {
     SetHeading(yaw, yawRate, ntc::Now());
   }
 
-  /// Publishes a heading sample taken at a known FPGA time (microseconds).
+  /// Publishes a heading sample taken at a known FPGA time (microseconds). Prefer this when the
+  /// gyro reports its sample time: while spinning, stamp error becomes heading error.
   void SetHeading(const geo::Rotation2d& yaw, un::radians_per_second_t yawRate,
                   int64_t timestampMicros) {
     double v[2] = {yaw.Radians().value(), yawRate.value()};

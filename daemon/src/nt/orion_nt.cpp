@@ -33,13 +33,19 @@ size_t HeadingBuffer::size() const {
 }
 
 std::optional<double> HeadingBuffer::at(int64_t t) const {
+  auto s = sample(t);
+  if (!s) return std::nullopt;
+  return s->yaw;
+}
+
+std::optional<HeadingSample> HeadingBuffer::sample(int64_t t) const {
   std::lock_guard lk(mu_);
   if (n_ == 0) return std::nullopt;
   auto get = [&](size_t i) -> const S& { return ring_[(head_ + ring_.size() - n_ + i) % ring_.size()]; };
   const S& newest = get(n_ - 1);
   if (t >= newest.t) {
     if (t - newest.t > 50000) return std::nullopt;   // too stale to extrapolate
-    return wrap_angle(newest.yaw + newest.rate * double(t - newest.t) * 1e-6);
+    return HeadingSample{wrap_angle(newest.yaw + newest.rate * double(t - newest.t) * 1e-6), newest.rate};
   }
   const S& oldest = get(0);
   if (t < oldest.t || newest.t - t > 1'000'000) return std::nullopt;
@@ -55,7 +61,7 @@ std::optional<double> HeadingBuffer::at(int64_t t) const {
   if (b.t - a.t > 200000) return std::nullopt;   // gap in the data
   double f = double(t - a.t) / double(b.t - a.t);
   double d = wrap_angle(b.yaw - a.yaw);
-  return wrap_angle(a.yaw + f * d);
+  return HeadingSample{wrap_angle(a.yaw + f * d), a.rate + f * (b.rate - a.rate)};
 }
 
 // ---- robot pose buffer --------------------------------------------------------------------------

@@ -19,8 +19,11 @@ import edu.wpi.first.networktables.StringPublisher;
  * <pre>{@code
  * OrionRobotState orion = new OrionRobotState();
  *
- * // every loop (ideally from the odometry thread, right when the gyro is sampled):
- * orion.setHeading(gyro.getRotation2d(), gyroYawRateRadPerSec);
+ * // every loop (ideally from the odometry thread, right when the gyro is sampled). Field-relative
+ * // heading, not the raw gyro, and only once it is known (see robotlib/README.md "Heading"):
+ * if (headingKnown) {
+ *   orion.setHeading(estimator.getEstimatedPosition().getRotation(), gyroYawRateRadPerSec);
+ * }
  * orion.setPose(poseEstimator.getEstimatedPosition(), fieldRelativeSpeeds);
  * orion.setEnabled(DriverStation.isEnabled());
  * orion.setFmsAttached(DriverStation.isFMSAttached());
@@ -74,8 +77,10 @@ public class OrionRobotState {
   }
 
   /**
-   * Publishes the field-relative gyro heading, timestamped now. Call as close as possible to the
-   * moment the gyro was read.
+   * Publishes the field-relative heading (WPILib blue-origin field frame, as your pose estimator;
+   * not a raw gyro zeroed at boot), timestamped now. Call as close as possible to the moment the
+   * gyro was read, and only once the heading is known: until then Orion uses the plain single-tag
+   * solve.
    *
    * @param yaw field-relative heading (the same convention as your pose estimator)
    * @param yawRateRadPerSec angular velocity, counter-clockwise positive
@@ -85,7 +90,8 @@ public class OrionRobotState {
   }
 
   /**
-   * Publishes a heading sample taken at a known time.
+   * Publishes a heading sample taken at a known time. Prefer this when the gyro reports its sample
+   * time: while spinning, stamp error becomes heading error.
    *
    * @param timestampMicros FPGA timestamp of the gyro sample in microseconds
    */

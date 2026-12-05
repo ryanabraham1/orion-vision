@@ -272,7 +272,11 @@ type CameraConfig = {
   pose: {
     tagSizeM: number;                     // 0.1651 for FRC 36h11
     multiTag: boolean;
-    headingConstrained: "off" | "auto" | "always";
+    headingConstrained: "off" | "auto" | "always";   // auto (default, recommended): use the robot
+                                          // heading only when the camera sees one tag. always: also
+                                          // for multi-tag frames, which then never measure heading,
+                                          // so vision cannot correct gyro drift. A heading > 30° from
+                                          // every tag's own yaw solutions is ignored for that frame.
     maxAmbiguity: number;                 // single-tag poses above this are flagged invalid
     maxTagDistanceM: number;
     // additive (pose uncertainty, docs/NT_SCHEMA.md "Uncertainty"):
@@ -378,6 +382,9 @@ type FrameResult = {
                // additive: covariance: number[3][3] — (x, y, θ) covariance exactly as published on
                // NT (stdDevs and the corr_* fields: cov = corr·σa·σb); covarianceValid: boolean — the
                // NT COVARIANCE flag (false: stdDevs are the distance heuristic, off-diagonals 0)
+               // additive: headingRejected: boolean — the robot heading was available but disagreed
+               // grossly (> 30°) with every tag's own yaw solutions, so this frame was solved
+               // without it (see headingConstrained below)
   timingsUs: { decode: number; detect: number; pose: number; total: number };
   captureServerTimeUs: number; timeSynced: boolean;   // additive: robot-time capture stamp (as on NT)
   trackingMode: "full" | "tracked" | "fallback_full";   // additive: how this frame was detected

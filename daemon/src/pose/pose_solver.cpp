@@ -332,7 +332,7 @@ bool PoseSolver::lm_refine(Pose3& P, const Vec3* obj, const double (*img)[2], co
 }
 
 void PoseSolver::solve(const TagIn* tags, int n_in, std::optional<double> heading_yaw, TagOut* out,
-                       RobotPoseOut& robot) {
+                       RobotPoseOut& robot, double heading_rate) {
   robot = RobotPoseOut{};
   const int n = std::min(n_in, kMaxTags);
   if (!model_) {
@@ -448,9 +448,29 @@ void PoseSolver::solve(const TagIn* tags, int n_in, std::optional<double> headin
   bool cov_ok = false;
   double cov[3][3] = {};
   bool multi = nu >= 2 && opt_.multi_tag;
-  bool use_heading = heading_yaw.has_value() &&
+  bool use_heading = heading_yaw.has_value() && std::isfinite(*heading_yaw) &&
                      (opt_.heading == PoseOptions::Heading::Always ||
                       (opt_.heading == PoseOptions::Heading::Auto && !multi));
+  if (use_heading && opt_.heading_gate_rad > 0) {
+    // Consistency gate: the tags must agree with the heading. Each tag alone gives two candidate
+    // robot yaws (IPPE best / alt); a right heading is near one of them for at least one tag.
+    // This catches gross errors (unseeded or flipped heading) only: a few degrees pass.
+    bool agrees = false;
+    for (int u = 0; u < nu && !agrees; ++u) {
+      const int k = used_idx[u];
+      for (int s = 0; s < 2 && !agrees; ++s) {
+        const Pose3 cand = cam_T_field_from_tag(k, s == 1);
+        if (!finite_pose(cand)) continue;
+        double pr[3];
+        planar_robot(cand, pr);
+        agrees = std::isfinite(pr[2]) && std::fabs(wrap_angle(pr[2] - *heading_yaw)) <= opt_.heading_gate_rad;
+      }
+    }
+    if (!agrees) {
+      use_heading = false;
+      robot.heading_rejected = true;
+    }
+  }
   if (use_heading) {
     // Heading-constrained: robot roll = pitch = 0, yaw from the gyro => camera rotation known.
     // Camera centre from all corner rays by linear least squares (initial value), then a
@@ -535,7 +555,10 @@ void PoseSolver::solve(const TagIn* tags, int n_in, std::optional<double> headin
         const Vec3& m = robot_to_camera_.t;
         const double gx = dCdpsi[0] - (-sp * m.x - cp * m.y);
         const double gy = dCdpsi[1] - (cp * m.x - sp * m.y);
-        const double sh2 = opt_.heading_sigma_rad * opt_.heading_sigma_rad;
+        // Gyro error plus the stamp-timing error while turning.
+        const double rate = std::isfinite(heading_rate) ? heading_rate : 0.0;
+        const double sh2 = opt_.heading_sigma_rad * opt_.heading_sigma_rad +
+                           sq(rate * std::max(0.0, opt_.heading_time_sigma_s));
         cov[0][0] = Hi[0][0] * sc + gx * gx * sh2;
         cov[0][1] = cov[1][0] = Hi[0][1] * sc + gx * gy * sh2;
         cov[1][1] = Hi[1][1] * sc + gy * gy * sh2;

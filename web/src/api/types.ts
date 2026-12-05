@@ -239,6 +239,8 @@ export type RobotPose = Transform3d & {
   tagsUsed: number;
   multiTag: boolean;
   headingConstrained?: boolean; // daemon extra
+  /** Additive: the robot heading was available but disagreed grossly with the tags, so it was not used. */
+  headingRejected?: boolean;
   ambiguity?: number; // daemon extra
   stdDevs?: [number, number, number]; // daemon extra
   /** Additive: (x, y, θ) covariance as published on NT. */
