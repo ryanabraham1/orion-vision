@@ -28,10 +28,12 @@ export function useCameras() {
   const transient = a.error instanceof ApiError && a.error.status === 0;
   const retries = useRef(0);
   useEffect(() => {
-    if (a.data) retries.current = 0;
-  }, [a.data]);
+    if (a.data && !a.error) retries.current = 0;
+  }, [a.data, a.error]);
   useEffect(() => {
-    if (!transient || a.data || a.loading || !live) return;
+    // Also when an older list is still shown: a reload after a camera appeared can fail the same
+    // way, and the change-triggered reload above fires only once per change.
+    if (!transient || a.loading || !live) return;
     const t = setTimeout(reload, Math.min(10_000, 1000 * 2 ** retries.current));
     retries.current += 1;
     return () => clearTimeout(t);

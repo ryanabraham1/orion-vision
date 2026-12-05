@@ -349,3 +349,27 @@ describe('calibration flow', () => {
     expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('Choose board');
   });
 });
+
+describe('camera list recovery', () => {
+  it('a camera that appears while the list reload fails on the network still shows up by itself', async () => {
+    let rear: MockDaemon['cams'][number] | undefined;
+    const { daemon, pump } = await setup({ hash: '#/', before: (d) => { rear = d.cams.splice(1, 1)[0]; } });
+    expect(await screen.findByRole('region', { name: 'Camera front' })).toBeInTheDocument();
+    // The next GET /cameras dies on the network (Wi-Fi blip), like a request lost in the
+    // browser's connection queue; the live stream keeps working.
+    const real = globalThis.fetch;
+    let failed = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!failed && (init?.method ?? 'GET') === 'GET' && /\/api\/v1\/cameras(\?|$)/.test(url)) {
+        failed++;
+        throw new TypeError('Failed to fetch');
+      }
+      return real(input, init);
+    }));
+    daemon.cams.splice(1, 0, rear!);
+    await pump(300); // status now lists the new camera -> reload -> network error
+    await waitFor(() => expect(failed).toBe(1));
+    expect(await screen.findByRole('region', { name: `Camera ${rear!.config.nickname}` }, { timeout: 4000 })).toBeInTheDocument();
+  });
+});
