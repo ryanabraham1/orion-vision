@@ -348,12 +348,15 @@ void App::apply_camera(const std::string& id) {
       deps.calibrations = calibs_.get();
       deps.data_dir = opt_.data_dir;
       deps.on_identity = [this](const std::string& cid, const std::string& name, const std::string& usb) {
-        if (auto c = config_->camera(cid)) {
-          c->last_device_name = name;
-          c->last_usb_path = usb;
-          std::string e;
-          if (!config_->set_camera(cid, *c, &e)) log::warn("cannot persist camera identity: {}", e);
-        }
+        // Atomic: a PUT or DELETE of this camera may run concurrently on the HTTP thread.
+        std::string e;
+        if (!config_->update_camera(cid, [&](CameraConfig& c) {
+              if (c.last_device_name == name && c.last_usb_path == usb) return false;
+              c.last_device_name = name;
+              c.last_usb_path = usb;
+              return true;
+            }, &e))
+          log::warn("cannot persist camera identity: {}", e);
       };
       deps.on_frame = [this] { events_.wake(); };
       p = std::make_shared<CameraPipeline>(id, index, std::move(deps));

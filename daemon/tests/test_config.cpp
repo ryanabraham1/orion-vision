@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <thread>
 
 #include "config/config_store.h"
 #include "core/fault_hooks.h"
@@ -385,4 +386,51 @@ TEST_CASE("config: detector quadDecimate defaults to 1.0 (tag tracking needs ful
   json j = to_json(c);
   j["detector"].erase("quadDecimate");   // older config without the key
   CHECK(camera_config_from_json(j).detector.quad_decimate == 1.0);
+}
+
+TEST_CASE("config: update_camera is atomic and never brings back a removed camera") {
+  // The pipeline persists the device identity it learns on open (capture thread) while the HTTP
+  // thread may PUT or DELETE the same camera. A camera()+set_camera() pair there lost the PUT
+  // (stale copy written back) or re-created a camera that had just been deleted.
+  std::string d = tmpdir("cfgupd");
+  ConfigStore s(d + "/config.json");
+  s.load();
+  CameraConfig c;
+  c.nickname = "n0";
+  c.source = "synthetic:field";
+  REQUIRE(s.set_camera("cam0", c));
+  int calls = 0;
+  CHECK(s.update_camera("gone", [&](CameraConfig&) { ++calls; return true; }));
+  CHECK(calls == 0);
+  CHECK_FALSE(s.camera("gone"));
+
+  std::atomic<bool> done{false};
+  std::thread identity([&] {
+    for (int i = 0; !done; ++i)
+      s.update_camera("cam0", [&](CameraConfig& x) {
+        x.last_device_name = "dev" + std::to_string(i % 7);
+        return true;
+      });
+  });
+  for (int k = 1; k <= 200; ++k) {   // the HTTP side: whole-camera writes
+    auto cur = s.camera("cam0");
+    REQUIRE(cur);
+    cur->nickname = "n" + std::to_string(k);
+    s.set_camera("cam0", *cur);
+  }
+  CHECK(s.camera("cam0")->nickname == "n200");   // no PUT was undone by an identity write
+  s.remove_camera("cam0");
+  done = true;
+  identity.join();
+  CHECK_FALSE(s.camera("cam0"));                 // and the delete stuck
+  ConfigStore s2(d + "/config.json");
+  s2.load();
+  CHECK_FALSE(s2.camera("cam0"));
+
+  // Unchanged identity: no write (the file on disk stays byte-identical).
+  REQUIRE(s.set_camera("cam1", c));
+  auto before = fs::read_file(d + "/config.json");
+  CHECK(s.update_camera("cam1", [](CameraConfig&) { return false; }));
+  CHECK(fs::read_file(d + "/config.json") == before);
+  fs::remove_tree(d);
 }

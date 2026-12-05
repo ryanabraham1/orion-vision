@@ -125,6 +125,17 @@ bool ConfigStore::remove_camera(const std::string& id, std::string* err) {
   return save_locked(err);
 }
 
+bool ConfigStore::update_camera(const std::string& id, const std::function<bool(CameraConfig&)>& fn,
+                                std::string* err) {
+  std::lock_guard lk(mu_);
+  auto it = cameras_.find(id);
+  if (it == cameras_.end()) return true;
+  CameraConfig c = it->second;
+  if (!fn(c)) return true;
+  it->second = std::move(c);
+  return save_locked(err);
+}
+
 bool ConfigStore::replace_all(const json& j, std::string* err) {
   // Validate fully before touching anything.
   if (!j.is_object() || j.value("schemaVersion", 0) != kSchemaVersion)

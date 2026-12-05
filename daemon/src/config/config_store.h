@@ -2,6 +2,7 @@
 // starts from defaults).
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -30,6 +31,11 @@ class ConfigStore {
   bool set_settings(const Settings& s, std::string* err = nullptr);
   bool set_camera(const std::string& id, const CameraConfig& c, std::string* err = nullptr);
   bool remove_camera(const std::string& id, std::string* err = nullptr);
+  /// Read-modify-write of one camera under the store lock, for background updates (the device
+  /// identity a pipeline learns when it opens) that must neither undo a concurrent set_camera nor
+  /// bring back a camera removed meanwhile. `fn` returns whether it changed anything; nothing is
+  /// written when it did not or when the camera does not exist (both return true).
+  bool update_camera(const std::string& id, const std::function<bool(CameraConfig&)>& fn, std::string* err = nullptr);
   bool replace_all(const json& whole, std::string* err = nullptr);   // import
 
   json to_json_locked_copy() const;
