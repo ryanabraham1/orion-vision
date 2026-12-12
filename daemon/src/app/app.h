@@ -19,6 +19,8 @@
 #include "nt/clock_sync.h"
 #include "nt/orion_nt.h"
 #include "nt/nt4_client.h"
+#include "objdet/model_store.h"
+#include "objdet/npu_client.h"
 #include "pipeline/calibration_service.h"
 #include "pipeline/camera_pipeline.h"
 #include "pose/field_layout.h"
@@ -77,6 +79,15 @@ class App {
   CalibrationStore& calibrations() { return *calibs_; }
   Recorder& recorder() { return *recorder_; }
   VideoExporter& exporter() { return *exporter_; }
+  // ---- object detection (docs/API.md Model, NpuStatus) ----
+  objdet::ModelStore& models() { return *models_; }
+  json models_json();
+  json model_json(const std::string& id);   // null if unknown
+  /// Camera ids whose objectDetection.model is `id`.
+  std::vector<std::string> model_users(const std::string& id);
+  /// After the model store changed: cameras reload what they use.
+  void models_changed();
+  json npu_json();
   /// Export recording `id` to MP4 (all cameras, or only `camera` when non-empty).
   bool start_export(const std::string& id, const std::string& camera, std::string& err, int& http_code);
   ClockSync& clock() { return clock_; }
@@ -130,6 +141,9 @@ class App {
  private:
   void status_loop();
   void scan_devices();
+  /// Share the NPU cores (and the CPUs for the object worker threads) between the cameras that
+  /// run object detection. Called whenever a camera's configuration changes.
+  void rebalance_objects();
   json recording_entry(const std::string& id);
 
   AppOptions opt_;
@@ -138,6 +152,8 @@ class App {
   std::unique_ptr<CalibrationStore> calibs_;
   std::unique_ptr<Recorder> recorder_;
   std::unique_ptr<VideoExporter> exporter_;
+  std::unique_ptr<objdet::ModelStore> models_;
+  objdet::NpuRuntime npu_;
   ClockSync clock_;
   std::unique_ptr<Nt4Client> nt_;
   std::unique_ptr<OrionNt> hnt_;

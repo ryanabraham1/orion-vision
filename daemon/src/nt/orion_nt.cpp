@@ -181,6 +181,23 @@ CamTopics OrionNt::camera(const std::string& nick) {
   return c;
 }
 
+ObjTopics OrionNt::object_topics(const std::string& nick) {
+  {
+    std::lock_guard lk(mu_);
+    auto it = obj_cams_.find(nick);
+    if (it != obj_cams_.end()) return it->second;
+  }
+  using nlohmann::json;
+  const std::string p = "/orion/" + nick + "/";
+  ObjTopics t;
+  t.objects = nt_.publish(p + "objects", "orion.objects.v1");
+  t.classes = nt_.publish(p + "object_classes", "string[]", json{{"retained", true}});
+  t.poses = nt_.publish(p + "object_poses", "struct:Pose3d[]");
+  std::lock_guard lk(mu_);
+  obj_cams_[nick] = t;
+  return t;
+}
+
 void OrionNt::clear_robot_buffers() {
   heading_.clear();
   robot_pose_.clear();

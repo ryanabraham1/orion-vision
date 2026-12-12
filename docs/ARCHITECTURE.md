@@ -15,6 +15,7 @@ It is optimised for the ThriftyCam (OmniVision OG02B1B, mono global shutter, 160
 | `detector/` | `orion_detect` static lib: the AprilTag detector, tests, benchmarks, synthetic dataset tools | detector agent |
 | `daemon/` | `oriond`: capture, decode, pipeline, pose, NT4 + time sync, recording, config, HTTP API | platform agent |
 | `calib/` | `orion_calib` static lib: calibration board detection + solver (OpenCV) | platform agent |
+| `npu/` | `orion-npu`: the worker process that runs object-detection models on the RK3588 NPU through Rockchip's runtime (plain C, glibc), its protocol header and the mock runtime for tests. The rest of object detection is in `daemon/src/objdet/` | platform agent |
 | `web/` | Dashboard SPA (Vite + React + TypeScript), built to `web/dist`, embedded into `oriond` | assigned in phase 2 |
 | `robotlib/` | `orionlib` robot-side C++ library (header-only, WPILib C++) — the primary robot API | orchestrator |
 | `java/` | Java port of `orionlib` | orchestrator |
@@ -86,6 +87,24 @@ latest-value slot; if a consumer is slow, older frames are dropped and counted.
   camera→tag transforms, and suggested standard deviations.
 * **Publish**: one atomic NT4 value per frame (see `docs/NT_SCHEMA.md`), timestamped with the
   capture time in the server's time base, flushed immediately.
+
+### Object detection (`daemon/src/objdet/`, `npu/`)
+
+Optional, per camera, beside the tag pipeline and never in its way (`docs/OBJECT_DETECTION.md`):
+
+```
+ capture thread ─► latest-frame slot (filled only when a worker waits) ─► object worker thread  [A55, or a free A76 pair]
+                                                                            letterbox into shared memory
+                                                                            orion-npu process ─ librknnrt.so ─ NPU core
+                                                                            decode + NMS ─► tracks ─► 3D solve ─► NT4 + SSE
+```
+
+One worker thread and one `orion-npu` process per NPU core in use; the three cores are divided
+between the cameras that have detection enabled. `oriond` stays a static musl binary: the vendor
+runtime (a glibc library) lives in the worker process, which is a separate glibc build
+(`scripts/package.sh`). Results are published in capture order as `orion.objects.v1`
+(`docs/NT_SCHEMA.md`); `orionlib` and the Java library decode them, redo the 3D solve and keep a
+field-frame object map.
 
 ### Time synchronisation (pose accuracy depends on this)
 

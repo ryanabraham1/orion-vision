@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOARD=""; TAG=""; TARBALL=""; WORK="$PWD/build/image-work"; OUT="$PWD/build/image-out"
 CACHE="${ORION_IMAGE_CACHE:-$HOME/.cache/orion-image}"; GIT_SHA="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)"
-GROW_MB=192; HEADROOM_MB=256; XZ_LEVEL=6
+GROW_MB=192; HEADROOM_MB=256; XZ_LEVEL=6; RKNN_FLAG=""
 MAX_ASSET=$((2 * 1024 * 1024 * 1024 - 1))     # GitHub release assets must be smaller than 2 GiB
 
 while [ $# -gt 0 ]; do
@@ -24,6 +24,7 @@ while [ $# -gt 0 ]; do
     --out) OUT="$2"; shift ;;           --cache) CACHE="$2"; shift ;;
     --git-sha) GIT_SHA="$2"; shift ;;   --grow-mb) GROW_MB="$2"; shift ;;
     --headroom-mb) HEADROOM_MB="$2"; shift ;;   --xz-level) XZ_LEVEL="$2"; shift ;;
+    --with-rknn-runtime) RKNN_FLAG="--with-rknn-runtime" ;;   # see customize.sh
     -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -144,7 +145,7 @@ BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 inchroot() { chroot "$MNT" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"; }
 customize() {
   inchroot /bin/bash /root/.orion-image-build/customize.sh --tarball /root/.orion-image-build/release.tar.gz --generalize \
-    --image-version "$TAG" --board "$BOARD" --base-image "$FILE" --base-sha256 "$SHA" --git-sha "$GIT_SHA" --build-date "$BUILD_DATE"
+    --image-version "$TAG" --board "$BOARD" --base-image "$FILE" --base-sha256 "$SHA" --git-sha "$GIT_SHA" --build-date "$BUILD_DATE" $RKNN_FLAG
 }
 snapshot() {  # state that customize.sh writes, to prove a second run changes nothing
   inchroot /bin/sh -c 'cd / && sha256sum etc/fstab boot/armbianEnv.txt etc/hostname etc/hosts etc/netplan/*.yaml etc/ssh/sshd_config.d/*.conf etc/systemd/journald.conf.d/*.conf etc/systemd/resolved.conf.d/*.conf etc/modprobe.d/orion-no-radio.conf etc/avahi/services/orion.service etc/systemd/system/orion*.service etc/systemd/system/orion-performance.service.d/*.conf etc/systemd/system/systemd-networkd-wait-online.service.d/*.conf etc/systemd/system/ssh.service.d/*.conf etc/default/cpufrequtils usr/local/sbin/orion-set-ip etc/update-motd.d/05-orion opt/orion/bin/* etc/udev/rules.d/99-orion.rules; ls -l etc/systemd/system/*.wants etc/systemd/system/default.target | grep -v " total "; grep "^orion:" etc/passwd etc/group; ls etc/cron.d'

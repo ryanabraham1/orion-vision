@@ -9,8 +9,8 @@ without a file extension); unknown `/api/` paths are a JSON 404.
 Status codes used besides 200/202/204: 400 invalid input (`bad_json`, `invalid`, …), 403
 forbidden (builtin layouts, reboot without permission), 404, 409 conflict (state does not allow
 it: already recording, board not visible, layout in use, duplicate nickname, …), 413 body too
-large (JSON bodies ≤ 1 MB, uploads ≤ 64 MB), 502 `control_write_failed` (the camera driver
-rejected a control write), 503 `busy` (too many concurrent streams, max 32), 507 `storage` (the
+large (JSON bodies ≤ 1 MB, uploads ≤ 64 MB, a configuration import ≤ 256 MB), 502
+`control_write_failed` (the camera driver rejected a control write), 503 `busy` (too many concurrent streams, max 32), 507 `storage` (the
 change was **applied but could not be saved** — disk full or read-only — or the disk is below the
 recording reserve). Fields marked *additive* below were added by the daemon after the first
 version of this contract; clients must ignore fields they do not know.
@@ -25,6 +25,7 @@ If the daemon needs to change this contract it must update this file in the same
 |---|---|---|
 | `status` | 4 Hz | the same object as `GET /status` |
 | `frame` | ≤ `Settings.network.sseFrameHz` per camera (default 10 Hz; latest wins, decimated from the real rate) | `FrameResult` |
+| `objects` | additive: ≤ `Settings.network.sseFrameHz` per camera with object detection enabled (latest wins) | `ObjectsResult` |
 | `calibration` | on change | `CalibrationSession` |
 | `recording` | on change + 1 Hz while recording | `RecordingState` |
 | `log` | as they happen | `{ "tsMs": number, "level": "debug"|"info"|"warn"|"error", "msg": string }` |
@@ -83,6 +84,22 @@ type Status = {
   cameras: CameraStatus[];
   recording: RecordingState;
   network: NetworkStatus;     // additive: bandwidth use and the budget in force (see Settings.network)
+  npu: NpuStatus;             // additive: neural processing unit (object detection, docs/OBJECT_DETECTION.md)
+};
+
+// additive. Object detection needs three things: the worker program (orion-npu), Rockchip's runtime
+// library (librknnrt.so) and the kernel's NPU device. `available` is true when all three were found;
+// it does not prove a model loads (see ObjectDetectionStatus).
+type NpuStatus = {
+  available: boolean;
+  reason: string | null;        // why not, e.g. "librknnrt.so not found (looked in /opt/orion/lib, /usr/lib)"
+  worker: string | null;        // path of orion-npu
+  library: string | null;       // path of the runtime library
+  runtime: string | null;       // runtime (API) version, known once a model was loaded, e.g. "2.3.2"
+  driver: string | null;        // kernel driver version, known once a model was loaded, e.g. "0.9.8"
+  cores: number;                // NPU cores (3 on an RK3588)
+  loadPercent: number[] | null; // per-core load from the kernel, null when it cannot be read
+  mock: boolean;                // true: a test runtime, not a real NPU (development machines, CI)
 };
 
 // additive. Rates are bytes actually written to sockets, averaged over the last `windowS` seconds,
@@ -148,6 +165,34 @@ type CameraStatus = {
   tracking: TrackingStatus;   // additive: temporal tag tracking (see CameraConfig.tracking)
   poseModel: PoseModel | null;   // additive: the camera model + tag size the pose solver uses for the
                               // current mode; null when it is not calibrated (no per-tag poses then)
+  objectDetection: ObjectDetectionStatus;   // additive
+};
+
+// additive. Object detection on this camera (CameraConfig.objectDetection).
+type ObjectDetectionStatus = {
+  state: "off"             // not enabled
+       | "unavailable"     // enabled, but there is no usable NPU (Status.npu.reason) or no model selected
+       | "starting"        // workers are loading the model
+       | "running"
+       | "error";          // the model could not be loaded or the workers keep failing (`error`)
+  error: string | null;
+  model: string | null;                    // Model.id in use
+  layout: "yolov5" | "yolov8" | null;      // output layout found in the model ("yolov8" also covers YOLO11)
+  inputWidth: number | null; inputHeight: number | null;   // model input, read from the model
+  quantized: boolean | null;
+  numClasses: number | null;               // classes the model's outputs have
+  input: "color" | "gray" | null;          // what is fed to the model (CameraConfig.objectDetection.color resolved)
+  workers: number;                         // model instances running
+  cores: number[];                         // NPU core of each
+  fps: number;                             // results per second
+  objects: number;                         // objects in the latest result
+  preprocessMs: number; inferenceMs: number; postprocessMs: number;   // medians
+  latencyMs: number; latencyP99Ms: number; // capture → publish
+  counters: { results: number;             // results published
+              stale: number;               // results dropped because a newer one was already published
+              errors: number;              // failed inferences
+              restarts: number };          // worker processes restarted
+  warnings: string[];                      // e.g. "model has 2 classes but 3 labels were given"
 };
 
 // Projecting TagObservation.cameraToTag with this model reproduces the daemon's own reprojection
@@ -349,6 +394,23 @@ type CameraConfig = {
     mapTrusted: boolean;                  // default false
     trustedFullScanInterval: number;      // 1..10000 (default 30) frames between safety full scans while trusted
   };
+  objectDetection: ObjectDetectionConfig;   // additive
+};
+
+// additive. Object detection on the NPU, beside the AprilTag pipeline (docs/OBJECT_DETECTION.md).
+// Applied live; changing `model` or `parallelism` (or uploading a new file for the model in use)
+// reloads the workers. PUT with a `model` that does not exist is 400 `invalid`.
+type ObjectDetectionConfig = {
+  enabled: boolean;                     // default false
+  model: string;                        // Model.id; "" = none
+  confidence: number;                   // 0.01..1 (default 0.5) minimum score
+  nms: number;                          // 0..1 (default 0.45) IoU above which the weaker box of a class is dropped
+  maxDetections: number;                // 1..64 (default 20)
+  maxFps: number;                       // 0..1000 (default 0 = every frame the NPU can take)
+  parallelism: number;                  // 0..3 (default 0 = auto) model instances, one per NPU core
+  color: "auto" | "color" | "gray";     // default "auto": colour if the camera mode has colour
+  classes: number[];                    // class ids to keep; [] = all
+  solve: "auto" | "ground" | "size" | "off";   // default "auto": how the 3D position is solved
 };
 
 type Camera = { id: string; status: CameraStatus; config: CameraConfig;
@@ -405,6 +467,50 @@ type FrameResult = {
     trusted: boolean;                     // this frame ran map-trusted (scan bands skipped)
     breakReason: "none" | "unhinted_tag" | "hint_wrong" | "no_hints";   // trust dropped on this frame
   };
+};
+
+// additive. SSE `objects` event: the latest object-detection result of a camera.
+type ObjectsResult = {
+  camera: string;
+  seq: number;                  // camera frame sequence the result belongs to
+  captureUs: number;            // local monotonic clock
+  captureServerUs: number; timeSynced: boolean;
+  width: number; height: number;          // of the camera image the boxes refer to
+  inferenceMs: number; latencyMs: number; // NPU time; capture → publish
+  calibrated: boolean;
+  objects: {
+    classId: number;
+    label: string;                        // Model.labels[classId], or "class N"
+    confidence: number;
+    trackId: number; ageFrames: number;
+    box: [number, number, number, number];   // x1, y1, x2, y2 in image pixels
+    clipped: boolean;                     // the box touches the image border
+    yawDeg: number | null;                // bearing of the box centre in the camera frame, positive = left
+    elevationDeg: number | null;          // positive = up; both null when not calibrated
+    robot: [number, number, number] | null;   // robot → object, metres (robot frame); null = no position
+    distanceM: number | null;             // camera → object
+    rangeStdM: number | null;
+    method: "fused" | "ground" | "size" | "floor" | null;   // how the position was solved
+    field: [number, number, number] | null;   // field position, only while the robot publishes its pose
+  }[];
+};
+
+// additive. An object-detection model (docs/OBJECT_DETECTION.md).
+type Model = {
+  id: string;                   // [A-Za-z0-9._-]{1,64}; the file is <data>/models/<id>.rknn
+  name: string;                 // display name (default: the id)
+  family: "rknn";
+  version: "yolov5" | "yolov8" | "yolo11";
+  width: number; height: number;          // model input as declared at upload (0 = unknown); the size
+                                          // actually used is read from the model (ObjectDetectionStatus)
+  labels: string[];             // index = class id
+  classes: {                    // one per label: real-world size for the 3D position, all optional
+    widthM: number | null;      // 0..10
+    heightM: number | null;
+    centerHeightM: number | null;   // centre above the floor when lying on it; null = heightM / 2
+  }[];
+  sizeBytes: number;
+  usedBy: string[];             // camera ids whose objectDetection.model is this model
 };
 
 type Settings = {
@@ -517,8 +623,9 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 * `GET /logs?limit=500` → `{ lines: LogLine[] }` (each line also carries an additive `seq`)
 * `POST /system/restart` → 202 (restarts the daemon process)
 * `POST /system/reboot` → 202 (reboots the device; 403 if not permitted)
-* `GET /system/export` → `application/zip` of the whole config (settings, cameras, calibrations, layouts)
-* `POST /system/import` (zip body) → 200
+* `GET /system/export` → `application/zip` of the whole config (settings, cameras, calibrations, layouts,
+  object-detection models as `models/<id>.rknn` + `models/<id>.json`)
+* `POST /system/import` (zip body, ≤ 256 MB: it may carry several models) → 200
 
 ### Cameras
 * `GET /cameras` → `Camera[]` (configured cameras + any newly detected, unconfigured devices with `config.enabled = false`)
@@ -548,6 +655,23 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 * `GET /fields/{name}` → `FieldLayout`
 * `PUT /fields/{name}` (WPILib `AprilTagFieldLayout` JSON) → `FieldLayout`
 * `DELETE /fields/{name}` → 204 (403 for builtin)
+
+### Object detection models (additive)
+* `GET /models` → `Model[]`
+* `POST /models?filename=<name>.rknn[&name=…][&version=yolov5|yolov8|yolo11][&labels=a,b,c][&width=640&height=640]`
+  with the `.rknn` file as the body (`application/octet-stream`, ≤ 64 MB) → 201 `Model`. `filename` is
+  required; version, input size and labels are taken from it when it follows a PhotonVision convention
+  (`name-640-640-yolov8n.rknn`, `name-RKNN-YOLOV8-640x640-label1_label2<digits>.rknn`), and query parameters
+  override them. With neither, the version is read from the model's output tensors (`yolov8` for the layout
+  YOLOv8 and YOLO11 share). The id is the file name without the convention's fields, characters outside
+  `[A-Za-z0-9._-]` replaced by `_`. 400 `invalid` if the file is not an RKNN model, was converted for a chip
+  other than the RK3588, has outputs that are none of the supported layouts, or a parameter is malformed;
+  409 `conflict` if a model with that id exists (`&replace=1` overwrites it and keeps the sizes of classes
+  whose label stays); 413 `too_large` above 64 MB; 507 on a write failure.
+* `PUT /models/{id}` (partial `{ name?, version?, labels?, classes? }`) → `Model`. Cameras using the model
+  reload it.
+* `DELETE /models/{id}` → 204 (409 `in_use` while a camera has it selected, 404)
+* `GET /models/{id}/file` → the `.rknn` file (`application/octet-stream`, download)
 
 ### Recording
 * `GET /recording` → `RecordingState`

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { LiveStore, type LiveState } from './live';
 import { useNow } from '../lib/hooks';
-import type { FrameResult } from '../api/types';
+import type { FrameResult, ObjectsResult } from '../api/types';
 
 const Ctx = createContext<LiveStore | null>(null);
 
@@ -54,6 +54,41 @@ export function useThrottledFrame(camera: string | undefined, hz = 5): FrameResu
       pending = cur;
       flush();
     }
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [store, camera, hz]);
+  return held && held.camera === camera ? held : undefined;
+}
+
+/**
+ * Latest object-detection result of a camera, re-rendered at most `hz` times per second. Becomes undefined when the
+ * store drops the result (detection turned off, nothing new for a few seconds).
+ */
+export function useThrottledObjects(camera: string | undefined, hz = 5): ObjectsResult | undefined {
+  const store = useLiveStore();
+  const [held, setHeld] = useState<ObjectsResult | undefined>(() => (camera ? store.getObjects(camera) : undefined));
+  useEffect(() => {
+    if (!camera) return;
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let pending: ObjectsResult | undefined;
+    const flush = () => {
+      timer = null;
+      last = performance.now();
+      setHeld(pending);
+    };
+    const off = store.onObjects(camera, (r) => {
+      pending = r;
+      const since = performance.now() - last;
+      if (r === undefined || since >= 1000 / hz) {
+        if (timer) clearTimeout(timer);
+        flush(); // a dropped result clears the list at once
+      } else if (!timer) timer = setTimeout(flush, 1000 / hz - since);
+    });
+    pending = store.getObjects(camera);
+    flush();
     return () => {
       off();
       if (timer) clearTimeout(timer);

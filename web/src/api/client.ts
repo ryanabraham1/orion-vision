@@ -9,6 +9,9 @@ import type {
   FieldLayout,
   LogLine,
   ExportState,
+  Model,
+  ModelClass,
+  ModelVersion,
   Recording,
   RecordingMeta,
   RecordingState,
@@ -61,28 +64,34 @@ export function qs(query?: Opts['query']): string {
   return s ? `?${s}` : '';
 }
 
-async function readError(res: Response): Promise<ApiError> {
-  let code = 'http_' + res.status;
-  let message = res.statusText || `HTTP ${res.status}`;
-  try {
-    const text = await res.text();
-    if (text) {
-      try {
-        const j = JSON.parse(text) as { error?: { code?: string; message?: string } };
-        if (j.error) {
-          code = j.error.code ?? code;
-          message = j.error.message ?? message;
-        } else {
-          message = text.slice(0, 200);
-        }
-      } catch {
+/** The daemon's `{ error: { code, message } }` body as an ApiError; any other body is shown as text. */
+function errorFrom(status: number, statusText: string, text: string): ApiError {
+  let code = 'http_' + status;
+  let message = statusText || `HTTP ${status}`;
+  if (text) {
+    try {
+      const j = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      if (j.error) {
+        code = j.error.code ?? code;
+        message = j.error.message ?? message;
+      } else {
         message = text.slice(0, 200);
       }
+    } catch {
+      message = text.slice(0, 200);
     }
+  }
+  return new ApiError(status, code, message);
+}
+
+async function readError(res: Response): Promise<ApiError> {
+  let text = '';
+  try {
+    text = await res.text();
   } catch {
     /* body unreadable: keep the status text */
   }
-  return new ApiError(res.status, code, message);
+  return errorFrom(res.status, res.statusText, text);
 }
 
 /** Core request. Resolves with the parsed JSON (undefined for 204/empty). Never throws anything but ApiError / AbortError. */
@@ -139,6 +148,90 @@ const enc = encodeURIComponent;
 
 type Sig = { signal?: AbortSignal };
 
+export type UploadOpts = Sig & {
+  /** Fraction of the body sent so far, 0..1. Not called when the browser cannot tell. */
+  onProgress?: (fraction: number) => void;
+  timeoutMs?: number;
+};
+
+/**
+ * POST a file as the raw request body (`application/octet-stream`). Uses XMLHttpRequest because `fetch` cannot report
+ * upload progress, and a 64 MB model over a robot radio takes a while. Rejects with ApiError / AbortError like `request`.
+ */
+export function uploadRaw<T>(path: string, body: Blob, query: Opts['query'], opts: UploadOpts = {}): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? 600_000;
+  if (typeof XMLHttpRequest === 'undefined') return request<T>(path, { method: 'POST', raw: body, query, signal: opts.signal, timeoutMs });
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    const done = () => opts.signal?.removeEventListener('abort', onAbort);
+    xhr.open('POST', API_BASE + path + qs(query));
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.timeout = timeoutMs;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) opts.onProgress?.(Math.min(1, e.loaded / e.total));
+    };
+    xhr.onload = () => {
+      done();
+      const text = typeof xhr.responseText === 'string' ? xhr.responseText : '';
+      if (xhr.status < 200 || xhr.status >= 300) return reject(errorFrom(xhr.status, xhr.statusText, text));
+      if (!text) return resolve(undefined as T);
+      try {
+        resolve(JSON.parse(text) as T);
+      } catch {
+        reject(new ApiError(xhr.status, 'bad_response', 'The coprocessor sent an unreadable response'));
+      }
+    };
+    xhr.onerror = () => {
+      done();
+      reject(new ApiError(0, 'network', 'Cannot reach the coprocessor'));
+    };
+    xhr.ontimeout = () => {
+      done();
+      reject(new ApiError(0, 'timeout', 'The coprocessor did not respond in time'));
+    };
+    xhr.onabort = () => {
+      done();
+      reject(new DOMException('The upload was cancelled', 'AbortError'));
+    };
+    opts.signal?.addEventListener('abort', onAbort);
+    if (opts.signal?.aborted) {
+      done();
+      return reject(new DOMException('The upload was cancelled', 'AbortError'));
+    }
+    xhr.send(body);
+  });
+}
+
+/** What `POST /models` takes beside the file. Version, labels and size the daemon reads from a PhotonVision file name; anything given here overrides it. */
+export type ModelUpload = {
+  file: Blob;
+  /** `<name>.rknn`; the model id is derived from it by the daemon. */
+  filename: string;
+  name?: string;
+  version?: ModelVersion;
+  labels?: string[];
+  width?: number;
+  height?: number;
+  /** Overwrite a model with the same id (otherwise 409 `conflict`). */
+  replace?: boolean;
+};
+
+export function modelUploadQuery(u: Omit<ModelUpload, 'file'>): Record<string, string | number | undefined> {
+  return {
+    filename: u.filename,
+    name: u.name?.trim() || undefined,
+    version: u.version,
+    labels: u.labels && u.labels.length ? u.labels.join(',') : undefined,
+    width: u.width && u.width > 0 ? u.width : undefined,
+    height: u.height && u.height > 0 ? u.height : undefined,
+    replace: u.replace ? 1 : undefined,
+  };
+}
+
+export type ModelPatch = { name?: string; version?: ModelVersion; labels?: string[]; classes?: ModelClass[] };
+
 export const api = {
   status: (o?: Sig) => request<Status>('/status', o),
   settings: (o?: Sig) => request<Settings>('/settings', o),
@@ -183,6 +276,11 @@ export const api = {
     request<FieldLayout>(`/fields/${enc(name)}`, { method: 'PUT', body: json, timeoutMs: 30_000 }),
   deleteField: (name: string) => request<void>(`/fields/${enc(name)}`, { method: 'DELETE' }),
 
+  models: (o?: Sig) => request<Model[]>('/models', o),
+  uploadModel: ({ file, ...meta }: ModelUpload, o?: UploadOpts) => uploadRaw<Model>('/models', file, modelUploadQuery(meta), o),
+  saveModel: (id: string, patch: ModelPatch) => request<Model>(`/models/${enc(id)}`, { method: 'PUT', body: patch, timeoutMs: 20_000 }),
+  deleteModel: (id: string) => request<void>(`/models/${enc(id)}`, { method: 'DELETE', timeoutMs: 20_000 }),
+
   recording: (o?: Sig) => request<RecordingState>('/recording', o),
   startRecording: (label?: string, cameras?: string[]) =>
     request<RecordingState>('/recording/start', { method: 'POST', body: { label: label || undefined, cameras: cameras?.length ? cameras : undefined } }),
@@ -203,6 +301,7 @@ export const urls = {
   snapshot: (id: string, full = false) => `${API_BASE}/cameras/${enc(id)}/snapshot.jpg${full ? '?full=1' : ''}`,
   boardSvg: (b: CalibrationBoard) => `${API_BASE}/calibration/board.svg${qs(boardParams(b))}`,
   exportConfig: () => `${API_BASE}/system/export`,
+  modelFile: (id: string) => `${API_BASE}/models/${enc(id)}/file`,
   recordingDownload: (id: string) => `${API_BASE}/recordings/${enc(id)}/download`,
   recordingFile: (id: string, file: string) => `${API_BASE}/recordings/${enc(id)}/files/${enc(file)}`,
 };

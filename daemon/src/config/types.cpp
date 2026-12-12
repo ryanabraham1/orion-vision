@@ -194,6 +194,19 @@ json to_json(const TrackingCfg& t) {
           {"trustedFullScanInterval", t.trusted_full_scan_interval}};
 }
 
+json to_json(const ObjectDetectionCfg& o) {
+  return {{"enabled", o.enabled},
+          {"model", o.model},
+          {"confidence", o.confidence},
+          {"nms", o.nms},
+          {"maxDetections", o.max_detections},
+          {"maxFps", o.max_fps},
+          {"parallelism", o.parallelism},
+          {"color", o.color},
+          {"classes", o.classes},
+          {"solve", o.solve}};
+}
+
 json to_json(const CameraConfig& c) {
   json controls = json::object();
   for (const auto& [k, v] : c.controls) controls[k] = v;
@@ -225,6 +238,7 @@ json to_json(const CameraConfig& c) {
        {{"maxFps", c.stream.max_fps}, {"scale", c.stream.scale}, {"quality", c.stream.quality},
         {"overlay", c.stream.overlay}, {"preset", c.stream.preset}}},
       {"tracking", to_json(c.tracking)},
+      {"objectDetection", to_json(c.object_detection)},
   };
 }
 
@@ -330,6 +344,28 @@ CameraConfig camera_config_from_json(const json& j) {
     o.map_trusted = boolean(*t, "mapTrusted", o.map_trusted, ctx);
     o.trusted_full_scan_interval =
         integer(*t, "trustedFullScanInterval", o.trusted_full_scan_interval, 1, 10000, ctx);
+  }
+  // Configs saved before object detection existed have no "objectDetection": it is off.
+  if (const json* od = get(j, "objectDetection")) {
+    require_object(*od, "objectDetection.");
+    const std::string ctx = "objectDetection.";
+    auto& o = c.object_detection;
+    o.enabled = boolean(*od, "enabled", o.enabled, ctx);
+    o.model = str(*od, "model", o.model, 64, ctx);
+    for (unsigned char ch : o.model)
+      if (!(std::isalnum(ch) || ch == '.' || ch == '_' || ch == '-')) bad("objectDetection.model", "is not a model id");
+    o.confidence = num(*od, "confidence", o.confidence, 0.01, 1, ctx);
+    o.nms = num(*od, "nms", o.nms, 0, 1, ctx);
+    o.max_detections = integer(*od, "maxDetections", o.max_detections, 1, 64, ctx);
+    o.max_fps = num(*od, "maxFps", o.max_fps, 0, 1000, ctx);
+    o.parallelism = integer(*od, "parallelism", o.parallelism, 0, 3, ctx);
+    o.color = str(*od, "color", o.color, 8, ctx);
+    if (o.color != "auto" && o.color != "color" && o.color != "gray")
+      bad("objectDetection.color", "must be auto, color or gray");
+    if (get(*od, "classes")) o.classes = int_list(*od, "classes", 0, 65535, 1024, ctx);
+    o.solve = str(*od, "solve", o.solve, 8, ctx);
+    if (o.solve != "auto" && o.solve != "ground" && o.solve != "size" && o.solve != "off")
+      bad("objectDetection.solve", "must be auto, ground, size or off");
   }
   return c;
 }

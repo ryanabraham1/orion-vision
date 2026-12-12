@@ -1,6 +1,6 @@
 import { openEventStream, type StreamInfo } from '../api/events';
 import { api, urls } from '../api/client';
-import type { CalibrationSession, FrameResult, LogLine, RecordingState, ServerEvent, Status } from '../api/types';
+import type { CalibrationSession, FrameResult, LogLine, ObjectsResult, RecordingState, ServerEvent, Status } from '../api/types';
 
 export type LiveState = {
   connection: StreamInfo & { everLive: boolean; retryAt: number | null };
@@ -15,6 +15,9 @@ export type LiveState = {
 };
 
 const MAX_LOGS = 1000;
+
+/** An `objects` result older than this is no longer "what the camera sees": it is dropped (the daemon sends up to 10 a second). */
+export const OBJECTS_STALE_MS = 3000;
 
 /**
  * Client-side mirror of the daemon's live data. `frame` events (up to 30 Hz per camera) are kept
@@ -35,6 +38,8 @@ export class LiveStore {
   private frames = new Map<string, FrameResult>();
   private frameListeners = new Map<string, Set<(f: FrameResult) => void>>();
   private anyFrameListeners = new Set<(f: FrameResult) => void>();
+  private objects = new Map<string, { result: ObjectsResult; at: number }>();
+  private objectListeners = new Map<string, Set<(r: ObjectsResult | undefined) => void>>();
   private stopStream: (() => void) | null = null;
   private reconnect: (() => void) | null = null;
 
@@ -70,6 +75,38 @@ export class LiveStore {
   onAnyFrame(cb: (f: FrameResult) => void): () => void {
     this.anyFrameListeners.add(cb);
     return () => this.anyFrameListeners.delete(cb);
+  }
+
+  /** Latest object-detection result of a camera; undefined when there is none, it is stale, or detection is off. */
+  getObjects(camera: string): ObjectsResult | undefined {
+    const e = this.objects.get(camera);
+    return e && Date.now() - e.at <= OBJECTS_STALE_MS ? e.result : undefined;
+  }
+
+  /** Called with every new result, and with `undefined` when the held one is dropped (detection turned off, or no result for a few seconds). */
+  onObjects(camera: string, cb: (r: ObjectsResult | undefined) => void): () => void {
+    let set = this.objectListeners.get(camera);
+    if (!set) this.objectListeners.set(camera, (set = new Set()));
+    set.add(cb);
+    return () => set.delete(cb);
+  }
+
+  private dropObjects(camera: string) {
+    if (!this.objects.delete(camera)) return;
+    this.objectListeners.get(camera)?.forEach((cb) => cb(undefined));
+  }
+
+  /**
+   * Runs on every `status` (4 Hz): a result is dropped when its camera is gone, its object detection is off, unavailable
+   * or failed (or the daemon no longer reports it), or nothing newer arrived for OBJECTS_STALE_MS.
+   */
+  private pruneObjects(status: Status, now: number) {
+    for (const [camera, e] of [...this.objects]) {
+      const od = status.cameras.find((c) => c.id === camera)?.objectDetection;
+      // off, unavailable and error publish nothing; "starting" (a reload) keeps the last result until it goes stale
+      const silent = !od || od.state === 'off' || od.state === 'unavailable' || od.state === 'error';
+      if (silent || now - e.at > OBJECTS_STALE_MS) this.dropObjects(camera);
+    }
   }
 
   start() {
@@ -121,6 +158,7 @@ export class LiveStore {
       case 'status': {
         // `status` carries the recording state too (4 Hz), so it keeps `recording` fresh as well.
         const at = Date.now();
+        this.pruneObjects(e.data, at);
         this.set({ status: e.data, recording: e.data.recording, recordingAt: at, lastUpdateAt: at });
         break;
       }
@@ -140,6 +178,12 @@ export class LiveStore {
         this.frames.set(e.data.camera, e.data);
         this.frameListeners.get(e.data.camera)?.forEach((cb) => cb(e.data));
         this.anyFrameListeners.forEach((cb) => cb(e.data));
+        break;
+      }
+      case 'objects': {
+        if (!e.data || typeof e.data.camera !== 'string' || !Array.isArray(e.data.objects)) break; // not a result: ignore
+        this.objects.set(e.data.camera, { result: e.data, at: Date.now() });
+        this.objectListeners.get(e.data.camera)?.forEach((cb) => cb(e.data));
         break;
       }
     }

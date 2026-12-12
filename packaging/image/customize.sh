@@ -17,11 +17,15 @@
 #   --hostname NAME     default: orion
 #   --user NAME --password PW   default login: orion / orion
 #   --generalize        image build mode: remove SSH host keys, machine-id, logs, caches, apt lists
+#   --with-rknn-runtime image build mode: put Rockchip's NPU runtime library (librknnrt.so, their
+#                       licence) in the image. Without it an image carries it only if the release
+#                       tarball does; a by-hand install downloads it either way (install.sh).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARBALL=""; RELDIR=""; IMAGE_VERSION=""; BOARD="unknown"; BASE_IMAGE="unknown"; BASE_SHA="unknown"
 GIT_SHA="unknown"; BUILD_DATE=""; HOSTNAME_NEW="orion"; USER_NEW="orion"; PASS_NEW="orion"; GENERALIZE=0
+WITH_RKNN=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,7 +41,8 @@ while [ $# -gt 0 ]; do
     --user) USER_NEW="$2"; shift ;;
     --password) PASS_NEW="$2"; shift ;;
     --generalize) GENERALIZE=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --with-rknn-runtime) WITH_RKNN=1 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "customize.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -99,6 +104,9 @@ done
 
 # ---------------------------------------------------------------------------------------------
 log "3/9 install Orion (release install.sh)"
+# An image that is handed out carries Rockchip's runtime library only when asked to.
+RKNN_FETCH=1
+[ "$GENERALIZE" = 1 ] && [ "$WITH_RKNN" = 0 ] && RKNN_FETCH=0
 if [ "$OFFLINE" = 1 ]; then
   # install.sh was written for a live system: it stops/enables/starts units and reloads udev.
   # In a chroot there is no systemd to talk to, so run it with shims that turn those into
@@ -123,9 +131,9 @@ exec /usr/bin/systemctl $args
 SH
   printf '#!/bin/sh\nexit 0\n' > "$SHIM/udevadm"
   chmod +x "$SHIM/systemctl" "$SHIM/udevadm"
-  PATH="$SHIM:$PATH" bash "$RELDIR/install.sh"
+  PATH="$SHIM:$PATH" ORION_FETCH_RKNN_RUNTIME="$RKNN_FETCH" bash "$RELDIR/install.sh"
 else
-  bash "$RELDIR/install.sh"
+  ORION_FETCH_RKNN_RUNTIME="$RKNN_FETCH" bash "$RELDIR/install.sh"
 fi
 [ -x /opt/orion/bin/oriond ] || { echo "install.sh did not produce /opt/orion/bin/oriond" >&2; exit 1; }
 install -d /var/lib/orion

@@ -11,10 +11,14 @@ from pinned release tarballs by `scripts/bootstrap-deps.sh` and linked staticall
 | miniz | 3.0.0 (single-file release; `MZ_VERSION` reports the zlib-compatible "11.0.2") | MIT | `third_party/miniz/` | config export / import zips (`/system/export`, `/system/import`, in memory); recording downloads use our own streaming store-only writer in `src/http/http_server.cpp` |
 | doctest | 2.4.11 | MIT | `third_party/doctest/` | unit tests only (not linked into `oriond`) |
 | OpenCV (core, imgproc, calib3d; objdetect via `calib/`) | 4.12.0 | Apache-2.0 | `.deps/src/opencv-4.12.0`, static | calibration solve, undistortion helpers, preview resize |
-| libjpeg-turbo (TurboJPEG API) | 3.1.0 | BSD-3-Clause / IJG / zlib | `.deps/src/libjpeg-turbo-3.1.0`, static | MJPEG decode (DC-scaled and full), preview and recording JPEG encode |
+| libjpeg-turbo (TurboJPEG API; libjpeg API in `src/objdet/preprocess.cpp`) | 3.1.0 | BSD-3-Clause / IJG / zlib | `.deps/src/libjpeg-turbo-3.1.0`, static | MJPEG decode (DC-scaled and full), preview and recording JPEG encode, reduced-size colour decode for object detection |
 
 The AprilTag detector (`detector/`, see its own notes) and the calibration library (`calib/`,
 see `calib/THIRD_PARTY.md`) are first-party components of this repository.
+
+Object detection (`src/objdet/`) is first-party code. The neural network runs in Rockchip's
+closed-source runtime inside the separate `orion-npu` process; `oriond` neither links nor loads
+it (see `npu/THIRD_PARTY.md`).
 
 Field layouts in `resources/fields/` are the FRC AprilTag field layouts in the WPILib JSON
 format (as distributed with WPILib `apriltag`, BSD-3-Clause).

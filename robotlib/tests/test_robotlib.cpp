@@ -7,8 +7,15 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <numbers>
+#include <sstream>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 
@@ -327,11 +334,861 @@ static void TestNetworkTables() {
   ntc::NetworkTableInstance::Destroy(robot);
 }
 
-int main() {
+// ---------------------------------------------------------------------------------------------
+// Object detection: orion.objects.v1, the 3D solve, the tracker.
+// ---------------------------------------------------------------------------------------------
+
+// Just enough JSON to read docs/testdata/objects_v1_golden.json (no JSON library in this build).
+struct Json {
+  enum Kind { kNull, kBool, kNumber, kString, kArray, kObject } kind = kNull;
+  double number = 0;
+  bool boolean = false;
+  std::string string;
+  std::vector<Json> array;
+  std::vector<std::string> keys;  // of an object; `array` holds the values in the same order
+
+  bool IsNull() const { return kind == kNull; }
+  size_t Size() const { return array.size(); }
+  const Json& operator[](int i) const { return array.at(static_cast<size_t>(i)); }
+  const Json& operator[](const char* key) const {
+    static const Json none;
+    for (size_t i = 0; i < keys.size(); ++i) {
+      if (keys[i] == key) return array[i];
+    }
+    return none;
+  }
+
+  static Json Parse(const std::string& text, bool* ok) {
+    const char* p = text.c_str();
+    *ok = true;
+    Json v = Value(p, ok);
+    Space(p);
+    if (*p != 0) *ok = false;
+    return v;
+  }
+
+ private:
+  static void Space(const char*& p) {
+    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') ++p;
+  }
+  static std::string String(const char*& p, bool* ok) {
+    std::string out;
+    ++p;  // opening quote
+    while (*p && *p != '"') {
+      if (*p == '\\' && p[1]) {
+        ++p;
+        out += *p == 'n' ? '\n' : *p == 't' ? '\t' : *p;  // enough for this file
+      } else {
+        out += *p;
+      }
+      ++p;
+    }
+    if (*p == '"') ++p; else *ok = false;
+    return out;
+  }
+  static Json Value(const char*& p, bool* ok) {
+    Json v;
+    Space(p);
+    if (*p == '{') {
+      v.kind = kObject;
+      ++p;
+      Space(p);
+      while (*ok && *p != '}') {
+        Space(p);
+        if (*p != '"') { *ok = false; break; }
+        std::string key = String(p, ok);
+        Space(p);
+        if (*p != ':') { *ok = false; break; }
+        ++p;
+        v.keys.push_back(std::move(key));
+        v.array.push_back(Value(p, ok));
+        Space(p);
+        if (*p == ',') ++p; else if (*p != '}') *ok = false;
+      }
+      if (*p == '}') ++p;
+    } else if (*p == '[') {
+      v.kind = kArray;
+      ++p;
+      Space(p);
+      while (*ok && *p != ']') {
+        v.array.push_back(Value(p, ok));
+        Space(p);
+        if (*p == ',') ++p; else if (*p != ']') *ok = false;
+      }
+      if (*p == ']') ++p;
+    } else if (*p == '"') {
+      v.kind = kString;
+      v.string = String(p, ok);
+    } else if (std::strncmp(p, "null", 4) == 0) {
+      p += 4;
+    } else if (std::strncmp(p, "true", 4) == 0) {
+      v.kind = kBool; v.boolean = true; p += 4;
+    } else if (std::strncmp(p, "false", 5) == 0) {
+      v.kind = kBool; p += 5;
+    } else {
+      char* end = nullptr;
+      v.kind = kNumber;
+      v.number = std::strtod(p, &end);
+      if (end == p) *ok = false;
+      p = end;
+    }
+    return v;
+  }
+};
+
+static std::string g_repoRoot;
+
+static Json LoadGolden() {
+  const std::string path = g_repoRoot + "/docs/testdata/objects_v1_golden.json";
+  std::ifstream in{path};
+  std::stringstream text;
+  text << in.rdbuf();
+  bool ok = false;
+  Json j = Json::Parse(text.str(), &ok);
+  if (!in || !ok || j["cases"].Size() == 0) {
+    std::printf("FAIL cannot read %s\n", path.c_str());
+    ++g_failures;
+    return {};
+  }
+  return j;
+}
+
+static std::vector<uint8_t> FromHex(const std::string& hex) {
+  std::vector<uint8_t> out;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+    out.push_back(static_cast<uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+  }
+  return out;
+}
+
+static std::optional<un::meter_t> OptMeters(const Json& v) {
+  return v.IsNull() ? std::nullopt : std::optional<un::meter_t>{un::meter_t{v.number}};
+}
+
+static SolveMode ModeOf(const std::string& name) {
+  if (name == "ground") return SolveMode::kGround;
+  if (name == "size") return SolveMode::kSize;
+  if (name == "off") return SolveMode::kOff;
+  CHECK(name == "auto");
+  return SolveMode::kAuto;
+}
+
+// value == expected within 1e-4, where a JSON null means "not valid" (NaN).
+static bool Matches(double value, const Json& expected, double tol = 1e-4) {
+  if (expected.IsNull()) return std::isnan(value);
+  return std::abs(value - expected.number) <= tol;
+}
+
+// Every case of the golden file: the packet decodes to the stated header and objects, and a
+// re-solve with the case's geometry and mode reproduces the reference implementation.
+static void TestObjectsGolden() {
+  using P = orion::ObjectsPacket;
+  const Json golden = LoadGolden();
+  const std::vector<std::string> classes = {"fuel"};
+  int cases = 0, objects = 0, positions = 0;
+  for (const Json& c : golden["cases"].array) {
+    ++cases;
+    const std::string name = c["name"].string;
+    const std::vector<uint8_t> bytes = FromHex(c["packetHex"].string);
+    auto p = P::Decode(bytes);
+    CHECK(p.has_value());
+    if (!p) continue;
+    const Json& h = c["header"];
+    CHECK(p->flags == h["flags"].number);
+    CHECK(p->frameSeq == h["frameSeq"].number);
+    CHECK(p->captureTimeUs == static_cast<int64_t>(h["captureTimeUs"].number));
+    CHECK(p->latencyUs == h["latencyUs"].number && p->inferenceUs == h["inferenceUs"].number);
+    CHECK(p->imageWidth == h["imageWidth"].number && p->imageHeight == h["imageHeight"].number);
+    CHECK(p->fps == static_cast<float>(h["fps"].number));
+    CHECK(p->focalPx == static_cast<float>(h["focalPx"].number));
+    for (int i = 0; i < 7; ++i) {
+      CHECK(p->robotToCamera[i] == static_cast<float>(h["r2c"][i].number));
+    }
+    CHECK(p->modelHash == h["modelHash"].number);
+    CHECK(p->objects.size() == c["objects"].Size());
+    if (p->objects.size() != c["objects"].Size()) continue;
+
+    auto frame = orion::OrionObjectFrame::From("intake", *p, 5, classes);
+    CHECK(frame.camera == "intake");
+    NEAR(frame.timestamp.value(), h["captureTimeUs"].number * 1e-6, 1e-9);
+    NEAR(frame.latency.value(), 0.03125, 1e-12);
+    NEAR(frame.inferenceTime.value(), 0.0184, 1e-12);
+    CHECK(frame.frameSeq == h["frameSeq"].number && frame.modelHash == h["modelHash"].number);
+    CHECK(frame.timeSynced == p->TimeSynced() && frame.calibrated == p->Calibrated());
+    CHECK(frame.calibrated == (name != "not_calibrated"));
+    CHECK(frame.imageWidth == 1600 && frame.imageHeight == 1304);
+    NEAR(frame.fps, 58.5, 1e-6);
+    NEAR(frame.focalPx, h["focalPx"].number, 1e-6);
+    NEAR(frame.robotToCamera.X().value(), h["r2c"][0].number, 1e-9);
+    NEAR(frame.robotToCamera.Z().value(), h["r2c"][2].number, 1e-9);
+    NEAR(frame.robotToCamera.Rotation().GetQuaternion().W(), h["r2c"][3].number, 1e-6);
+    NEAR(frame.robotToCamera.Rotation().GetQuaternion().Z(), h["r2c"][6].number, 1e-6);
+    CHECK(frame.HasObjects() == !frame.objects.empty());
+    CHECK((frame.Best() == nullptr) == frame.objects.empty());
+
+    const SolveMode mode = ModeOf(c["solve"].string);
+    for (size_t i = 0; i < frame.objects.size(); ++i) {
+      ++objects;
+      const Json& e = c["objects"][i];
+      const orion::PacketObject& po = p->objects[i];
+      const orion::OrionObject& o = frame.objects[i];
+      // Per-object fields.
+      CHECK(o.classId == e["classId"].number && o.label == "fuel");
+      CHECK(o.trackId == e["trackId"].number && o.ageFrames == e["ageFrames"].number);
+      CHECK(po.confidence == static_cast<float>(e["confidence"].number));
+      NEAR(o.confidence, e["confidence"].number, 1e-9);
+      CHECK(po.x1 == static_cast<float>(e["box"][0].number));
+      CHECK(po.y1 == static_cast<float>(e["box"][1].number));
+      CHECK(po.x2 == static_cast<float>(e["box"][2].number));
+      CHECK(po.y2 == static_cast<float>(e["box"][3].number));
+      NEAR(o.Center().X().value(), (e["box"][0].number + e["box"][2].number) / 2, 1e-9);
+      NEAR(o.AreaPx(), (o.x2 - o.x1) * (o.y2 - o.y1), 1e-9);
+      // Fields that are not valid are NaN on the wire, and stay NaN.
+      const int flags = static_cast<int>(e["flags"].number);
+      CHECK(po.flags == flags);  // what oriond published == what the reference re-solves
+      CHECK(std::isnan(po.ncx) == !(flags & P::kObjectFlagBearingValid));
+      CHECK(std::isnan(po.ny2) == !(flags & P::kObjectFlagBearingValid));
+      CHECK(std::isnan(po.rx) == !(flags & P::kObjectFlagPositionValid));
+      CHECK(std::isnan(po.rangeStdM) == !(flags & P::kObjectFlagPositionValid));
+      CHECK(o.BearingValid() == bool(flags & P::kObjectFlagBearingValid));
+      CHECK(o.PositionValid() == bool(flags & P::kObjectFlagPositionValid));
+      CHECK(o.Clipped() == bool(flags & P::kObjectFlagClipped));
+      CHECK(o.UsedGroundPlane() == bool(flags & P::kObjectFlagGround));
+      CHECK(o.UsedSize() == bool(flags & P::kObjectFlagSize));
+      CHECK(o.FloorContact() == bool(flags & P::kObjectFlagFloorContact));
+      // The published values (float32, solved by "oriond" from the exact inputs).
+      CHECK(Matches(o.Yaw().value(), e["yawRad"], 1e-6));
+      CHECK(Matches(o.Elevation().value(), e["elevationRad"], 1e-6));
+      CHECK(std::isnan(o.AngularWidth().value()) == !o.BearingValid());
+      CHECK(std::isnan(o.AngularHeight().value()) == !o.BearingValid());
+      if (o.PositionValid()) {
+        ++positions;
+        NEAR(o.robotToObject.X().value(), e["robot"][0].number, 1e-3);
+        NEAR(o.robotToObject.Y().value(), e["robot"][1].number, 1e-3);
+        NEAR(o.robotToObject.Z().value(), e["robot"][2].number, 1e-3);
+        NEAR(o.rangeStd.value(), e["rangeStdM"].number, 1e-3);
+        NEAR(o.Distance().value(), e["distanceM"].number, 1e-3);
+      } else {
+        CHECK(std::isnan(o.robotToObject.X().value()) && std::isnan(o.rangeStd.value()));
+        CHECK(std::isnan(o.Distance().value()));
+      }
+
+      // Re-solve from the packet with the case's geometry and mode.
+      orion::ObjectGeometry g{OptMeters(e["geometry"]["widthM"]), OptMeters(e["geometry"]["heightM"]),
+                              OptMeters(e["geometry"]["centerHeightM"])};
+      const auto r = orion::OrionObjectSolver::Solve(o.SolverBox(), o.camera, g, mode);
+      CHECK(r.flags == flags);
+      CHECK(Matches(r.yaw, e["yawRad"]) && Matches(r.elevation, e["elevationRad"]));
+      const bool hasPosition = !e["robot"].IsNull();
+      CHECK(r.PositionValid() == hasPosition);
+      for (int k = 0; k < 3; ++k) {
+        CHECK(hasPosition ? Matches(r.position[k], e["robot"][k]) : std::isnan(r.position[k]));
+      }
+      CHECK(Matches(r.rangeStd, e["rangeStdM"]) && Matches(r.distance, e["distanceM"]));
+      // The same through the object.
+      const auto s = o.Solve(g, mode);
+      CHECK(s.has_value() == hasPosition);
+      if (s && hasPosition) {
+        NEAR(s->robotToObject.X().value(), e["robot"][0].number, 1e-4);
+        NEAR(s->robotToObject.Y().value(), e["robot"][1].number, 1e-4);
+        NEAR(s->robotToObject.Z().value(), e["robot"][2].number, 1e-4);
+        NEAR(s->rangeStd.value(), e["rangeStdM"].number, 1e-4);
+        NEAR(s->distance.value(), e["distanceM"].number, 1e-4);
+        CHECK(s->usedGroundPlane == bool(flags & P::kObjectFlagGround));
+        CHECK(s->usedSize == bool(flags & P::kObjectFlagSize));
+        CHECK(s->floorContact == bool(flags & P::kObjectFlagFloorContact));
+        // The frame's Transform3d (quaternion normalized by WPILib) gives the same answer.
+        const auto s2 = o.Solve(g, mode, frame.robotToCamera);
+        CHECK(s2.has_value());
+        if (s2) NEAR(s2->robotToObject.Distance(s->robotToObject).value(), 0, 1e-6);
+      }
+      // SolveMode::kOff never gives a position.
+      CHECK(!o.Solve(g, SolveMode::kOff).has_value());
+    }
+  }
+  CHECK(cases == 9 && objects == 12 && positions >= 9);
+
+  // fieldTransform: field = robotPose ∘ position.
+  const Json& ft = golden["fieldTransform"];
+  if (!ft.IsNull()) {
+    const geo::Pose2d pose{un::meter_t{ft["robotPose"][0].number}, un::meter_t{ft["robotPose"][1].number},
+                           geo::Rotation2d{un::degree_t{ft["robotPose"][2].number}}};
+    orion::OrionObject o;
+    o.flags = P::kObjectFlagPositionValid;
+    o.robotToObject = geo::Translation3d{un::meter_t{ft["robot"][0].number}, un::meter_t{ft["robot"][1].number},
+                                         un::meter_t{ft["robot"][2].number}};
+    const auto f2 = o.FieldPosition(pose);
+    const auto f3 = o.FieldPosition(geo::Pose3d{pose});
+    const double f[3] = {ft["field"][0].number, ft["field"][1].number, ft["field"][2].number};
+    NEAR(f2.X().value(), f[0], 1e-9); NEAR(f2.Y().value(), f[1], 1e-9); NEAR(f2.Z().value(), f[2], 1e-9);
+    NEAR(f3.X().value(), f[0], 1e-9); NEAR(f3.Y().value(), f[1], 1e-9); NEAR(f3.Z().value(), f[2], 1e-9);
+    orion::OrionObjectFrame frame;
+    frame.timestamp = un::second_t{12.5};
+    frame.objects = {orion::OrionObject{}, o};  // the first has no position
+    CHECK(frame.FieldPositions(pose).size() == 1);
+    double asked = 0;
+    auto viaLookup = frame.FieldPositions([&](un::second_t t) {
+      asked = t.value();
+      return std::optional<geo::Pose2d>{pose};
+    });
+    CHECK(asked == 12.5 && viaLookup.size() == 1);
+    if (viaLookup.size() == 1) NEAR(viaLookup[0].X().value(), f[0], 1e-9);
+    CHECK(frame.FieldPositions([](un::second_t) { return std::optional<geo::Pose2d>{}; }).empty());
+  } else {
+    CHECK(false);
+  }
+}
+
+// Builds an objects packet field by field exactly as docs/NT_SCHEMA.md lays it out.
+static std::vector<uint8_t> BuildObjects(int numObjects, uint8_t flags, uint32_t seq, int64_t captureUs) {
+  const float nan = std::nanf("");
+  std::vector<uint8_t> b;
+  Put<uint8_t>(b, 1); Put<uint8_t>(b, flags); Put<uint16_t>(b, numObjects);
+  Put<uint32_t>(b, seq); Put<int64_t>(b, captureUs);
+  Put<uint32_t>(b, 4000000000u); Put<uint32_t>(b, 3000000000u);
+  Put<uint16_t>(b, 65535); Put<uint16_t>(b, 40000);
+  Put<float>(b, 29.5f); Put<float>(b, 900.0f);
+  Put<float>(b, 0.25f); Put<float>(b, -0.125f); Put<float>(b, 0.75f);
+  Put<float>(b, 1.0f); Put<float>(b, 0.0f); Put<float>(b, 0.0f); Put<float>(b, 0.0f);
+  Put<uint32_t>(b, 0xDEADBEEFu); Put<uint32_t>(b, 0);
+  CHECK(b.size() == 72);
+  for (int i = 0; i < numObjects; ++i) {
+    size_t start = b.size();
+    const bool valid = i % 2 == 0;
+    Put<uint16_t>(b, i == 0 ? 65535 : i); Put<uint8_t>(b, valid ? 0x1B : 0x04); Put<uint8_t>(b, 0);
+    Put<uint32_t>(b, 0xF0000000u + i); Put<float>(b, 0.5f);
+    Put<float>(b, 10.0f); Put<float>(b, 20.0f); Put<float>(b, 110.0f); Put<float>(b, 220.0f);
+    for (float n : {0.1f, -0.2f, 0.05f, -0.3f, 0.15f, -0.1f}) Put<float>(b, valid ? n : nan);
+    Put<float>(b, valid ? 2.0f : nan); Put<float>(b, valid ? -0.5f : nan); Put<float>(b, valid ? 0.25f : nan);
+    Put<float>(b, valid ? 0.125f : nan);
+    Put<uint16_t>(b, 65535); Put<uint16_t>(b, 0);
+    CHECK(b.size() - start == 72);
+  }
+  return b;
+}
+
+static void TestObjectsDecode() {
+  using P = orion::ObjectsPacket;
+  auto bytes = BuildObjects(3, P::kFlagTimeSynced | P::kFlagCalibrated, 0xF0000001u, -5);
+  auto p = P::Decode(bytes);
+  CHECK(p.has_value());
+  if (p) {
+    CHECK(p->TimeSynced() && p->Calibrated());
+    CHECK(p->frameSeq == 0xF0000001u && p->captureTimeUs == -5);
+    CHECK(p->latencyUs == 4000000000u && p->inferenceUs == 3000000000u);
+    CHECK(p->imageWidth == 65535 && p->imageHeight == 40000);
+    CHECK(p->fps == 29.5f && p->focalPx == 900.0f);
+    CHECK(p->robotToCamera[0] == 0.25f && p->robotToCamera[1] == -0.125f && p->robotToCamera[3] == 1.0f);
+    CHECK(p->modelHash == 0xDEADBEEFu && p->objects.size() == 3);
+    CHECK(p->objects[0].classId == 65535 && p->objects[1].classId == 1);
+    CHECK(p->objects[0].flags == 0x1B && p->objects[1].flags == 0x04);
+    CHECK(p->objects[2].trackId == 0xF0000002u && p->objects[2].ageFrames == 65535);
+    CHECK(p->objects[0].x1 == 10.0f && p->objects[0].y2 == 220.0f);
+    CHECK(p->objects[0].ncx == 0.1f && p->objects[0].ny2 == -0.1f);
+    CHECK(p->objects[0].rx == 2.0f && p->objects[0].rz == 0.25f && p->objects[0].rangeStdM == 0.125f);
+    CHECK(std::isnan(p->objects[1].ncx) && std::isnan(p->objects[1].rx) && std::isnan(p->objects[1].rangeStdM));
+    // Labels: from the class list when it covers the id, "class N" otherwise.
+    const std::vector<std::string> classes = {"fuel", "note"};
+    auto f = orion::OrionObjectFrame::From("intake", *p, 0, classes);
+    CHECK(f.objects[0].label == "class 65535" && f.objects[1].label == "note");
+    CHECK(f.objects[2].label == "class 2");
+    CHECK(f.Best() == &f.objects[0] && f.Best(1) == &f.objects[1] && f.Best("note") == &f.objects[1]);
+    CHECK(f.Best(7) == nullptr && f.Best("fuel") == nullptr);
+    CHECK(f.ObjectsOfClass(1).size() == 1 && f.ObjectsOfClass("note").size() == 1);
+    CHECK(f.ObjectsOfClass("class 2").size() == 1 && f.ObjectsOfClass(9).empty());
+    CHECK(f.objects[1].Clipped() && !f.objects[1].BearingValid() && std::isnan(f.objects[1].Yaw().value()));
+    const double ncx = 0.1f, ncy = -0.2f;  // as decoded: float32 widened to double
+    NEAR(f.objects[0].Yaw().value(), std::atan2(-ncx, 1.0), 1e-12);
+    NEAR(f.objects[0].Elevation().value(), std::atan2(-ncy, std::sqrt(1.0 + ncx * ncx)), 1e-12);
+    // A zero capture time falls back to the NetworkTables timestamp, as for observations.
+    auto zero = P::Decode(BuildObjects(0, 0, 1, 0));
+    CHECK(zero.has_value());
+    if (zero) NEAR(orion::OrionObjectFrame::From("intake", *zero, 2500000, {}).timestamp.value(), 2.5, 1e-12);
+  }
+
+  // Malformed payloads: any other length or version is rejected.
+  CHECK(!P::Decode({}));
+  std::vector<uint8_t> small(71);
+  small[0] = 1;
+  CHECK(!P::Decode(small));
+  auto truncated = bytes; truncated.pop_back();
+  CHECK(!P::Decode(truncated));
+  auto extra = bytes; extra.push_back(0);
+  CHECK(!P::Decode(extra));
+  auto oneShort = bytes; oneShort.resize(bytes.size() - 72);  // num_objects says 3, 2 present
+  CHECK(!P::Decode(oneShort));
+  auto wrongVersion = bytes; wrongVersion[0] = 2;
+  CHECK(!P::Decode(wrongVersion));
+  auto versionZero = bytes; versionZero[0] = 0;
+  CHECK(!P::Decode(versionZero));
+  CHECK(!P::Decode(Build(0, 0, 1, 1)));  // an observation packet is not an objects packet
+  CHECK(P::Decode(BuildObjects(0, 0, 1, 1)).has_value());
+  CHECK(P::Decode(BuildObjects(64, 0, 1, 1)).has_value());
+}
+
+// Solve() beyond the golden vectors: the overload with another mounting, and the limits.
+static void TestObjectsSolve() {
+  using S = orion::OrionObjectSolver;
+  using P = orion::ObjectsPacket;
+  const geo::Transform3d mount{
+      geo::Translation3d{un::meter_t{0.3}, un::meter_t{0.0}, un::meter_t{0.5}},
+      geo::Rotation3d{un::radian_t{0}, un::degree_t{20}, un::radian_t{0}}};  // pitched 20° down
+  const S::Camera cam = S::Camera::From(1000.0, 1280, 800, mount);
+  // An object straight ahead on the optical axis: the ray meets z = 0.1 at 0.4 / sin(20°).
+  orion::OrionObject o;
+  o.flags = P::kObjectFlagBearingValid;
+  o.x1 = 600; o.x2 = 680; o.y1 = 360; o.y2 = 440;
+  o.nx1 = -0.04; o.nx2 = 0.04; o.ny1 = -0.04; o.ny2 = 0.04;
+  o.camera = cam;
+  const double range = 0.4 / std::sin(20 * S::kDeg);
+  auto g = o.Solve(orion::ObjectGeometry::AtHeight(un::meter_t{0.1}));
+  CHECK(g.has_value());
+  if (g) {
+    NEAR(g->distance.value(), range, 1e-9);
+    NEAR(g->robotToObject.X().value(), 0.3 + range * std::cos(20 * S::kDeg), 1e-9);
+    NEAR(g->robotToObject.Y().value(), 0.0, 1e-9);
+    NEAR(g->robotToObject.Z().value(), 0.1, 1e-9);
+    CHECK(g->usedGroundPlane && !g->usedSize && !g->floorContact);
+    const double thH = 2 * std::atan(0.04);
+    const double sigPhi = std::sqrt(std::pow(std::max(1.5 / 1000.0, 0.03 * thH), 2) + std::pow(0.5 * S::kDeg, 2));
+    NEAR(g->rangeStd.value(), range * std::cos(20 * S::kDeg) / std::sin(20 * S::kDeg) * sigPhi, 1e-9);
+  }
+  // The same box with the camera moved 0.5 m forward and 0.4 m up: twice the range.
+  const geo::Transform3d higher{
+      geo::Translation3d{un::meter_t{0.8}, un::meter_t{0.0}, un::meter_t{0.9}}, mount.Rotation()};
+  auto g2 = o.Solve(orion::ObjectGeometry::AtHeight(un::meter_t{0.1}), SolveMode::kAuto, higher);
+  CHECK(g2.has_value());
+  if (g2) {
+    NEAR(g2->distance.value(), 2 * range, 1e-9);
+    NEAR(g2->robotToObject.X().value(), 0.8 + 2 * range * std::cos(20 * S::kDeg), 1e-9);
+  }
+  // Known size: a 0.2 m ball spanning 2·atan(0.04) is 0.2 / 0.08 = 2.5 m away, wherever it is.
+  auto s = o.Solve(orion::ObjectGeometry::Sphere(un::meter_t{0.2}), SolveMode::kSize);
+  CHECK(s.has_value());
+  if (s) {
+    NEAR(s->distance.value(), 2.5, 1e-9);
+    NEAR(s->rangeStd.value(), 2.5 * 0.06, 1e-9);  // 2 / (1000 · 0.08) = 0.025 < 0.06
+    CHECK(s->usedSize && !s->usedGroundPlane);
+  }
+  // Sphere(d) rests on the floor: width = height = d, centre at d / 2.
+  const auto ball = orion::ObjectGeometry::Sphere(un::meter_t{0.2});
+  CHECK(ball.width && ball.height && ball.centerHeight);
+  CHECK(ball.width->value() == 0.2 && ball.height->value() == 0.2 && ball.centerHeight->value() == 0.1);
+  // No geometry: floor contact through the bottom edge, flagged.
+  auto fc = o.Solve(orion::ObjectGeometry::None());
+  CHECK(fc.has_value() && fc->floorContact && fc->usedGroundPlane && !fc->usedSize);
+  if (fc) NEAR(fc->robotToObject.Z().value(), 0.0, 1e-12);
+  // ... but not in size mode, which has nothing to work with.
+  CHECK(!o.Solve(orion::ObjectGeometry::None(), SolveMode::kSize).has_value());
+  // A ray flatter than 2° gives no ground-plane distance; 2.1° does.
+  auto flat = [&](double deg) {
+    const geo::Transform3d m{mount.Translation(), geo::Rotation3d{un::radian_t{0}, un::degree_t{deg}, un::radian_t{0}}};
+    return o.Solve(orion::ObjectGeometry::AtHeight(un::meter_t{0.1}), SolveMode::kGround, m);
+  };
+  CHECK(!flat(1.9).has_value() && flat(2.1).has_value());
+  CHECK(!flat(-20).has_value());  // looking up: the plane is behind the ray
+  // Further than 20 m is rejected (0.4 m below the camera at 1.1° would be 20.8 m anyway; use size).
+  auto far = o;
+  far.nx1 = -0.004; far.nx2 = 0.004; far.ny1 = -0.004; far.ny2 = 0.004;
+  CHECK(!far.Solve(orion::ObjectGeometry::Sphere(un::meter_t{0.2}), SolveMode::kSize).has_value());  // 25 m
+  far.nx1 = -0.0051; far.nx2 = 0.0051; far.ny1 = -0.0051; far.ny2 = 0.0051;
+  CHECK(far.Solve(orion::ObjectGeometry::Sphere(un::meter_t{0.2}), SolveMode::kSize).has_value());  // 19.6 m
+  // A box on the left border: the width is not used, the height still is.
+  auto clipped = o;
+  clipped.x1 = 0.5;
+  auto cw = clipped.Solve({un::meter_t{0.2}, std::nullopt, std::nullopt}, SolveMode::kSize);
+  CHECK(!cw.has_value());
+  auto ch = clipped.Solve({un::meter_t{0.2}, un::meter_t{0.4}, std::nullopt}, SolveMode::kSize);
+  CHECK(ch.has_value());
+  if (ch) NEAR(ch->distance.value(), 5.0, 1e-9);
+  // Not calibrated: nothing.
+  auto uncal = o;
+  uncal.camera.focalPx = 0;
+  CHECK(!uncal.Solve(ball).has_value());
+  CHECK(S::Solve(uncal.SolverBox(), uncal.camera, ball, SolveMode::kAuto).flags == 0);
+}
+
+static geo::Translation3d T3(double x, double y, double z) {
+  return {un::meter_t{x}, un::meter_t{y}, un::meter_t{z}};
+}
+static geo::Pose2d P2(double x, double y, double deg) {
+  return {un::meter_t{x}, un::meter_t{y}, geo::Rotation2d{un::degree_t{deg}}};
+}
+// Field → robot frame.
+static geo::Translation3d ToRobot(const geo::Pose2d& pose, const geo::Translation3d& field) {
+  const double c = pose.Rotation().Cos(), s = pose.Rotation().Sin();
+  const double dx = field.X().value() - pose.X().value(), dy = field.Y().value() - pose.Y().value();
+  return T3(c * dx + s * dy, -s * dx + c * dy, field.Z().value());
+}
+
+struct Seen {
+  const char* label;
+  int classId;
+  geo::Translation3d field;
+  double rangeStd = 0.05;
+};
+
+// A frame of a camera pitched 20° down at (0.3, 0, 0.5) on the robot (yawDeg about z), seeing the
+// given objects at their true field positions.
+static orion::OrionObjectFrame ObjFrame(const char* camera, double t, const geo::Pose2d& pose,
+                                        std::vector<Seen> seen, double yawDeg = 0, uint32_t model = 42) {
+  orion::OrionObjectFrame f;
+  f.camera = camera;
+  f.timestamp = un::second_t{t};
+  f.timeSynced = true;
+  f.calibrated = true;
+  f.imageWidth = 1600;
+  f.imageHeight = 1304;
+  f.focalPx = 1150;
+  f.robotToCamera = geo::Transform3d{
+      T3(0.3, 0, 0.5), geo::Rotation3d{un::radian_t{0}, un::degree_t{20}, un::degree_t{yawDeg}}};
+  f.modelHash = model;
+  for (const Seen& s : seen) {
+    orion::OrionObject o;
+    o.classId = s.classId;
+    o.label = s.label;
+    o.confidence = 0.9;
+    o.flags = orion::ObjectsPacket::kObjectFlagBearingValid | orion::ObjectsPacket::kObjectFlagPositionValid;
+    o.robotToObject = ToRobot(pose, s.field);
+    o.rangeStd = un::meter_t{s.rangeStd};
+    o.camera = f.SolverCamera();
+    f.objects.push_back(o);
+  }
+  return f;
+}
+
+static void TestObjectTracker() {
+  using Tracker = orion::OrionObjectTracker;
+  const geo::Translation3d fuel = T3(3.0, 1.5, 0.075);
+  const geo::Pose2d pose = P2(1.0, 1.5, 0);  // the object is 2 m straight ahead
+
+  // Association across frames while the robot moves and turns; noisy positions fuse to one track.
+  {
+    Tracker tracker;
+    const double noise[5][2] = {{0.02, -0.01}, {-0.02, 0.02}, {0.01, 0.01}, {-0.01, -0.02}, {0.0, 0.0}};
+    double firstStd = 0;
+    for (int i = 0; i < 5; ++i) {
+      const geo::Pose2d moving = P2(1.0 + 0.05 * i, 1.5 - 0.02 * i, 3.0 * i);
+      const auto f = ObjFrame("intake", 10.0 + 0.02 * i, moving,
+                              {{"fuel", 0, T3(3.0 + noise[i][0], 1.5 + noise[i][1], 0.075)}});
+      CHECK(tracker.Update(f, moving));
+      CHECK(tracker.Tracks().size() == 1);
+      if (i == 0) firstStd = tracker.Tracks()[0].positionStd.value();
+    }
+    CHECK(tracker.Tracks().size() == 1);
+    if (tracker.Tracks().size() == 1) {
+      const auto& tr = tracker.Tracks()[0];
+      CHECK(tr.id == 1 && tr.classId == 0 && tr.label == "fuel" && tr.hits == 5 && tr.misses == 0);
+      NEAR(tr.position.X().value(), 3.0, 0.02);
+      NEAR(tr.position.Y().value(), 1.5, 0.02);
+      NEAR(tr.position.Z().value(), 0.075, 1e-9);
+      NEAR(firstStd, 0.05, 1e-12);
+      CHECK(tr.positionStd.value() < firstStd && tr.positionStd.value() > 0.01);
+      NEAR(tr.firstSeen.value(), 10.0, 1e-12);
+      NEAR(tr.lastSeen.value(), 10.08, 1e-12);
+    }
+    // Inverse-variance weighting: a precise detection outweighs a vague track.
+    Tracker t2;
+    t2.Update(ObjFrame("a", 1.0, pose, {{"fuel", 0, T3(3.0, 1.5, 0.0), 0.2}}), pose);
+    t2.Update(ObjFrame("a", 1.0, pose, {{"fuel", 0, T3(3.3, 1.5, 0.3), 0.1}}), pose);
+    CHECK(t2.Tracks().size() == 1);
+    if (t2.Tracks().size() == 1) {
+      NEAR(t2.Tracks()[0].position.X().value(), 3.0 + 0.3 * 0.8, 1e-9);  // weights 25 : 100
+      NEAR(t2.Tracks()[0].position.Z().value(), 0.3 * 0.8, 1e-9);
+      NEAR(t2.Tracks()[0].positionStd.value(), std::sqrt(1.0 / 125.0), 1e-9);
+    }
+    // The gate grows with the detection's rangeStd: 0.3 + 2·0.05 = 0.4 m.
+    Tracker t3;
+    t3.Update(ObjFrame("a", 1.0, pose, {{"fuel", 0, T3(3.0, 1.5, 0)}}), pose);
+    t3.Update(ObjFrame("a", 1.0, pose, {{"fuel", 0, T3(3.39, 1.5, 0)}}), pose);
+    CHECK(t3.Tracks().size() == 1);
+    t3.Update(ObjFrame("a", 1.0, pose, {{"fuel", 0, T3(3.7, 1.5, 0)}}), pose);  // 0.5 m from the track
+    CHECK(t3.Tracks().size() == 2);
+  }
+
+  // Two cameras (different mountings, different robot poses at their capture times) seeing the
+  // same object fuse to one track.
+  {
+    Tracker tracker;
+    const geo::Pose2d poseA = P2(1.0, 1.5, 10), poseB = P2(1.02, 1.5, 12);
+    CHECK(tracker.Update(ObjFrame("left", 5.000, poseA, {{"fuel", 0, T3(3.02, 1.49, 0.075)}}, 15), poseA));
+    CHECK(tracker.Update(ObjFrame("right", 5.004, poseB, {{"fuel", 0, T3(2.98, 1.51, 0.075)}}, -15), poseB));
+    CHECK(tracker.Tracks().size() == 1);
+    if (tracker.Tracks().size() == 1) {
+      CHECK(tracker.Tracks()[0].hits == 2);
+      NEAR(tracker.Tracks()[0].position.X().value(), 3.0, 0.005);
+      NEAR(tracker.Tracks()[0].position.Y().value(), 1.5, 0.005);
+    }
+    // An older frame of the other camera arriving late is still fused, and time does not go back.
+    CHECK(tracker.Update(ObjFrame("left", 5.002, poseA, {{"fuel", 0, fuel}}, 15), poseA));
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].hits == 3);
+    NEAR(tracker.Tracks()[0].lastSeen.value(), 5.004, 1e-12);
+  }
+
+  // Expiry: a track not seen for maxAge (1 s) is dropped, by Update and by Prune.
+  {
+    Tracker tracker;
+    const geo::Pose2d away = P2(1.0, 1.5, 180);  // looking the other way: no negative evidence
+    tracker.Update(ObjFrame("intake", 20.0, pose, {{"fuel", 0, fuel}}), pose);
+    tracker.Update(ObjFrame("intake", 20.9, away, {}), away);
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].misses == 0);
+    tracker.Prune(un::second_t{21.0});
+    CHECK(tracker.Tracks().size() == 1);
+    tracker.Prune(un::second_t{21.01});
+    CHECK(tracker.Tracks().empty());
+    tracker.Update(ObjFrame("intake", 30.0, pose, {{"fuel", 0, fuel}}), pose);
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].id == 2);  // ids are not reused
+    tracker.Update(ObjFrame("intake", 31.2, away, {}), away);
+    CHECK(tracker.Tracks().empty());
+    // A configurable age.
+    Tracker::Config cfg;
+    cfg.maxAge = un::second_t{0.2};
+    Tracker quick{cfg};
+    quick.Update(ObjFrame("intake", 1.0, pose, {{"fuel", 0, fuel}}), pose);
+    quick.Prune(un::second_t{1.19});
+    CHECK(quick.Tracks().size() == 1);
+    quick.Prune(un::second_t{1.21});
+    CHECK(quick.Tracks().empty());
+  }
+
+  // Negative evidence: the camera looks straight at the track and sees nothing, three times.
+  {
+    Tracker tracker;
+    tracker.Update(ObjFrame("intake", 40.00, pose, {{"fuel", 0, fuel}}), pose);
+    tracker.Update(ObjFrame("intake", 40.02, pose, {}), pose);
+    tracker.Update(ObjFrame("intake", 40.04, pose, {}), pose);
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].misses == 2);
+    // A detection resets the count.
+    tracker.Update(ObjFrame("intake", 40.06, pose, {{"fuel", 0, fuel}}), pose);
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].misses == 0);
+    tracker.Update(ObjFrame("intake", 40.08, pose, {}), pose);
+    tracker.Update(ObjFrame("intake", 40.10, pose, {}), pose);
+    CHECK(tracker.Tracks().size() == 1);
+    tracker.Update(ObjFrame("intake", 40.12, pose, {}), pose);
+    CHECK(tracker.Tracks().empty());  // gone after 0.06 s, long before maxAge
+
+    // Frames that cannot show the object do not count: out of view, too far, another model, a
+    // frame older than the last detection, a camera without calibration.
+    tracker.Update(ObjFrame("intake", 50.0, pose, {{"fuel", 0, fuel}}), pose);
+    const geo::Pose2d away = P2(1.0, 1.5, 90), farPose = P2(-1.5, 1.5, 0);
+    for (int i = 1; i <= 4; ++i) {
+      tracker.Update(ObjFrame("intake", 50.0 + 0.01 * i, away, {}), away);
+      tracker.Update(ObjFrame("intake", 50.0 + 0.01 * i, farPose, {}), farPose);  // 4.5 m away
+      tracker.Update(ObjFrame("other", 50.0 + 0.01 * i, pose, {}, 0, 7), pose);
+      tracker.Update(ObjFrame("intake", 49.9, pose, {}), pose);
+      auto uncal = ObjFrame("intake", 50.0 + 0.01 * i, pose, {});
+      uncal.focalPx = 0;
+      tracker.Update(uncal, pose);
+    }
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].misses == 0);
+    // A detection of another class in the frame does not stand in for the missing one.
+    for (int i = 1; i <= 3; ++i) {
+      tracker.Update(ObjFrame("intake", 50.1 + 0.01 * i, pose, {{"note", 1, T3(3.0, 1.55, 0.02)}}), pose);
+    }
+    CHECK(tracker.Tracks().size() == 1 && tracker.Tracks()[0].label == "note");
+    // The miss count is configurable, and 0 turns negative evidence off.
+    Tracker::Config cfg;
+    cfg.maxMisses = 1;
+    Tracker strict{cfg};
+    strict.Update(ObjFrame("intake", 1.00, pose, {{"fuel", 0, fuel}}), pose);
+    strict.Update(ObjFrame("intake", 1.02, pose, {}), pose);
+    CHECK(strict.Tracks().empty());
+    cfg.maxMisses = 0;
+    Tracker lenient{cfg};
+    lenient.Update(ObjFrame("intake", 1.00, pose, {{"fuel", 0, fuel}}), pose);
+    for (int i = 1; i <= 10; ++i) lenient.Update(ObjFrame("intake", 1.0 + 0.02 * i, pose, {}), pose);
+    CHECK(lenient.Tracks().size() == 1);
+  }
+
+  // Two close objects of different classes stay separate; two of the same class too, as long as
+  // one frame shows both.
+  {
+    Tracker tracker;
+    const geo::Translation3d note = T3(3.05, 1.5, 0.02), fuel2 = T3(3.0, 1.7, 0.075);
+    for (int i = 0; i < 4; ++i) {
+      tracker.Update(ObjFrame("intake", 60.0 + 0.02 * i, pose,
+                              {{"fuel", 0, fuel}, {"note", 1, note}, {"fuel", 0, fuel2}}), pose);
+    }
+    CHECK(tracker.Tracks().size() == 3);
+    if (tracker.Tracks().size() == 3) {
+      const auto& tr = tracker.Tracks();
+      CHECK(tr[0].label == "fuel" && tr[1].label == "note" && tr[2].label == "fuel");
+      CHECK(tr[0].classId == 0 && tr[1].classId == 1);
+      CHECK(tr[0].hits == 4 && tr[1].hits == 4 && tr[2].hits == 4);
+      NEAR(tr[0].position.X().value(), 3.0, 1e-9);
+      NEAR(tr[1].position.X().value(), 3.05, 1e-9);
+      NEAR(tr[2].position.Y().value(), 1.7, 1e-9);
+    }
+    CHECK(tracker.Tracks("fuel").size() == 2 && tracker.Tracks("note").size() == 1);
+    CHECK(tracker.Tracks("robot").empty());
+    // Nearest to the robot, by class and overall.
+    const geo::Pose2d here = P2(3.0, 2.5, 0);
+    auto nearestFuel = tracker.Nearest(here, "fuel");
+    CHECK(nearestFuel.has_value() && nearestFuel->id == 3);
+    auto nearestNote = tracker.Nearest(here, "note");
+    CHECK(nearestNote.has_value() && nearestNote->id == 2);
+    CHECK(tracker.Nearest(here).has_value() && tracker.Nearest(here)->id == 3);
+    CHECK(!tracker.Nearest(here, "robot").has_value());
+    tracker.Clear();
+    CHECK(tracker.Tracks().empty() && !tracker.Nearest(here).has_value());
+  }
+
+  // What is ignored: frames without time sync (unless opted in), objects without a position,
+  // frames for which the pose history has no pose.
+  {
+    Tracker tracker;
+    auto unsynced = ObjFrame("intake", 70.0, pose, {{"fuel", 0, fuel}});
+    unsynced.timeSynced = false;
+    CHECK(!tracker.Update(unsynced, pose));
+    CHECK(tracker.Tracks().empty());
+    Tracker::Config cfg;
+    cfg.requireTimeSync = false;
+    Tracker optIn{cfg};
+    CHECK(optIn.Update(unsynced, pose) && optIn.Tracks().size() == 1);
+
+    auto bearingOnly = ObjFrame("intake", 70.0, pose, {{"fuel", 0, fuel}});
+    bearingOnly.objects[0].flags = orion::ObjectsPacket::kObjectFlagBearingValid;
+    bearingOnly.objects[0].robotToObject = T3(std::nan(""), std::nan(""), std::nan(""));
+    CHECK(tracker.Update(bearingOnly, pose));
+    CHECK(tracker.Tracks().empty());
+
+    double asked = 0;
+    const auto f = ObjFrame("intake", 71.5, pose, {{"fuel", 0, fuel}});
+    CHECK(!tracker.Update(f, [&](un::second_t t) { asked = t.value(); return std::optional<geo::Pose2d>{}; }));
+    CHECK(asked == 71.5 && tracker.Tracks().empty());
+    CHECK(tracker.Update(f, [&](un::second_t) { return std::optional<geo::Pose2d>{pose}; }));
+    CHECK(tracker.Tracks().size() == 1);
+    if (tracker.Tracks().size() == 1) NEAR(tracker.Tracks()[0].position.X().value(), 3.0, 1e-9);
+  }
+
+  // Deterministic: the same frames give the same tracks.
+  {
+    auto run = [&] {
+      Tracker tracker;
+      for (int i = 0; i < 20; ++i) {
+        const geo::Pose2d moving = P2(1.0 + 0.01 * i, 1.5, 2.0 * i);
+        std::vector<Seen> seen;
+        for (int k = 0; k < 6; ++k) {
+          if ((i + k) % 5 != 0) seen.push_back({"fuel", 0, T3(2.5 + 0.25 * k, 1.2 + 0.07 * ((i * 7 + k * 3) % 5), 0.075)});
+        }
+        tracker.Update(ObjFrame(i % 2 ? "left" : "right", 80.0 + 0.01 * i, moving, seen), moving);
+      }
+      return tracker.Tracks();
+    };
+    const auto a = run(), b = run();
+    CHECK(a.size() == b.size() && !a.empty());
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+      CHECK(a[i].id == b[i].id && a[i].hits == b[i].hits && a[i].position == b[i].position);
+    }
+  }
+}
+
+// Objects over NetworkTables: the fake coprocessor publishes orion.objects.v1 packets and the
+// class labels; the camera subscribes on first use and delivers every frame, empty ones included.
+static void TestObjectsNetworkTables() {
+  using namespace std::chrono_literals;
+  const Json golden = LoadGolden();
+  if (golden["cases"].Size() != 9) return;
+  const auto three = FromHex(golden["cases"][0]["packetHex"].string);  // frameSeq 1000
+  const auto two = FromHex(golden["cases"][1]["packetHex"].string);  // frameSeq 1001
+  const auto none = FromHex(golden["cases"][8]["packetHex"].string);  // frameSeq 1008
+
+  auto robot = ntc::NetworkTableInstance::Create();
+  auto copro = ntc::NetworkTableInstance::Create();
+#if ORION_WPILIB_2027
+  robot.StartServer("/tmp/orion-robotlib-test-objects.json", "127.0.0.1", "", 57812);
+  copro.StartClient("orion-test");
+#else
+  robot.StartServer("/tmp/orion-robotlib-test-objects.json", "127.0.0.1", 0, 57812);
+  copro.StartClient4("orion-test");
+#endif
+  orion::OrionCamera camera{robot, "intake"};
+  copro.SetServer("127.0.0.1", 57812);
+  for (int i = 0; i < 200 && !copro.IsConnected(); ++i) std::this_thread::sleep_for(10ms);
+  CHECK(copro.IsConnected());
+
+  auto table = copro.GetTable("orion")->GetSubTable("intake");
+  auto pub = table->GetRawTopic("objects").Publish(
+      "orion.objects.v1", {.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
+  auto classesPub = table->GetStringArrayTopic("object_classes").Publish();
+
+  // Nothing is subscribed until the first read, which returns nothing.
+  CHECK(!camera.GetLatestObjectFrame().has_value());
+  CHECK(camera.ReadObjectFrames().empty());
+  std::this_thread::sleep_for(200ms);
+
+  // Before the labels are known: "class N".
+  pub.Set(three);
+  copro.Flush();
+  std::this_thread::sleep_for(300ms);
+  auto frames = camera.ReadObjectFrames();
+  CHECK(frames.size() == 1);
+  if (frames.size() == 1) {
+    CHECK(frames[0].frameSeq == 1000 && frames[0].objects.size() == 3);
+    CHECK(frames[0].objects[0].label == "class 0");
+  }
+  CHECK(camera.GetObjectClasses().empty());
+
+  // With labels; several frames between two robot loops, an empty one, the same payload twice,
+  // and a malformed one.
+  classesPub.Set(std::vector<std::string>{"fuel", "note"});
+  copro.Flush();
+  std::this_thread::sleep_for(200ms);
+  const std::vector<uint8_t> junk(73, 1);
+  for (const std::vector<uint8_t>* packet : {&two, &none, &none, &junk, &three}) {
+    pub.Set(*packet);
+    copro.Flush();
+  }
+  std::this_thread::sleep_for(300ms);
+  frames = camera.ReadObjectFrames();
+  CHECK(frames.size() == 4);
+  if (frames.size() == 4) {
+    CHECK(frames[0].frameSeq == 1001 && frames[1].frameSeq == 1008 && frames[2].frameSeq == 1008);
+    CHECK(frames[3].frameSeq == 1000);
+    CHECK(frames[0].objects.size() == 2 && frames[1].objects.empty() && frames[3].objects.size() == 3);
+    CHECK(frames[0].camera == "intake" && frames[0].objects[0].label == "fuel");
+    CHECK(frames[0].timeSynced && frames[0].calibrated);
+    NEAR(frames[0].timestamp.value(), 123456.805679, 1e-9);  // the capture time in the packet
+    CHECK(frames[3].objects[0].PositionValid());
+    NEAR(frames[3].objects[0].robotToObject.X().value(), 2.0016, 1e-3);
+  }
+  CHECK(camera.GetMalformedObjectPackets() == 1);
+  CHECK(camera.GetLatestObjectFrame().has_value() && camera.GetLatestObjectFrame()->frameSeq == 1000);
+  CHECK(camera.GetObjectClasses() == (std::vector<std::string>{"fuel", "note"}));
+  CHECK(camera.ReadObjectFrames().empty());
+  // The observation API is untouched by all this.
+  CHECK(camera.ReadAll().empty() && camera.GetMalformedPackets() == 0 && camera.GetDroppedFrames() == 0);
+  CHECK(!camera.GetLatest().has_value());
+
+  // A frame into the tracker, end to end.
+  orion::OrionObjectTracker tracker;
+  if (!frames.empty()) {
+    CHECK(tracker.Update(frames.back(), [](un::second_t) { return std::optional<geo::Pose2d>{geo::Pose2d{}}; }));
+    CHECK(tracker.Tracks().size() == 3 && tracker.Tracks("fuel").size() == 3);
+  }
+
+  ntc::NetworkTableInstance::Destroy(copro);
+  ntc::NetworkTableInstance::Destroy(robot);
+}
+
+int main(int argc, char** argv) {
+  // The golden vectors live in docs/testdata; this file is <root>/robotlib/tests/test_robotlib.cpp.
+  if (argc > 1) {
+    g_repoRoot = argv[1];
+  } else if (const char* env = std::getenv("ORION_REPO_ROOT")) {
+    g_repoRoot = env;
+  } else {
+    g_repoRoot = std::filesystem::path{__FILE__}.parent_path().parent_path().parent_path().string();
+  }
   TestDecode();
   TestCovariance();
+  TestObjectsDecode();
+  TestObjectsGolden();
+  TestObjectsSolve();
+  TestObjectTracker();
   TestTimeServer();
   TestNetworkTables();
+  TestObjectsNetworkTables();
   std::printf(g_failures ? "%d FAILURES\n" : "robotlib: all tests passed\n", g_failures);
   return g_failures ? 1 : 0;
 }

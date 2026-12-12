@@ -1707,8 +1707,13 @@ def api_abuse(binary, work):
         r = requests.put(d.base + "/settings", data=b"{" + b" " * (2 << 20) + b"}", timeout=20,
                          headers={"Content-Type": "application/json"})
         check(r.status_code == 413, f"2 MB JSON -> {r.status_code}")
+        # One model file is limited to 64 MB; an import may carry several (256 MB).
+        r = requests.post(d.base + "/models?filename=big-640-640-yolov8n.rknn", data=b"\0" * (65 << 20), timeout=60)
+        check(r.status_code == 413, f"65 MB model upload -> {r.status_code}")
         r = requests.post(d.base + "/system/import", data=b"\0" * (65 << 20), timeout=60)
-        check(r.status_code == 413, f"65 MB upload -> {r.status_code}")
+        check(r.status_code == 400, f"65 MB of zeros as an import -> {r.status_code}")
+        r = requests.post(d.base + "/system/import", data=b"\0" * (257 << 20), timeout=120)
+        check(r.status_code == 413, f"257 MB import -> {r.status_code}")
         out.append("oversized bodies -> 413")
         # pathological JSON
         for name, body in (("deep nesting", b"[" * 200000 + b"]" * 200000), ("NaN", b'{"teamNumber": NaN}'),

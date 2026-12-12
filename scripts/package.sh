@@ -15,11 +15,22 @@ for b in oriond orion-bench; do
   f="$(find build/release-arm64 -name "$b" -type f -perm -u+x | head -1)"
   [ -n "$f" ] && { cp "$f" "$STAGE/bin/"; zig objcopy --strip-debug "$STAGE/bin/$b" "$STAGE/bin/$b.s" 2>/dev/null && mv "$STAGE/bin/$b.s" "$STAGE/bin/$b" && chmod +x "$STAGE/bin/$b" || true; }
 done
+# The NPU worker (object detection) is a separate small program linked against glibc: it loads
+# Rockchip's runtime library, which the static musl oriond cannot.
+ORION_ZIG_TARGET=aarch64-linux-gnu.2.31 cmake -S npu -B build/release-npu-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/aarch64-zig.cmake" -DORION_BUILD_TESTS=OFF
+ORION_ZIG_TARGET=aarch64-linux-gnu.2.31 cmake --build build/release-npu-arm64
+cp build/release-npu-arm64/orion-npu "$STAGE/bin/"
+ORION_ZIG_TARGET=aarch64-linux-gnu.2.31 zig objcopy --strip-debug "$STAGE/bin/orion-npu" "$STAGE/bin/orion-npu.s" 2>/dev/null &&
+  mv "$STAGE/bin/orion-npu.s" "$STAGE/bin/orion-npu" && chmod +x "$STAGE/bin/orion-npu" || rm -f "$STAGE/bin/orion-npu.s"
+# Rockchip's runtime library is not ours to hand out by default (its licence is Rockchip's own):
+# install.sh downloads it on the coprocessor. ORION_BUNDLE_RKNN_RUNTIME=1 puts it in the package.
+if [ "${ORION_BUNDLE_RKNN_RUNTIME:-0}" = 1 ]; then packaging/fetch-rknn-runtime.sh "$STAGE/lib"; fi
 [ -d tools ] && { mkdir -p "$STAGE/share"; cp -r tools "$STAGE/share/tools"; }
-cp packaging/install.sh packaging/orion.service "$STAGE/"
+cp packaging/install.sh packaging/orion.service packaging/fetch-rknn-runtime.sh "$STAGE/"
 cp LICENSE "$STAGE/"
 mkdir -p "$STAGE/share/licenses"
-for d in detector daemon calib; do [ -f "$d/THIRD_PARTY.md" ] && cp "$d/THIRD_PARTY.md" "$STAGE/share/licenses/THIRD_PARTY-$d.md"; done
+for d in detector daemon calib npu; do [ -f "$d/THIRD_PARTY.md" ] && cp "$d/THIRD_PARTY.md" "$STAGE/share/licenses/THIRD_PARTY-$d.md"; done
 echo "$VERSION" > "$STAGE/VERSION"
 tar -C build/stage -czf "dist/orion-vision-$VERSION-linux-arm64.tar.gz" "orion-vision-$VERSION"
 ls -lh "dist/orion-vision-$VERSION-linux-arm64.tar.gz"

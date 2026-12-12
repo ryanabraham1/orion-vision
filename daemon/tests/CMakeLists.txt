@@ -12,9 +12,19 @@ add_executable(test_daemon
   test_misc.cpp
   test_discovery.cpp
   test_governor.cpp
+  test_objdet.cpp
 )
 target_include_directories(test_daemon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/doctest)
-target_link_libraries(test_daemon PRIVATE oriond_core)
+target_link_libraries(test_daemon PRIVATE oriond_core libjpeg-turbo::turbojpeg-static)
+target_compile_definitions(test_daemon PRIVATE ORION_TESTDATA_DIR="${CMAKE_SOURCE_DIR}/docs/testdata")
+# The NPU worker and the object pipeline are tested against the mock runtime where it is built
+# (host builds; the worker needs glibc, so not in the static cross build).
+if(TARGET orion-npu AND TARGET mockrknnrt)
+  target_compile_definitions(test_daemon PRIVATE
+    ORION_TEST_NPU_WORKER="$<TARGET_FILE:orion-npu>"
+    ORION_TEST_MOCK_RKNN="$<TARGET_FILE:mockrknnrt>")
+  add_dependencies(test_daemon orion-npu mockrknnrt)
+endif()
 target_compile_options(test_daemon PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 if(CMAKE_CROSSCOMPILING)
   target_link_options(test_daemon PRIVATE -static)
@@ -46,6 +56,12 @@ if(NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(tools.orion-sync PROPERTIES LABELS "unit;tools" TIMEOUT 300)
     add_test(NAME daemon.faults COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/faults.py --binary $<TARGET_FILE:oriond>)
     set_tests_properties(daemon.faults PROPERTIES LABELS "faults;e2e;slow" TIMEOUT 3600 RUN_SERIAL TRUE)
+    # Object detection against the mock NPU runtime (real oriond + real orion-npu worker).
+    if(TARGET orion-npu AND TARGET mockrknnrt)
+      add_test(NAME daemon.objdet-e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/objdet_e2e.py --binary $<TARGET_FILE:oriond>
+               --npu-worker $<TARGET_FILE:orion-npu> --mock-lib $<TARGET_FILE:mockrknnrt>)
+      set_tests_properties(daemon.objdet-e2e PROPERTIES LABELS "e2e;slow;objdet" TIMEOUT 900 RUN_SERIAL TRUE)
+    endif()
     # robotlib robot program (real WPILib 2026 + 2027 ntcore) <-> oriond; skipped (77) without WPILib
     add_test(NAME daemon.robot-e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/robot_e2e/run.py --binary $<TARGET_FILE:oriond>)
     set_tests_properties(daemon.robot-e2e PROPERTIES LABELS "e2e;robot" TIMEOUT 900 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)

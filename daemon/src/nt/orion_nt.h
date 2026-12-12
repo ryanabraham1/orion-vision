@@ -19,6 +19,11 @@ struct CamTopics {
       tracking_mode = 0;
 };
 
+/// Object-detection topics of a camera (docs/NT_SCHEMA.md), announced only when it is enabled.
+struct ObjTopics {
+  int objects = 0, classes = 0, poses = 0;
+};
+
 /// 1 s ring of robot headings in local time, interpolated at capture time.
 class HeadingBuffer {
  public:
@@ -69,6 +74,7 @@ class OrionNt {
   OrionNt(Nt4Client& nt, ClockSync& clock);
   void setup(const std::string& version);
   CamTopics camera(const std::string& nickname);
+  ObjTopics object_topics(const std::string& nickname);
 
   HeadingBuffer& heading() { return heading_; }
   PoseBuffer& robot_pose() { return robot_pose_; }
@@ -105,6 +111,7 @@ class OrionNt {
   uint32_t buf_clock_steps_ = 0;   // ClockSync steps seen by the robot-state buffers (NT thread)
   mutable std::mutex mu_;
   std::map<std::string, CamTopics> cams_;
+  std::map<std::string, ObjTopics> obj_cams_;
   std::map<std::string, Pose3> r2c_override_;
   bool enabled_ = false, record_ = false;
   std::string match_, alliance_;

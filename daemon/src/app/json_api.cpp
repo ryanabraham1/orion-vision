@@ -66,6 +66,7 @@ json camera_status(const CameraStatusData& s) {
   } else {
     j["poseModel"] = nullptr;
   }
+  j["objectDetection"] = object_status(s.objects);
   const auto& t = s.tracking;
   auto opt = [](const std::optional<double>& v) { return v ? json(r3(*v)) : json(nullptr); };
   auto pct = [](const TrackingStatusData::Pct& p) {
@@ -109,6 +110,72 @@ json transform(const Pose3& p) {
   double r, pi, y;
   rpy_from_rot(p.R, r, pi, y);
   return {{"x", p.t.x}, {"y", p.t.y}, {"z", p.t.z}, {"rollDeg", rad2deg(r)}, {"pitchDeg", rad2deg(pi)}, {"yawDeg", rad2deg(y)}};
+}
+
+json object_status(const objdet::ObjectStatusData& s) {
+  auto str = [](const std::string& v) { return v.empty() ? json(nullptr) : json(v); };
+  auto dim = [](int v) { return v > 0 ? json(v) : json(nullptr); };
+  return {{"state", s.state},
+          {"error", str(s.error)},
+          {"model", str(s.model)},
+          {"layout", str(s.layout)},
+          {"inputWidth", dim(s.in_w)},
+          {"inputHeight", dim(s.in_h)},
+          {"quantized", s.quantized ? json(*s.quantized) : json(nullptr)},
+          {"numClasses", dim(s.num_classes)},
+          {"input", str(s.input)},
+          {"workers", s.workers},
+          {"cores", s.cores},
+          {"fps", r3(s.fps)},
+          {"objects", s.objects},
+          {"preprocessMs", r3(s.pre_ms)},
+          {"inferenceMs", r3(s.infer_ms)},
+          {"postprocessMs", r3(s.post_ms)},
+          {"latencyMs", r3(s.lat_ms)},
+          {"latencyP99Ms", r3(s.lat_p99)},
+          {"counters", {{"results", s.results}, {"stale", s.stale}, {"errors", s.errors}, {"restarts", s.restarts}}},
+          {"warnings", s.warnings}};
+}
+
+json objects_result(const objdet::ObjectsResultData& r) {
+  auto r1 = [](double v) { return std::round(v * 10.0) / 10.0; };
+  auto r4 = [](double v) { return std::round(v * 10000.0) / 10000.0; };
+  json objs = json::array();
+  for (const auto& o : r.objects) {
+    const bool bearing = o.flags & objdet::kObjBearingValid, pos = o.flags & objdet::kObjPositionValid;
+    const char* method = nullptr;
+    if (pos) {
+      if (o.flags & objdet::kObjFloorContact) method = "floor";
+      else if ((o.flags & objdet::kObjGround) && (o.flags & objdet::kObjSize)) method = "fused";
+      else if (o.flags & objdet::kObjGround) method = "ground";
+      else method = "size";
+    }
+    objs.push_back({{"classId", o.class_id},
+                    {"label", o.label},
+                    {"confidence", r4(o.confidence)},
+                    {"trackId", o.track_id},
+                    {"ageFrames", o.age_frames},
+                    {"box", {r1(o.box[0]), r1(o.box[1]), r1(o.box[2]), r1(o.box[3])}},
+                    {"clipped", bool(o.flags & objdet::kObjClipped)},
+                    {"yawDeg", bearing ? json(r3(rad2deg(o.yaw))) : json(nullptr)},
+                    {"elevationDeg", bearing ? json(r3(rad2deg(o.elevation))) : json(nullptr)},
+                    {"robot", pos ? json{r4(o.robot.x), r4(o.robot.y), r4(o.robot.z)} : json(nullptr)},
+                    {"distanceM", pos ? json(r4(o.distance)) : json(nullptr)},
+                    {"rangeStdM", pos ? json(r4(o.range_std)) : json(nullptr)},
+                    {"method", method ? json(method) : json(nullptr)},
+                    {"field", o.has_field ? json{r4(o.field.x), r4(o.field.y), r4(o.field.z)} : json(nullptr)}});
+  }
+  return {{"camera", r.camera},
+          {"seq", r.seq},
+          {"captureUs", r.capture_us},
+          {"captureServerUs", r.capture_server_us},
+          {"timeSynced", r.time_synced},
+          {"width", r.width},
+          {"height", r.height},
+          {"inferenceMs", r3(r.inference_ms)},
+          {"latencyMs", r3(r.latency_ms)},
+          {"calibrated", r.calibrated},
+          {"objects", objs}};
 }
 
 json frame_result(const FrameResultData& r) {

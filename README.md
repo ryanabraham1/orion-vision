@@ -124,6 +124,8 @@ at 60 fps, depending on how many tags are visible), but camera previews are not:
 |---|---|
 | `oriond` | The daemon: V4L2 capture, JPEG decode, detection, pose estimation, NetworkTables 4, time sync, recording, HTTP API and the embedded dashboard |
 | Dashboard | Camera setup, live preview, calibration, recordings and settings, served by `oriond` on port 5800 |
+| Object detection | Optional, per camera: runs the same `.rknn` YOLO models PhotonVision takes on the Orange Pi's NPU beside the tag pipeline, and solves each object's position relative to the robot and on the field. [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md) |
+| `orion-npu` | The small worker process that runs those models through Rockchip's runtime |
 | `robotlib/` | Header-only C++ robot library for WPILib 2026 and the 2027 (SystemCore) alpha |
 | `java/` | Java port of the robot library |
 | `orion-bench` | Detector benchmark for measuring your own hardware |
@@ -195,13 +197,18 @@ Architecture and contracts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 - **Frame rate on the Pi.** The Pi figures above are estimates. Heavily cluttered scenes are
   expected to exceed the 12 ms detection budget on two cores.
 - **The installer.** `install.sh` has not been run on a real Pi.
+- **Object detection on a real NPU.** Tested end to end with a stand-in for Rockchip's runtime
+  only. No model has been run on an RK3588 through Orion, so its speed there is unknown.
 - **Calibration with a physical board.** Tested against rendered boards only.
 
 ## License
 
 Orion's own code is under the [MIT licence](LICENSE). Third-party components keep their own
 licences, listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md),
-[`daemon/THIRD_PARTY.md`](daemon/THIRD_PARTY.md) and [`calib/THIRD_PARTY.md`](calib/THIRD_PARTY.md).
+[`daemon/THIRD_PARTY.md`](daemon/THIRD_PARTY.md), [`calib/THIRD_PARTY.md`](calib/THIRD_PARTY.md) and
+[`npu/THIRD_PARTY.md`](npu/THIRD_PARTY.md). Object detection uses Rockchip's closed-source NPU
+runtime library, which is not part of Orion and is downloaded from Rockchip on the coprocessor
+(see [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md), "Installing the runtime").
 The SD-card images also contain Armbian and Debian software under their own licences.
 
 ## Flashable SD-card image

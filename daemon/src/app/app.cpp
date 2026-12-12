@@ -61,7 +61,7 @@ App::~App() { stop(); }
 bool App::start(std::string& err) {
   started_us_ = mono_us();
   const std::string& d = opt_.data_dir;
-  for (const char* sub : {"", "/calibrations", "/fields", "/recordings", "/logs"}) fs::mkdirs(d + sub);
+  for (const char* sub : {"", "/calibrations", "/fields", "/recordings", "/logs", "/models"}) fs::mkdirs(d + sub);
   if (!fs::is_dir(d)) {
     err = "data dir " + d + " does not exist and cannot be created";
     return false;
@@ -87,6 +87,14 @@ bool App::start(std::string& err) {
   recorder_->recover();
   // MP4 export holds still (SIGSTOP) while a recording runs: the SD card belongs to the recorder.
   exporter_ = std::make_unique<VideoExporter>(d + "/recordings", [this] { return recorder_->active(); });
+
+  npu_ = objdet::discover_runtime();
+  models_ = std::make_unique<objdet::ModelStore>(d + "/models");
+  models_->set_allow_mock(npu_.mock);
+  if (npu_.available())
+    log::info("object detection: worker {}, runtime {}{}", npu_.worker, npu_.library, npu_.mock ? " (test runtime)" : "");
+  else
+    log::info("object detection unavailable: {}", npu_.reason);
 
   Settings s = config_->settings();
   std::string name = "orion-" + (s.hostname.empty() ? hostname() : s.hostname);
@@ -363,6 +371,8 @@ void App::apply_camera(const std::string& id) {
           log::warn("cannot persist camera identity: {}", e);
       };
       deps.on_frame = [this] { events_.wake(); };
+      deps.models = models_.get();
+      deps.npu = &npu_;
       p = std::make_shared<CameraPipeline>(id, index, std::move(deps));
       p->calibration().on_change([this, id] { post_calibration_event(id); });
       pipes_[id] = p;
@@ -372,6 +382,104 @@ void App::apply_camera(const std::string& id) {
     detected_.erase(id);
   }
   p->configure(*cfg, lay);
+  rebalance_objects();
+}
+
+void App::rebalance_objects() {
+  // Which cameras run object detection, in id order (stable across calls).
+  struct Want {
+    std::shared_ptr<CameraPipeline> pipe;
+    int parallelism = 0;
+  };
+  std::vector<Want> wants;
+  std::vector<std::shared_ptr<CameraPipeline>> idle;
+  std::vector<int> used_slots;
+  std::vector<std::pair<std::string, std::shared_ptr<CameraPipeline>>> pipes;
+  {
+    std::lock_guard lk(cams_mu_);
+    for (const auto& [id, p] : pipes_) {
+      used_slots.push_back(p->index());
+      pipes.push_back({id, p});
+    }
+  }
+  for (const auto& [id, p] : pipes) {
+    auto cfg = config_->camera(id);
+    if (cfg && cfg->enabled && cfg->object_detection.enabled && !cfg->object_detection.model.empty())
+      wants.push_back({p, cfg->object_detection.parallelism});
+    else idle.push_back(p);
+  }
+  // Worker threads: the A76 pair of a camera slot nobody uses, if there is one (a single-camera
+  // setup); otherwise the A55 cores, away from the tag pipelines.
+  const std::vector<int> avail = available_cpus();
+  std::vector<int> cpus;
+  for (int slot = 0; slot < 2; ++slot) {
+    if (std::find(used_slots.begin(), used_slots.end(), slot) != used_slots.end()) continue;
+    for (int c : plan_cpus(slot, avail).pipeline) cpus.push_back(c);
+  }
+  if (cpus.empty()) cpus = background_cpus(avail);
+  // NPU cores: an explicit `parallelism` is honoured; "auto" cameras share what is left equally
+  // (at least one each). With more instances than cores, cores are shared.
+  const int cores = std::max(1, npu_.cores);
+  int fixed = 0, autos = 0;
+  for (const auto& w : wants) {
+    if (w.parallelism > 0) fixed += std::min(w.parallelism, cores);
+    else ++autos;
+  }
+  const int left = std::max(0, cores - fixed);
+  int next = 0, auto_seen = 0;
+  for (const auto& w : wants) {
+    int n;
+    if (w.parallelism > 0) n = std::min(w.parallelism, cores);
+    else n = std::max(1, left / std::max(1, autos) + (auto_seen++ < left % std::max(1, autos) ? 1 : 0));
+    std::vector<int> mine;
+    for (int k = 0; k < n; ++k) mine.push_back(next++ % cores);
+    w.pipe->set_object_resources(mine, cpus);
+  }
+  for (const auto& p : idle) p->set_object_resources({}, cpus);
+}
+
+void App::models_changed() {
+  std::vector<std::shared_ptr<CameraPipeline>> pipes;
+  {
+    std::lock_guard lk(cams_mu_);
+    for (const auto& [id, p] : pipes_) pipes.push_back(p);
+  }
+  for (const auto& p : pipes) p->models_changed();
+}
+
+std::vector<std::string> App::model_users(const std::string& id) {
+  std::vector<std::string> out;
+  for (const auto& [cid, cfg] : config_->cameras())
+    if (cfg.object_detection.model == id) out.push_back(cid);
+  return out;
+}
+
+json App::models_json() {
+  json out = json::array();
+  for (const auto& m : models_->list()) out.push_back(objdet::ModelStore::to_json(m, model_users(m.id)));
+  return out;
+}
+
+json App::model_json(const std::string& id) {
+  auto m = models_->get(id);
+  if (!m) return nullptr;
+  return objdet::ModelStore::to_json(*m, model_users(id));
+}
+
+json App::npu_json() {
+  std::string api, drv;
+  objdet::runtime_versions(api, drv);
+  auto str = [](const std::string& v) { return v.empty() ? json(nullptr) : json(v); };
+  const auto load = objdet::read_npu_load();
+  return {{"available", npu_.available()},
+          {"reason", str(npu_.reason)},
+          {"worker", str(npu_.worker)},
+          {"library", str(npu_.library)},
+          {"runtime", str(api)},
+          {"driver", str(drv)},
+          {"cores", npu_.cores},
+          {"loadPercent", load ? json(*load) : json(nullptr)},
+          {"mock", npu_.mock}};
 }
 
 void App::forget_camera(const std::string& id) {
@@ -386,6 +494,7 @@ void App::forget_camera(const std::string& id) {
   p->stop();
   // Frames queued for the recorder point into this pipeline's frame pools, which die with it.
   if (recorder_) recorder_->drop_camera(id);
+  rebalance_objects();
 }
 
 std::shared_ptr<CameraPipeline> App::pipeline(const std::string& id) {
@@ -544,6 +653,7 @@ json App::status_json() {
       {"cameras", cams},
       {"recording", api::recording_state(recorder_->state())},
       {"network", network_json()},
+      {"npu", npu_json()},
   };
   api::sanitize_numbers(j);
   return j;

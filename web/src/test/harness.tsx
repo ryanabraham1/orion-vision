@@ -41,8 +41,65 @@ export class FakeEventSource {
   }
 }
 
-/** Routes fetch() to the in-memory mock daemon. */
+/**
+ * XMLHttpRequest double for raw uploads (`uploadRaw`): the body goes to the mock daemon, with one progress event at
+ * half and one at the end. A test can hold the answer back with `FakeXMLHttpRequest.gate` to look at the progress bar.
+ */
+export class FakeXMLHttpRequest {
+  static daemon: MockDaemon | null = null;
+  static gate: Promise<void> | null = null;
+  static sent: { method: string; url: URL; headers: Record<string, string>; bytes: number }[] = [];
+  upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = { onprogress: null };
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  ontimeout: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  status = 0;
+  statusText = '';
+  responseText = '';
+  timeout = 0;
+  private method = 'GET';
+  private url = new URL('http://dash.test/');
+  private headers: Record<string, string> = {};
+  private aborted = false;
+  open(method: string, url: string) {
+    this.method = method;
+    this.url = new URL(url, 'http://dash.test');
+  }
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value;
+  }
+  abort() {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.onabort?.();
+  }
+  send(body: Blob) {
+    void (async () => {
+      const raw = new Uint8Array(await body.arrayBuffer());
+      const daemon = FakeXMLHttpRequest.daemon;
+      if (this.aborted || !daemon) return;
+      FakeXMLHttpRequest.sent.push({ method: this.method, url: this.url, headers: { ...this.headers }, bytes: raw.length });
+      await act(async () => this.upload.onprogress?.({ lengthComputable: true, loaded: raw.length / 2, total: raw.length }));
+      if (FakeXMLHttpRequest.gate) await FakeXMLHttpRequest.gate;
+      if (this.aborted) return;
+      const r = daemon.handle({ method: this.method, path: this.url.pathname, query: this.url.searchParams, rawBody: raw });
+      this.status = r.status;
+      this.responseText = r.json === undefined ? '' : JSON.stringify(r.json);
+      await act(async () => {
+        this.upload.onprogress?.({ lengthComputable: true, loaded: raw.length, total: raw.length });
+        this.onload?.();
+      });
+    })();
+  }
+}
+
+/** Routes fetch() and raw uploads to the in-memory mock daemon. */
 export function installFakeApi(daemon: MockDaemon) {
+  FakeXMLHttpRequest.daemon = daemon;
+  FakeXMLHttpRequest.gate = null;
+  FakeXMLHttpRequest.sent = [];
+  vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

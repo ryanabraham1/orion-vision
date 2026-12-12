@@ -42,7 +42,8 @@ namespace {
 
 constexpr int kMaxStreams = 32;            // concurrent SSE + MJPEG clients
 constexpr size_t kMaxJsonBody = 1u << 20;  // 1 MB for JSON requests
-constexpr size_t kMaxUpload = 64u << 20;   // zip import / field layouts
+constexpr size_t kMaxUpload = 64u << 20;   // one model file / field layouts
+constexpr size_t kMaxImport = 256u << 20;  // zip import: an export carries the models (stored, not deflated)
 
 void send_json(Response& res, const json& j, int status = 200) {
   res.status = status;
@@ -226,7 +227,7 @@ HttpServer::~HttpServer() { stop(); }
 bool HttpServer::start(const std::string& bind, int port, std::string& err) {
   svr_ = std::make_unique<httplib::Server>();
   svr_->new_task_queue = [] { return new httplib::ThreadPool(64); };
-  svr_->set_payload_max_length(kMaxUpload);
+  svr_->set_payload_max_length(kMaxImport);
   svr_->set_read_timeout(5, 0);
   svr_->set_write_timeout(5, 0);
   svr_->set_keep_alive_max_count(1000);
@@ -345,6 +346,15 @@ void HttpServer::routes() {
     for (const auto& name : app.layouts().names())
       if (!app.layouts().is_builtin(name))
         if (auto l = app.layouts().get(name)) entries.push_back({"fields/" + name + ".json", field_layout_to_wpilib_json(*l).dump(2), ""});
+    // Object-detection models with their metadata (already compressed data: the zip stores them
+    // nearly as they are).
+    for (const auto& m : app.models().list()) {
+      const std::string base = app.models().dir() + "/" + m.id;
+      auto bin = fs::read_file(base + ".rknn", kMaxUpload);
+      if (!bin) continue;
+      entries.push_back({"models/" + m.id + ".rknn", std::move(*bin), ""});
+      if (auto meta = fs::read_file(base + ".json", 1u << 20)) entries.push_back({"models/" + m.id + ".json", *meta, ""});
+    }
     std::string out, err;
     if (!zip::write(entries, out, 6, &err)) return send_error(res, 500, "internal", "zip: " + err);
     res.set_header("Content-Disposition", "attachment; filename=\"orion-config.zip\"");
@@ -354,7 +364,7 @@ void HttpServer::routes() {
   s.Post("/api/v1/system/import", [&, this](const Request& req, Response& res) {
     std::map<std::string, std::string> files;
     std::string err;
-    if (!zip::read(req.body, files, kMaxUpload, &err)) return send_error(res, 400, "bad_zip", "not a valid zip: " + err);
+    if (!zip::read(req.body, files, kMaxImport, &err)) return send_error(res, 400, "bad_zip", "not a valid zip: " + err);
     auto it = files.find("config.json");
     if (it == files.end()) return send_error(res, 400, "invalid", "zip has no config.json");
     json cfg = json::parse(it->second, nullptr, false);
@@ -362,6 +372,7 @@ void HttpServer::routes() {
     // Validate everything before writing anything.
     std::vector<Calibration> cals;
     std::vector<std::pair<std::string, std::string>> layouts;
+    std::vector<std::pair<std::string, const std::string*>> model_files;   // file name, content
     try {
       for (const auto& [name, body] : files) {
         if (name == "config.json") continue;
@@ -387,14 +398,29 @@ void HttpServer::routes() {
           if (lj.is_discarded()) return send_error(res, 400, "invalid", name + " is not valid JSON");
           parse_field_layout(lj, ln);
           layouts.emplace_back(ln, body);
+        } else if (name.rfind("models/", 0) == 0) {
+          const std::string file = name.substr(7);
+          const bool is_model = file.ends_with(".rknn"), is_meta = file.ends_with(".json");
+          if (!is_model && !is_meta) continue;
+          if (!fs::safe_component(file) || !objdet::valid_model_id(file.substr(0, file.size() - 5)))
+            return send_error(res, 400, "invalid", "bad model entry " + name);
+          if (is_meta && json::parse(body, nullptr, false).is_discarded())
+            return send_error(res, 400, "invalid", name + " is not valid JSON");
+          if (is_model && !objdet::inspect_rknn(body).is_rknn && body.rfind("MOCKRKNN", 0) != 0)
+            return send_error(res, 400, "invalid", name + " is not an RKNN model");
+          model_files.emplace_back(file, &body);
         }
       }
       std::lock_guard lk(rmw_);
       for (auto& [ln, body] : layouts) app.layouts().put(ln, body);
+      for (auto& [file, body] : model_files)
+        if (!fs::atomic_write(app.models().dir() + "/" + file, *body, &err))
+          return send_error(res, 507, "storage", "cannot save model " + file + ": " + err);
       for (auto& c : cals)
         if (!app.calibrations().put(c, err)) return send_error(res, 507, "storage", "cannot save calibration: " + err);
       bool saved = app.config().replace_all(cfg, &err);
       app.reload_all();
+      if (!model_files.empty()) app.models_changed();
       if (!saved) return send_error(res, 507, "storage", "configuration imported but NOT saved: " + err);
     } catch (const ConfigError& e) {
       return send_error(res, 400, "invalid", e.what());
@@ -455,6 +481,10 @@ void HttpServer::routes() {
       if (oid != id && oc.nickname == nc.nickname)
         return send_error(res, 409, "conflict", "nickname '" + nc.nickname + "' is already used by camera " + oid);
     if (nc.enabled && nc.source.empty()) return send_error(res, 400, "invalid", "source is required to enable a camera");
+    if (const auto po = patch.find("objectDetection");
+        po != patch.end() && po->is_object() && po->contains("model") && !nc.object_detection.model.empty() &&
+        !app.models().get(nc.object_detection.model))
+      return send_error(res, 400, "invalid", "objectDetection.model: unknown model '" + nc.object_detection.model + "'");
     if (nc.enabled) {
       // Reject unknown source kinds / unsafe v4l2 paths up front (the pipeline would only log it).
       auto colon = nc.source.find(':');
@@ -850,6 +880,77 @@ void HttpServer::routes() {
     res.status = 204;
   });
 
+  // ---- object-detection models ----------------------------------------------------------------
+  s.Get("/api/v1/models", [&](const Request&, Response& res) { send_json(res, app.models_json()); });
+
+  s.Post("/api/v1/models", [&, this](const Request& req, Response& res) {
+    if (!req.has_param("filename")) return send_error(res, 400, "invalid", "the filename parameter is required");
+    if (req.body.empty()) return send_error(res, 400, "invalid", "the request body must be the .rknn file");
+    if (req.body.size() > kMaxUpload) return send_error(res, 413, "too_large", "the model is larger than 64 MB");
+    objdet::ModelStore::Upload up;
+    up.filename = req.get_param_value("filename");
+    up.name = req.get_param_value("name");
+    up.version = req.get_param_value("version");
+    up.has_labels = req.has_param("labels");
+    up.labels_csv = req.get_param_value("labels");
+    for (const char* k : {"width", "height", "replace"}) {
+      if (!req.has_param(k)) continue;
+      const std::string v = req.get_param_value(k);
+      if (v.empty() || v.size() > 5 || v.find_first_not_of("0123456789") != std::string::npos)
+        return send_error(res, 400, "invalid", std::string(k) + ": must be a number");
+    }
+    up.width = int_param(req, "width", 0, 0, 4096);
+    up.height = int_param(req, "height", 0, 0, 4096);
+    up.replace = int_param(req, "replace", 0, 0, 1) == 1;
+    std::lock_guard lk(rmw_);
+    try {
+      const objdet::ModelMeta m = app.models().add(up, req.body);
+      app.models_changed();
+      log::info("model '{}' stored ({} bytes, {}, {} labels)", m.id, m.size_bytes, m.version, m.labels.size());
+      send_json(res, app.model_json(m.id), 201);
+    } catch (const objdet::ModelError& e) {
+      send_error(res, e.http, e.code, e.what());
+    }
+  });
+
+  s.Put(R"(/api/v1/models/([^/]+))", [&, this](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    json patch;
+    if (!parse_object_body(req, res, patch)) return;
+    std::lock_guard lk(rmw_);
+    try {
+      app.models().update(id, patch);
+      app.models_changed();
+      send_json(res, app.model_json(id));
+    } catch (const objdet::ModelError& e) {
+      send_error(res, e.http, e.code, e.what());
+    }
+  });
+
+  s.Delete(R"(/api/v1/models/([^/]+))", [&, this](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    std::lock_guard lk(rmw_);
+    if (!app.models().get(id)) return send_error(res, 404, "not_found", "unknown model");
+    if (const auto users = app.model_users(id); !users.empty())
+      return send_error(res, 409, "in_use", "the model is selected on camera " + users[0]);
+    try {
+      app.models().remove(id);
+      app.models_changed();
+      res.status = 204;
+    } catch (const objdet::ModelError& e) {
+      send_error(res, e.http, e.code, e.what());
+    }
+  });
+
+  s.Get(R"(/api/v1/models/([^/]+)/file)", [&](const Request& req, Response& res) {
+    const std::string id = req.matches[1];
+    if (!app.models().get(id)) return send_error(res, 404, "not_found", "unknown model");
+    auto data = fs::read_file(app.models().file_path(id), kMaxUpload);
+    if (!data) return send_error(res, 404, "not_found", "unknown model");
+    res.set_header("Content-Disposition", "attachment; filename=\"" + id + ".rknn\"");
+    res.set_content(std::move(*data), "application/octet-stream");
+  });
+
   // ---- recording ------------------------------------------------------------------------------
   s.Get("/api/v1/recording", [&](const Request&, Response& res) { send_json(res, api::recording_state(app.recorder().state())); });
 
@@ -1003,6 +1104,8 @@ void HttpServer::routes() {
       int64_t log_seq = 0;
       std::set<std::string> filter;
       std::map<std::string, std::pair<uint64_t, int64_t>> frames;   // id -> (result seq, last sent)
+      std::map<std::string, std::pair<uint64_t, int64_t>> objects;  // same, object-detection results
+      objdet::ObjectsResultData objs;
       int64_t last_write = 0;
       bool first = true;
       FrameResultData r;
@@ -1052,6 +1155,16 @@ void HttpServer::routes() {
             if (!st->filter.empty() && !st->filter.count(id)) continue;
             auto p = app_.pipeline(id);
             if (!p) continue;
+            auto& os_ = st->objects[id];
+            if (now - os_.second >= app_.sse_frame_period_us()) {
+              const uint64_t osq = p->latest_objects(st->objs);
+              if (osq != os_.first && st->objs.valid) {
+                os_ = {osq, now};
+                json oj = api::objects_result(st->objs);
+                api::sanitize_numbers(oj);
+                out += "event: objects\ndata: " + oj.dump() + "\n\n";
+              }
+            }
             auto& fs_ = st->frames[id];
             if (now - fs_.second < app_.sse_frame_period_us()) continue;   // latest wins
             uint64_t sq = p->latest_result(st->r);

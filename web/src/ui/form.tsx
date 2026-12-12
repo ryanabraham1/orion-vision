@@ -121,13 +121,14 @@ export function NumInput({ id, value, onChange, min, max, step = 'any', decimals
 
 // ---- rows in the "key … value" card style ----
 
-export function RowField({ label, children, error, hint, more, stacked = false }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode; /** Longer help shown after "More". */ more?: ReactNode; /** Label above a full-width control instead of beside a 112 px one. */ stacked?: boolean }) {
+export function RowField({ label, children, error, hint, more, stacked = false, below }: { label: ReactNode; children: (p: { id: string; describedBy?: string }) => ReactNode; error?: string; hint?: ReactNode; /** Longer help shown after "More". */ more?: ReactNode; /** Label above a full-width control instead of beside a 112 px one. */ stacked?: boolean; /** A second control across the whole row, between the value and the help text (a slider). */ below?: ReactNode }) {
   const id = useId();
   const eid = `${id}-e`;
   return (
     <div className={`kv edit ${stacked ? 'stacked' : ''}`}>
       <label htmlFor={id}>{label}</label>
       <span>{children({ id, describedBy: error ? eid : undefined })}</span>
+      {below && <span className="row-below">{below}</span>}
       {hint && !error && (
         <span className="row-note muted">
           <MoreHint more={more}>{hint}</MoreHint>
@@ -147,6 +148,26 @@ export function RowNum({ label, hint, more, ...p }: { label: ReactNode; hint?: R
   return (
     <RowField label={label} hint={hint} more={more} error={err}>
       {({ id, describedBy }) => <NumInput id={id} compact aria-describedby={describedBy} onInvalidText={setErr} {...p} />}
+    </RowField>
+  );
+}
+
+/**
+ * A number with a slider under it, for a value that is tuned by feel between two ends (a threshold). The number field is
+ * the row's labelled control and takes exact values; the slider moves in `step`s and both show the same value.
+ */
+export function RowRange({ label, sliderLabel, hint, more, value, onChange, min, max, step, decimals, disabled }: { label: ReactNode; /** Accessible name of the slider, e.g. "Confidence, slider". */ sliderLabel: string; hint?: ReactNode; more?: ReactNode; value: number; onChange: (n: number) => void; min: number; max: number; step: number; decimals?: number; disabled?: boolean }) {
+  const [err, setErr] = useState<string | undefined>(undefined);
+  const snap = (n: number) => (decimals != null ? Number(n.toFixed(decimals)) : n);
+  return (
+    <RowField
+      label={label}
+      hint={hint}
+      more={more}
+      error={err}
+      below={<input type="range" className="row-range" aria-label={sliderLabel} min={min} max={max} step={step} value={Number.isFinite(value) ? value : min} disabled={disabled} onChange={(e) => onChange(snap(Number(e.target.value)))} />}
+    >
+      {({ id, describedBy }) => <NumInput id={id} compact aria-describedby={describedBy} onInvalidText={setErr} value={value} onChange={onChange} min={min} max={max} decimals={decimals} disabled={disabled} />}
     </RowField>
   );
 }

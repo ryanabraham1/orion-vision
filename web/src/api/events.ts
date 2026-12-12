@@ -23,7 +23,7 @@ export type EventStreamOptions = {
   random?: () => number;
 };
 
-export const EVENT_NAMES = ['status', 'frame', 'calibration', 'recording', 'log'] as const;
+export const EVENT_NAMES = ['status', 'frame', 'objects', 'calibration', 'recording', 'log'] as const;
 
 /** Exponential backoff with ±20 % jitter: 1 s, 2 s, 4 s, 8 s, then 10 s. */
 export function backoffDelay(attempt: number, base = 1000, max = 10_000, random: () => number = Math.random): number {
