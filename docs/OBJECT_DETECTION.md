@@ -290,20 +290,23 @@ Object detection needs three things on the coprocessor. **Settings → Models** 
 the API) says which were found, and why not when one is missing.
 
 1. **`orion-npu`**, the worker program. Part of every release (`/opt/orion/bin/orion-npu`).
-2. **Rockchip's runtime library `librknnrt.so`.** It is Rockchip's closed-source library under
-   Rockchip's own licence, so the Orion release does not carry it by default. `install.sh` uses
-   the one the system already has (`/usr/lib/librknnrt.so`; the Orange Pi vendor images often
-   ship one) and otherwise downloads version 2.3.2 from Rockchip's repository
-   (`airockchip/rknn-toolkit2`, checked against a pinned SHA-256) into `/opt/orion/lib`. The Orion
-   SD-card image is built without it unless the builder passes `--with-rknn-runtime`. If it is
-   missing, connect the coprocessor to the internet once and run
+2. **Rockchip's runtime library `librknnrt.so`.** Part of every release and of the Orion SD-card
+   image: `install.sh` puts it in `/opt/orion/lib`, so nothing has to be downloaded on the
+   coprocessor. It is Rockchip's closed-source library, version 2.3.2, under Rockchip's own
+   licence (installed next to it as `librknnrt.LICENSE.txt`). It is not in the Orion repository:
+   `scripts/package.sh` downloads it from Rockchip's repository (`airockchip/rknn-toolkit2`) and
+   checks it against a pinned SHA-256 when the release is built.
+
+   A release built with `ORION_BUNDLE_RKNN_RUNTIME=0 scripts/package.sh` has no copy. Then
+   `install.sh` uses the one the system already has (`/usr/lib/librknnrt.so`; the Orange Pi
+   vendor images often ship one) and otherwise downloads the same file into `/opt/orion/lib`. If
+   that failed (no network), connect the coprocessor to the internet once and run
 
    ```
    sudo /opt/orion/share/fetch-rknn-runtime.sh && sudo systemctl restart orion
    ```
 
-   or copy a `librknnrt.so` (aarch64 Linux) to `/opt/orion/lib/` yourself. A release built with
-   `ORION_BUNDLE_RKNN_RUNTIME=1 scripts/package.sh` has the library inside.
+   or copy a `librknnrt.so` (aarch64 Linux) to `/opt/orion/lib/` yourself.
 3. **The kernel's NPU driver (`rknpu`).** The vendor 6.1 kernel of the Orion image has it. A
    mainline kernel does not (its NPU driver is a different one that this runtime cannot use).
 

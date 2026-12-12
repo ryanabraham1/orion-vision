@@ -23,9 +23,16 @@ ORION_ZIG_TARGET=aarch64-linux-gnu.2.31 cmake --build build/release-npu-arm64
 cp build/release-npu-arm64/orion-npu "$STAGE/bin/"
 ORION_ZIG_TARGET=aarch64-linux-gnu.2.31 zig objcopy --strip-debug "$STAGE/bin/orion-npu" "$STAGE/bin/orion-npu.s" 2>/dev/null &&
   mv "$STAGE/bin/orion-npu.s" "$STAGE/bin/orion-npu" && chmod +x "$STAGE/bin/orion-npu" || rm -f "$STAGE/bin/orion-npu.s"
-# Rockchip's runtime library is not ours to hand out by default (its licence is Rockchip's own):
-# install.sh downloads it on the coprocessor. ORION_BUNDLE_RKNN_RUNTIME=1 puts it in the package.
-if [ "${ORION_BUNDLE_RKNN_RUNTIME:-0}" = 1 ]; then packaging/fetch-rknn-runtime.sh "$STAGE/lib"; fi
+# Rockchip's NPU runtime library (closed source, Rockchip's own licence) goes into the package with
+# its licence text, so object detection works on a coprocessor that has never been online. It is
+# downloaded here from Rockchip's repository at a pinned version and SHA-256; it is not in this
+# repository. ORION_BUNDLE_RKNN_RUNTIME=0 builds a package without it (install.sh then downloads it
+# on the coprocessor).
+if [ "${ORION_BUNDLE_RKNN_RUNTIME:-1}" != 0 ]; then
+  packaging/fetch-rknn-runtime.sh "$STAGE/lib"
+  [ -f "$STAGE/lib/librknnrt.so" ] && [ -f "$STAGE/lib/librknnrt.LICENSE.txt" ] ||
+    { echo "package: Rockchip's runtime or its licence text is missing (ORION_BUNDLE_RKNN_RUNTIME=0 builds without)" >&2; exit 1; }
+fi
 [ -d tools ] && { mkdir -p "$STAGE/share"; cp -r tools "$STAGE/share/tools"; }
 cp packaging/install.sh packaging/orion.service packaging/fetch-rknn-runtime.sh "$STAGE/"
 cp LICENSE "$STAGE/"

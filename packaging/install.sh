@@ -31,13 +31,15 @@ ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="0e", TEST=="../power/co
 U
 udevadm control --reload-rules || true
 
-# Object detection: Rockchip's NPU runtime library. A release built with ORION_BUNDLE_RKNN_RUNTIME=1
-# carries it; otherwise it is downloaded from Rockchip's repository unless the system already has
-# one (the vendor images often do). Not fatal without a network: everything else works, and the
-# dashboard says what is missing (ORION_FETCH_RKNN_RUNTIME=0 skips the download).
+# Object detection: Rockchip's NPU runtime library. The release carries it (lib/, with Rockchip's
+# licence text). A release built with ORION_BUNDLE_RKNN_RUNTIME=0 does not: then it is downloaded
+# from Rockchip's repository unless the system already has one (the vendor images often do). That
+# is not fatal without a network: everything else works, and the dashboard says what is missing
+# (ORION_FETCH_RKNN_RUNTIME=0 skips the download).
 install -d /opt/orion/lib
 if [ -f "$HERE/lib/librknnrt.so" ]; then
   install -m 644 "$HERE/lib/librknnrt.so" /opt/orion/lib/librknnrt.so
+  [ -f "$HERE/lib/librknnrt.LICENSE.txt" ] && install -m 644 "$HERE/lib/librknnrt.LICENSE.txt" /opt/orion/lib/
 elif [ "${ORION_FETCH_RKNN_RUNTIME:-1}" != 0 ] && [ -x /opt/orion/share/fetch-rknn-runtime.sh ]; then
   have=""
   for d in /opt/orion/lib /usr/lib /usr/lib/aarch64-linux-gnu /usr/local/lib /lib; do

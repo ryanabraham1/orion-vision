@@ -17,9 +17,9 @@
 #   --hostname NAME     default: orion
 #   --user NAME --password PW   default login: orion / orion
 #   --generalize        image build mode: remove SSH host keys, machine-id, logs, caches, apt lists
-#   --with-rknn-runtime image build mode: put Rockchip's NPU runtime library (librknnrt.so, their
-#                       licence) in the image. Without it an image carries it only if the release
-#                       tarball does; a by-hand install downloads it either way (install.sh).
+#   --with-rknn-runtime image build mode, only for a release tarball built without Rockchip's NPU
+#                       runtime library (ORION_BUNDLE_RKNN_RUNTIME=0): download it into the image.
+#                       A normal release carries the library, and so does every image made from it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -104,7 +104,8 @@ done
 
 # ---------------------------------------------------------------------------------------------
 log "3/9 install Orion (release install.sh)"
-# An image that is handed out carries Rockchip's runtime library only when asked to.
+# Rockchip's runtime library comes with the release tarball. For a tarball built without it, an
+# image that is handed out only gets it when asked to (--with-rknn-runtime).
 RKNN_FETCH=1
 [ "$GENERALIZE" = 1 ] && [ "$WITH_RKNN" = 0 ] && RKNN_FETCH=0
 if [ "$OFFLINE" = 1 ]; then

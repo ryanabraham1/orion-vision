@@ -95,12 +95,17 @@ c_npu() { local o; o="$(inroot /opt/orion/bin/orion-npu --version 2>&1)" || { ec
 check "orion-npu --version (NPU worker, glibc)" c_npu
 c_rknn() {
   [ -x "$R/opt/orion/share/fetch-rknn-runtime.sh" ] || { echo "no /opt/orion/share/fetch-rknn-runtime.sh"; return 1; }
+  if [ -f "$REL/lib/librknnrt.so" ]; then   # the release carries the runtime: the image must too
+    cmp -s "$REL/lib/librknnrt.so" "$R/opt/orion/lib/librknnrt.so" || { echo "/opt/orion/lib/librknnrt.so is missing or differs from the release tarball"; return 1; }
+    [ -f "$R/opt/orion/lib/librknnrt.LICENSE.txt" ] || { echo "Rockchip's licence text is missing next to the runtime library"; return 1; }
+    echo "runtime library and its licence text installed from the release"; return 0
+  fi
   local f; for f in "$R/opt/orion/lib/librknnrt.so" "$R/usr/lib/librknnrt.so" "$R/usr/lib/aarch64-linux-gnu/librknnrt.so"; do
     [ -f "$f" ] && { echo "runtime library present: ${f#"$R"}"; return 0; }
   done
   echo "no librknnrt.so in the image (object detection: sudo /opt/orion/share/fetch-rknn-runtime.sh)"
 }
-check "NPU runtime: fetch script installed" c_rknn
+check "NPU runtime library (from the release) and fetch script" c_rknn
 c_same() { for f in oriond orion-bench orion-npu; do cmp -s "$REL/bin/$f" "$R/opt/orion/bin/$f" || { echo "$f differs from the release tarball"; return 1; }; done; echo "installed binaries are byte-identical to the tarball"; }
 check "binaries match the release tarball" c_same
 check "orion.service matches the tarball" cmp "$REL/orion.service" "$R/etc/systemd/system/orion.service"

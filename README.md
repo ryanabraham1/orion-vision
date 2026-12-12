@@ -207,8 +207,9 @@ Orion's own code is under the [MIT licence](LICENSE). Third-party components kee
 licences, listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md),
 [`daemon/THIRD_PARTY.md`](daemon/THIRD_PARTY.md), [`calib/THIRD_PARTY.md`](calib/THIRD_PARTY.md) and
 [`npu/THIRD_PARTY.md`](npu/THIRD_PARTY.md). Object detection uses Rockchip's closed-source NPU
-runtime library, which is not part of Orion and is downloaded from Rockchip on the coprocessor
-(see [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md), "Installing the runtime").
+runtime library `librknnrt.so`. It is not Orion's and not in this repository, but the release
+package and the SD-card image carry a copy, under Rockchip's own licence, with the licence text
+next to it (see [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md), "Installing the runtime").
 The SD-card images also contain Armbian and Debian software under their own licences.
 
 ## Flashable SD-card image
