@@ -11,12 +11,17 @@
 // loops, even at 60 fps) and by default only frames that carry a valid, time-synchronised pose
 // from a calibrated camera. Timestamps are capture times (middle of the exposure) in the FPGA
 // time base, ready for AddVisionMeasurement.
+//
+// Object detections (docs/OBJECT_DETECTION.md) come through the same handle:
+//
+//   for (const auto& frame : front.ReadObjectFrames()) { ... frame.objects ... }
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,7 +29,9 @@
 #include <vector>
 
 
+#include "orion/ObjectsPacket.h"
 #include "orion/ObservationPacket.h"
+#include "orion/OrionObject.h"
 #include "orion/WpilibCompat.h"
 
 namespace orion {
@@ -183,6 +190,7 @@ class OrionCamera {
 
   OrionCamera(ntc::NetworkTableInstance inst, std::string_view name) : m_name{name} {
     auto table = inst.GetTable("orion")->GetSubTable(name);
+    m_table = table;
     m_observationSub = table->GetRawTopic("observation")
                            .Subscribe("orion.obs.v1", {},
                                       {.pollStorage = 40,
@@ -245,6 +253,46 @@ class OrionCamera {
   /// The most recent frame seen by a read call (may have no pose).
   const std::optional<OrionObservation>& GetLatest() const { return m_latest; }
 
+  /// Every object-detection frame received since the previous call, oldest first, including
+  /// frames in which nothing was detected (so robot code can tell "nothing there" from "no
+  /// data"). Call once per robot loop. Frames are not filtered: check `timeSynced` before using
+  /// a timestamp and `PositionValid()` before using a position.
+  ///
+  /// The first call subscribes to the object topics (see EnsureObjectSubscriptions), so it
+  /// returns nothing; frames arrive from the next loop on.
+  std::vector<OrionObjectFrame> ReadObjectFrames() {
+    EnsureObjectSubscriptions();
+    std::vector<OrionObjectFrame> out;
+    auto queue = m_objectsSub.ReadQueue();
+    if (queue.empty()) return out;
+    RefreshObjectClasses();
+    out.reserve(queue.size());
+    for (const auto& raw : queue) {
+      auto packet = ObjectsPacket::Decode(raw.value);
+      if (!packet) {
+        ++m_malformedObjectPackets;
+        continue;
+      }
+      out.push_back(OrionObjectFrame::From(m_name, *packet, raw.time, m_objectClasses));
+    }
+    if (!out.empty()) m_latestObjects = out.back();
+    return out;
+  }
+
+  /// The most recent frame returned by ReadObjectFrames() (may hold no objects).
+  const std::optional<OrionObjectFrame>& GetLatestObjectFrame() const { return m_latestObjects; }
+
+  /// Labels of the object-detection model running on this camera, index = class id. Empty until
+  /// the coprocessor has published them (or while object detection is off).
+  const std::vector<std::string>& GetObjectClasses() {
+    EnsureObjectSubscriptions();
+    RefreshObjectClasses();
+    return m_objectClasses;
+  }
+
+  /// Object packets that failed to decode (non-zero means a library/daemon version mismatch).
+  uint64_t GetMalformedObjectPackets() const { return m_malformedObjectPackets; }
+
   /// True while the coprocessor reports that the camera is delivering frames.
   bool IsConnected() const { return m_connectedSub.Get(); }
   /// Frames per second the coprocessor is processing.
@@ -257,8 +305,41 @@ class OrionCamera {
   uint64_t GetMalformedPackets() const { return m_malformedPackets; }
 
  private:
+  // The object topics are subscribed on first use, not in the constructor. A subscription with
+  // sendAll and a 40-value poll queue makes ntcore copy and keep every published packet (up to
+  // 4.7 kB each at 64 objects) until somebody reads the queue; a team that runs object detection
+  // for the dashboard only, or not at all, should not pay for that on the robot. The price of
+  // being lazy is that the first ReadObjectFrames() call returns nothing.
+  void EnsureObjectSubscriptions() {
+    if (m_objectsSubscribed) return;
+    m_objectsSubscribed = true;
+    m_objectsSub = m_table->GetRawTopic("objects")
+                       .Subscribe("orion.objects.v1", {},
+                                  {.pollStorage = 40,
+                                   .periodic = 0.005,
+                                   .sendAll = true,
+                                   .keepDuplicates = true});
+    m_objectClassesSub = m_table->GetStringArrayTopic("object_classes").Subscribe({});
+  }
+
+  // The labels change only when another model is selected: re-read them only then.
+  void RefreshObjectClasses() {
+    const int64_t change = m_objectClassesSub.GetLastChange();
+    if (change == m_objectClassesChange) return;
+    m_objectClassesChange = change;
+    m_objectClasses = m_objectClassesSub.Get();
+  }
+
   std::string m_name;
+  std::shared_ptr<ntc::NetworkTable> m_table;
   ntc::RawSubscriber m_observationSub;
+  ntc::RawSubscriber m_objectsSub;
+  ntc::StringArraySubscriber m_objectClassesSub;
+  bool m_objectsSubscribed = false;
+  int64_t m_objectClassesChange = 0;
+  std::vector<std::string> m_objectClasses;
+  std::optional<OrionObjectFrame> m_latestObjects;
+  uint64_t m_malformedObjectPackets = 0;
   ntc::BooleanSubscriber m_connectedSub;
   ntc::DoubleSubscriber m_fpsSub;
   ntc::DoubleSubscriber m_latencySub;

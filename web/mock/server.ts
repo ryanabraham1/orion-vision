@@ -88,6 +88,15 @@ export async function startMockServer(opts: MockOptions & { port?: number; stati
           daemon.fmsAttached = v === '1' || v === 'true' ? true : v === '0' || v === 'false' ? false : null;
           return send(res, { status: 200, json: { fmsAttached: daemon.fmsAttached } });
         }
+        // /mock/npu?mode=ok|unavailable|error[&mock=1|0][&supported=1|0]: the object-detection scenario (tests use daemon.npuMode / npuMock / objectsSupported).
+        if (path === '/mock/npu') {
+          const mode = url.searchParams.get('mode');
+          if (mode === 'ok' || mode === 'unavailable' || mode === 'error') daemon.npuMode = mode;
+          const flag = (k: string) => (url.searchParams.get(k) === null ? undefined : url.searchParams.get(k) === '1' || url.searchParams.get(k) === 'true');
+          daemon.npuMock = flag('mock') ?? daemon.npuMock;
+          daemon.objectsSupported = flag('supported') ?? daemon.objectsSupported;
+          return send(res, { status: 200, json: { mode: daemon.npuMode, mock: daemon.npuMock, supported: daemon.objectsSupported } });
+        }
         return send(res, { status: 404, json: {} });
       }
       if (path.startsWith('/api/')) {

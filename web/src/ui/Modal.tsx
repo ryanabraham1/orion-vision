@@ -3,12 +3,12 @@ import { useFocusTrap } from '../lib/focus';
 import { Button } from './primitives';
 
 /** Accessible modal: focus moves in, Tab is trapped, Escape closes, focus returns on close. */
-export function Modal({ title, children, onClose, role = 'dialog' }: { title: string; children: ReactNode; onClose: () => void; role?: 'dialog' | 'alertdialog' }) {
+export function Modal({ title, children, onClose, role = 'dialog', form = false }: { title: string; children: ReactNode; onClose: () => void; role?: 'dialog' | 'alertdialog'; /** A dialog with fields to fill in: wider, scrolls when taller than the window, and a click beside it does not throw the typed text away. */ form?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref, true, onClose);
   return (
-    <div className="scrim" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={ref} className="modal" role={role} aria-modal="true" aria-label={title}>
+    <div className="scrim" role="presentation" onMouseDown={(e) => !form && e.target === e.currentTarget && onClose()}>
+      <div ref={ref} className={`modal ${form ? 'form' : ''}`} role={role} aria-modal="true" aria-label={title}>
         <h2>{title}</h2>
         {children}
       </div>

@@ -91,7 +91,22 @@ c_ver() { local o; o="$(inroot /opt/orion/bin/oriond --version)" || return 1; ec
 check "oriond --version (expects $EXPECT_VER)" c_ver
 c_bench() { local o; o="$(inroot /opt/orion/bin/orion-bench --help 2>&1)"; local rc=$?; [ $rc -eq 0 ] && [ -n "$o" ] && echo "$o" | head -1 || { echo "rc=$rc $o" | head -2; return 1; }; }
 check "orion-bench --help" c_bench
-c_same() { for f in oriond orion-bench; do cmp -s "$REL/bin/$f" "$R/opt/orion/bin/$f" || { echo "$f differs from the release tarball"; return 1; }; done; echo "installed binaries are byte-identical to the tarball"; }
+c_npu() { local o; o="$(inroot /opt/orion/bin/orion-npu --version 2>&1)" || { echo "orion-npu does not run: $o" | head -2; return 1; }; echo "$o" | head -1; }
+check "orion-npu --version (NPU worker, glibc)" c_npu
+c_rknn() {
+  [ -x "$R/opt/orion/share/fetch-rknn-runtime.sh" ] || { echo "no /opt/orion/share/fetch-rknn-runtime.sh"; return 1; }
+  if [ -f "$REL/lib/librknnrt.so" ]; then   # the release carries the runtime: the image must too
+    cmp -s "$REL/lib/librknnrt.so" "$R/opt/orion/lib/librknnrt.so" || { echo "/opt/orion/lib/librknnrt.so is missing or differs from the release tarball"; return 1; }
+    [ -f "$R/opt/orion/lib/librknnrt.LICENSE.txt" ] || { echo "Rockchip's licence text is missing next to the runtime library"; return 1; }
+    echo "runtime library and its licence text installed from the release"; return 0
+  fi
+  local f; for f in "$R/opt/orion/lib/librknnrt.so" "$R/usr/lib/librknnrt.so" "$R/usr/lib/aarch64-linux-gnu/librknnrt.so"; do
+    [ -f "$f" ] && { echo "runtime library present: ${f#"$R"}"; return 0; }
+  done
+  echo "no librknnrt.so in the image (object detection: sudo /opt/orion/share/fetch-rknn-runtime.sh)"
+}
+check "NPU runtime library (from the release) and fetch script" c_rknn
+c_same() { for f in oriond orion-bench orion-npu; do cmp -s "$REL/bin/$f" "$R/opt/orion/bin/$f" || { echo "$f differs from the release tarball"; return 1; }; done; echo "installed binaries are byte-identical to the tarball"; }
 check "binaries match the release tarball" c_same
 check "orion.service matches the tarball" cmp "$REL/orion.service" "$R/etc/systemd/system/orion.service"
 check "udev rules installed" grep -q video4linux "$R/etc/udev/rules.d/99-orion.rules"
@@ -111,6 +126,12 @@ c_daemon() {
   echo "status JSON ok, dashboard HTML ok ($(echo "$home" | wc -c) bytes), clean stop"
 }
 check "oriond runs: /api/v1/status and / (dashboard)" c_daemon
+c_ffmpeg() {
+  local e; e="$(inroot ffmpeg -hide_banner -encoders 2>/dev/null)" || { echo "ffmpeg missing or does not run"; return 1; }
+  echo "$e" | grep -Eq '^ V\S* +(libx264|libopenh264|h264_rkmpp) ' || { echo "ffmpeg has no H.264 encoder"; return 1; }
+  echo "ffmpeg with $(echo "$e" | grep -Eo '(libx264|libopenh264|h264_rkmpp)' | head -1) (MP4 export)"
+}
+check "ffmpeg with an H.264 encoder (MP4 export)" c_ffmpeg
 
 # ------------------------------------------------------------------ systemd
 echo "== systemd units"

@@ -111,6 +111,22 @@ struct TrackingCfg {
   TrackingConfig to_library() const;
 };
 
+/// Object detection on the NPU (docs/API.md CameraConfig.objectDetection).
+struct ObjectDetectionCfg {
+  bool enabled = false;
+  std::string model;                  // Model.id; "" = none
+  double confidence = 0.5;
+  double nms = 0.45;
+  int max_detections = 20;
+  double max_fps = 0;                 // 0 = every frame the NPU can take
+  int parallelism = 0;                // 0 = auto; model instances, one per NPU core
+  std::string color = "auto";         // auto | color | gray
+  std::vector<int> classes;           // class ids to keep; empty = all
+  std::string solve = "auto";         // auto | ground | size | off
+  bool operator==(const ObjectDetectionCfg&) const = default;
+};
+json to_json(const ObjectDetectionCfg& o);
+
 struct CameraConfig {
   std::string nickname = "cam0";
   bool enabled = true;
@@ -128,6 +144,7 @@ struct CameraConfig {
   PoseCfg pose;
   StreamCfg stream;
   TrackingCfg tracking;
+  ObjectDetectionCfg object_detection;
 };
 
 struct RecordingSettings {

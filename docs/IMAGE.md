@@ -130,7 +130,8 @@ config, so read it first).
   `orion-performance.service` (CPU governor `performance`), USB rules for cameras (no autosuspend,
   readable without root). Exactly what `install.sh` from the release does.
 - **Extra packages:** `v4l-utils` (`v4l2-ctl` for camera debugging), `avahi-daemon` + `libnss-mdns`
-  (for `orion.local`). Everything else is what the base image already had.
+  (for `orion.local`), `ffmpeg` (Debian's, run as a separate program for *Convert to MP4* on the
+  Recordings page). Everything else is what the base image already had.
 - **Hostname** `orion`, DHCP + link-local on Ethernet, mDNS via avahi (also announces an `_http._tcp`
   service on port 5800).
 - **Wi-Fi and Bluetooth off** (FRC rules and radio interference): the common Wi-Fi/Bluetooth kernel

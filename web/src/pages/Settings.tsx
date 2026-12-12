@@ -13,6 +13,7 @@ import { BandwidthUsage, NoBandwidthReport } from '../ui/BandwidthUsage';
 import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, MoreHint, PageHead, Segmented, SelectField, Status, TabPanel, Tabs, TextField, type TabSpec } from '../ui/primitives';
 import { useHashTab } from '../lib/route';
 import { useToast } from '../ui/Toasts';
+import { ModelsTab } from '../ui/ModelsCard';
 import { TimeSyncRows } from './Overview';
 
 /** WPILib's 10.TE.AM.2 for a team number: no leading zeros (254 -> 10.2.54.2, 5 -> 10.0.5.2). */
@@ -364,8 +365,8 @@ function layoutNameFromFile(name: string): string {
 
 type Confirm = 'restart' | 'reboot' | 'import' | 'delete-layout' | null;
 
-type SettingsTab = 'robot' | 'field' | 'device' | 'diagnostics';
-const SETTINGS_TAB_IDS: readonly SettingsTab[] = ['robot', 'field', 'device', 'diagnostics'];
+type SettingsTab = 'robot' | 'field' | 'models' | 'device' | 'diagnostics';
+const SETTINGS_TAB_IDS: readonly SettingsTab[] = ['robot', 'field', 'models', 'device', 'diagnostics'];
 
 export default function SettingsPage() {
   useDocumentTitle('Settings');
@@ -466,6 +467,7 @@ export default function SettingsPage() {
   const tabs: TabSpec<SettingsTab>[] = [
     { id: 'robot', label: 'Robot', flagged: has('team', 'ntServer', 'fieldMode', 'comp', 'home', 'sseHz', 'ntHz') },
     { id: 'field', label: 'Field', flagged: has('fieldLayout') },
+    { id: 'models', label: 'Models' },
     { id: 'device', label: 'Device', flagged: has('hostname') },
     { id: 'diagnostics', label: 'Diagnostics' },
   ];
@@ -593,6 +595,10 @@ export default function SettingsPage() {
                 />
               </Card>
             </div>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="models" active={tab === 'models'}>
+            <ModelsTab active={tab === 'models'} />
           </TabPanel>
 
           <TabPanel idBase={idBase} id="device" active={tab === 'device'}>

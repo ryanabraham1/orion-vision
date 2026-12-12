@@ -17,6 +17,7 @@
 #include "core/frame_pool.h"
 #include "core/latest.h"
 #include "core/stats.h"
+#include "objdet/object_pipeline.h"
 #include "orion/detector.h"
 #include "orion/tracking.h"
 #include "pipeline/calibration_service.h"
@@ -137,6 +138,7 @@ struct CameraStatusData {
   std::string decoder;
   TrackingStatusData tracking;
   std::optional<PoseModelData> pose_model;
+  objdet::ObjectStatusData objects;
 };
 
 class CameraPipeline {
@@ -150,6 +152,9 @@ class CameraPipeline {
     /// Called (capture thread) when the device identity was seen, so the app can persist it.
     std::function<void(const std::string& id, const std::string& name, const std::string& usb_path)> on_identity;
     std::function<void()> on_frame;   // after each processed frame (SSE wake-up)
+    // Object detection (optional: without a model store the camera has none).
+    objdet::ModelStore* models = nullptr;
+    const objdet::NpuRuntime* npu = nullptr;
   };
 
   CameraPipeline(std::string id, int index, Deps deps);
@@ -182,6 +187,16 @@ class CameraPipeline {
   void remove_watcher() { watchers_.fetch_sub(1); }
   uint64_t wait_gray(FrameRef& out, uint64_t last, std::chrono::milliseconds t) const {
     return gray_.wait_read(out, last, t);
+  }
+  /// Latest object-detection result (copy). `valid` is false until there is one.
+  uint64_t latest_objects(objdet::ObjectsResultData& out) const { return objdet_ ? objdet_->latest(out) : 0; }
+  /// NPU cores and worker-thread CPUs assigned to this camera's object detection by the app.
+  void set_object_resources(const std::vector<int>& npu_cores, const std::vector<int>& cpus) {
+    if (objdet_) objdet_->set_resources(npu_cores, cpus);
+  }
+  /// The model store changed: reload what this camera uses.
+  void models_changed() {
+    if (objdet_) objdet_->models_changed();
   }
   CalibrationService& calibration() { return *calib_; }
   /// Break temporal tracking continuity: the next frame is a full scan. Thread-safe.
@@ -237,12 +252,15 @@ class CameraPipeline {
   // Owned and swapped by the capture thread only (the process thread uses frame->pool).
   FramePool* gray_pool_ = nullptr;
   FramePool* jpeg_pool_ = nullptr;
+  FramePool* raw_pool_ = nullptr;   // raw YUV copies for colour object detection
   std::shared_ptr<const FieldLayout> src_layout_;
   LatestSlot<PipeFrame> slot_;
   Snapshot<FrameResultData> results_;
   Snapshot<FrameRef> gray_;
   std::atomic<int> watchers_{0};
   std::unique_ptr<CalibrationService> calib_;
+  // Holds frames from the pools above: declared after them, stopped before they are used again.
+  std::unique_ptr<objdet::ObjectPipeline> objdet_;
 
   std::thread cap_th_, proc_th_;
   std::atomic<bool> stop_{true};

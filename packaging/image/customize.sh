@@ -17,11 +17,15 @@
 #   --hostname NAME     default: orion
 #   --user NAME --password PW   default login: orion / orion
 #   --generalize        image build mode: remove SSH host keys, machine-id, logs, caches, apt lists
+#   --with-rknn-runtime image build mode, only for a release tarball built without Rockchip's NPU
+#                       runtime library (ORION_BUNDLE_RKNN_RUNTIME=0): download it into the image.
+#                       A normal release carries the library, and so does every image made from it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARBALL=""; RELDIR=""; IMAGE_VERSION=""; BOARD="unknown"; BASE_IMAGE="unknown"; BASE_SHA="unknown"
 GIT_SHA="unknown"; BUILD_DATE=""; HOSTNAME_NEW="orion"; USER_NEW="orion"; PASS_NEW="orion"; GENERALIZE=0
+WITH_RKNN=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,7 +41,8 @@ while [ $# -gt 0 ]; do
     --user) USER_NEW="$2"; shift ;;
     --password) PASS_NEW="$2"; shift ;;
     --generalize) GENERALIZE=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --with-rknn-runtime) WITH_RKNN=1 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "customize.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -85,8 +90,9 @@ if [ "$OFFLINE" = 1 ]; then
   fi
 fi
 for i in 1 2 3; do apt-get -q update && break || { echo "apt update failed (try $i)"; sleep 5; }; done
-# v4l-utils: camera diagnostics (v4l2-ctl). avahi-daemon/libnss-mdns: orion.local. Everything else is in the base.
-"${APT[@]}" install v4l-utils avahi-daemon libnss-mdns openssh-server sudo rfkill iproute2 netplan.io
+# v4l-utils: camera diagnostics (v4l2-ctl). avahi-daemon/libnss-mdns: orion.local. ffmpeg: MP4 export of
+# recordings (dashboard "Convert to MP4"; oriond runs it as a separate process). Everything else is in the base.
+"${APT[@]}" install v4l-utils avahi-daemon libnss-mdns openssh-server sudo rfkill iproute2 netplan.io ffmpeg
 
 # Packages we do not want on a robot coprocessor, if the base image has them.
 for p in unattended-upgrades snapd cloud-init lxd-installer lxd-agent-loader modemmanager; do
@@ -98,6 +104,10 @@ done
 
 # ---------------------------------------------------------------------------------------------
 log "3/9 install Orion (release install.sh)"
+# Rockchip's runtime library comes with the release tarball. For a tarball built without it, an
+# image that is handed out only gets it when asked to (--with-rknn-runtime).
+RKNN_FETCH=1
+[ "$GENERALIZE" = 1 ] && [ "$WITH_RKNN" = 0 ] && RKNN_FETCH=0
 if [ "$OFFLINE" = 1 ]; then
   # install.sh was written for a live system: it stops/enables/starts units and reloads udev.
   # In a chroot there is no systemd to talk to, so run it with shims that turn those into
@@ -122,9 +132,9 @@ exec /usr/bin/systemctl $args
 SH
   printf '#!/bin/sh\nexit 0\n' > "$SHIM/udevadm"
   chmod +x "$SHIM/systemctl" "$SHIM/udevadm"
-  PATH="$SHIM:$PATH" bash "$RELDIR/install.sh"
+  PATH="$SHIM:$PATH" ORION_FETCH_RKNN_RUNTIME="$RKNN_FETCH" bash "$RELDIR/install.sh"
 else
-  bash "$RELDIR/install.sh"
+  ORION_FETCH_RKNN_RUNTIME="$RKNN_FETCH" bash "$RELDIR/install.sh"
 fi
 [ -x /opt/orion/bin/oriond ] || { echo "install.sh did not produce /opt/orion/bin/oriond" >&2; exit 1; }
 install -d /var/lib/orion

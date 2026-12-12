@@ -55,6 +55,62 @@ export type CameraStatus = {
   tracking?: TrackingStatus;
   /** Additive: the camera model and tag size the pose solver uses for the current mode (null = not calibrated; absent on an older daemon). */
   poseModel?: PoseModel | null;
+  /** Additive: object detection on the NPU (absent on a daemon without it). */
+  objectDetection?: ObjectDetectionStatus;
+};
+
+export type ObjectDetectionState = 'off' | 'unavailable' | 'starting' | 'running' | 'error';
+
+/** Object detection on one camera (CameraConfig.objectDetection). Unknown `state` strings (a newer daemon) are shown raw. */
+export type ObjectDetectionStatus = {
+  /** off = not enabled; unavailable = no usable NPU (Status.npu.reason) or no model selected; error = the model could not be loaded or the workers keep failing. */
+  state: ObjectDetectionState | (string & {});
+  error: string | null;
+  /** Model.id in use. */
+  model: string | null;
+  /** Output layout found in the model ("yolov8" also covers YOLO11). */
+  layout: 'yolov5' | 'yolov8' | (string & {}) | null;
+  /** Model input, read from the model. */
+  inputWidth: number | null;
+  inputHeight: number | null;
+  quantized: boolean | null;
+  numClasses: number | null;
+  /** What is fed to the model (`color` resolved). */
+  input: 'color' | 'gray' | null;
+  /** Model instances running, and the NPU core of each. */
+  workers: number;
+  cores: number[];
+  /** Results per second. */
+  fps: number;
+  /** Objects in the latest result. */
+  objects: number;
+  /** Medians. */
+  preprocessMs: number;
+  inferenceMs: number;
+  postprocessMs: number;
+  /** Capture to publish. */
+  latencyMs: number;
+  latencyP99Ms: number;
+  counters: { results: number; stale: number; errors: number; restarts: number };
+  warnings: string[];
+};
+
+/** The neural processing unit: worker program, Rockchip runtime library and kernel device. `available` does not prove a model loads. */
+export type NpuStatus = {
+  available: boolean;
+  reason: string | null;
+  /** Path of orion-npu. */
+  worker: string | null;
+  /** Path of librknnrt.so. */
+  library: string | null;
+  /** Runtime (API) and kernel driver versions, known once a model was loaded. */
+  runtime: string | null;
+  driver: string | null;
+  cores: number;
+  /** Per-core load in percent; null when the kernel does not report it. */
+  loadPercent: number[] | null;
+  /** true = a test runtime, not a real NPU. */
+  mock: boolean;
 };
 
 /** Pinhole + OpenCV distortion, as the daemon projects (`CameraModel::distort_project`). */
@@ -223,6 +279,32 @@ export type CameraConfig = {
   lastDevice?: { name: string; usbPath: string }; // daemon extra
   /** Temporal tag tracking (additive; absent on a daemon without it). */
   tracking?: TrackingConfig;
+  /** Additive: object detection on the NPU (absent on a daemon without it). */
+  objectDetection?: ObjectDetectionConfig;
+};
+
+export type ObjectColor = 'auto' | 'color' | 'gray';
+export type ObjectSolve = 'auto' | 'ground' | 'size' | 'off';
+
+/** Applied live; changing `model`, `parallelism` or `color` reloads the workers. */
+export type ObjectDetectionConfig = {
+  enabled: boolean;
+  /** Model.id; "" = none. */
+  model: string;
+  /** 0.01..1 (default 0.5): minimum score. */
+  confidence: number;
+  /** 0..1 (default 0.45): IoU above which the weaker box of a class is dropped. */
+  nms: number;
+  /** 1..64 (default 20). */
+  maxDetections: number;
+  /** 0..1000 (default 0 = every frame the NPU can take). */
+  maxFps: number;
+  /** 0..3 (default 0 = auto): model instances, one per NPU core. */
+  parallelism: number;
+  color: ObjectColor;
+  /** Class ids to keep; [] = all. */
+  classes: number[];
+  solve: ObjectSolve;
 };
 
 export type Camera = {
@@ -310,6 +392,78 @@ export type FrameResult = {
 /** [x, y, w, h] in full-resolution pixels. */
 export type Rect4 = [number, number, number, number];
 
+export type ObjectMethod = 'fused' | 'ground' | 'size' | 'floor';
+
+export type DetectedObject = {
+  classId: number;
+  /** Model.labels[classId], or "class N". */
+  label: string;
+  confidence: number;
+  trackId: number;
+  ageFrames: number;
+  /** x1, y1, x2, y2 in image pixels. */
+  box: [number, number, number, number];
+  /** The box touches the image border. */
+  clipped: boolean;
+  /** Bearing of the box centre in the camera frame, positive = left / up; both null when not calibrated. */
+  yawDeg: number | null;
+  elevationDeg: number | null;
+  /** Robot to object, metres (robot frame); null = no position. */
+  robot: [number, number, number] | null;
+  /** Camera to object. */
+  distanceM: number | null;
+  rangeStdM: number | null;
+  /** How the position was solved. Unknown strings (a newer daemon) are shown raw. */
+  method: ObjectMethod | (string & {}) | null;
+  /** Field position, only while the robot publishes its pose. */
+  field: [number, number, number] | null;
+};
+
+/** SSE `objects` event: the latest object-detection result of a camera. */
+export type ObjectsResult = {
+  camera: string;
+  seq: number;
+  captureUs: number;
+  captureServerUs: number;
+  timeSynced: boolean;
+  /** Of the camera image the boxes refer to. */
+  width: number;
+  height: number;
+  inferenceMs: number;
+  latencyMs: number;
+  calibrated: boolean;
+  objects: DetectedObject[];
+};
+
+export type ModelVersion = 'yolov5' | 'yolov8' | 'yolo11';
+
+/** Real-world size of one class for the 3D position; all optional (0..10 m). */
+export type ModelClass = {
+  widthM: number | null;
+  heightM: number | null;
+  /** Centre above the floor when lying on it; null = heightM / 2. */
+  centerHeightM: number | null;
+};
+
+/** An object-detection model (docs/OBJECT_DETECTION.md). */
+export type Model = {
+  /** [A-Za-z0-9._-]{1,64}; the file is <data>/models/<id>.rknn. */
+  id: string;
+  name: string;
+  family: 'rknn' | (string & {});
+  version: ModelVersion;
+  /** Model input as declared at upload (0 = unknown); the size actually used is in ObjectDetectionStatus. */
+  width: number;
+  height: number;
+  /** Index = class id. */
+  labels: string[];
+  /** One per label. */
+  classes: ModelClass[];
+  sizeBytes: number;
+  /** Camera ids whose objectDetection.model is this model. */
+  usedBy: string[];
+};
+
 export type RecordingState = {
   active: boolean;
   label: string | null;
@@ -393,6 +547,8 @@ export type Status = {
   recording: RecordingState;
   /** Additive: bandwidth use and the budget in force. Absent on an older daemon. */
   network?: NetworkStatus;
+  /** Additive: the neural processing unit (object detection). Absent on an older daemon. */
+  npu?: NpuStatus;
 };
 
 export type FieldModeSetting = 'auto' | 'on' | 'off';
@@ -494,7 +650,24 @@ export type Recording = {
     startServerUs?: number | null;
     startSynced?: boolean;
     videoStartServerUs?: number | null;
+    mp4?: string | null; // daemon extra: H.264 MP4 made by POST /recordings/{id}/export
   }[];
+};
+
+/** MP4 export job on the coprocessor (GET /export). One job at a time. */
+export type ExportState = {
+  state: 'idle' | 'running' | 'paused' | 'done' | 'failed' | 'canceled';
+  recording: string | null;
+  video: string | null; // video being converted now
+  outputs: string[]; // MP4 files finished by the current / last job
+  index: number;
+  count: number;
+  frame: number;
+  frames: number;
+  encoder: string | null;
+  error: string | null;
+  available: boolean; // ffmpeg with an H.264 encoder is installed
+  unavailableReason: string | null;
 };
 
 /** Fields of the sidecar `<name>.json` the dashboard reads (daemon: recorder.cpp write_meta). */
@@ -567,6 +740,7 @@ export type LogLine = { tsMs: number; level: LogLevel; msg: string; seq?: number
 export type ServerEvent =
   | { event: 'status'; data: Status }
   | { event: 'frame'; data: FrameResult }
+  | { event: 'objects'; data: ObjectsResult }
   | { event: 'calibration'; data: CalibrationSession }
   | { event: 'recording'; data: RecordingState }
   | { event: 'log'; data: LogLine };

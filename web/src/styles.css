@@ -3133,7 +3133,8 @@ body:has(.dirty-bar) .toasts {
   .tabs {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
+    /* equal columns, except that none gets narrower than its longest word (five tabs at 320 px) */
+    grid-auto-columns: minmax(min-content, 1fr);
     gap: 0;
   }
   .tab {
@@ -3171,27 +3172,68 @@ body:has(.dirty-bar) .toasts {
   gap: 4px;
   max-width: calc(100% - 32px);
 }
+/* The dark plate is drawn behind the buttons (::before), so on touch screens a button can be a 44 px target while the
+   plate and the pressed highlight keep their size. The "Objects" switch is a second group under the 2D / 3D one. */
 .video .overlay-seg {
+  position: relative;
   display: flex;
   gap: 2px;
-  padding: 2px;
+  padding: 0 2px;
+}
+.video .overlay-seg::before {
+  content: '';
+  position: absolute;
+  inset: var(--seg-inset, 0px) 0;
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.62);
 }
 .video .overlay-seg button {
+  position: relative;
+  display: grid;
+  place-items: center;
   min-width: 32px;
-  min-height: 28px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: none;
-  color: #d4d4d4;
-  font: 500 12px/1 var(--font-mono);
   cursor: pointer;
 }
-.video .overlay-seg button[aria-pressed='true'] {
+.video .overlay-seg button > span {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: #d4d4d4;
+  font: 500 12px/1 var(--font-mono);
+}
+.video .overlay-seg button[aria-pressed='true'] > span {
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  /* 44 px targets; the visible plates stay 32 px tall and where they were (16 px from the corner) */
+  .video .overlay-mode {
+    top: 10px;
+    gap: 0;
+  }
+  .video .overlay-seg {
+    --seg-inset: 6px;
+    gap: 0;
+    padding: 0;
+  }
+  .video .overlay-seg button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .video .overlay-seg button > span {
+    min-width: 40px;
+  }
+  .video .overlay-hint {
+    margin-top: 2px;
+  }
 }
 .video .overlay-hint {
   margin: 0;
@@ -3205,4 +3247,354 @@ body:has(.dirty-bar) .toasts {
 }
 .video .overlay-seg button:focus-visible {
   outline-color: #ffffff;
+}
+
+/* ---------- object detection (camera "Objects" tab, Overview line) ---------- */
+/* a slider across the row, under the number it belongs to */
+.kv.edit > .row-below {
+  grid-column: 1 / -1;
+  display: block;
+  min-width: 0;
+}
+.row-range {
+  display: block;
+  height: 28px;
+}
+.kv.edit:has(.row-range) {
+  padding-top: 6px;
+}
+.kv.edit:has(.lead-switch) {
+  border-top: 0;
+  padding-top: 0;
+}
+.kv.edit:has(.lead-switch) > .row-note {
+  padding-top: 4px;
+}
+.kv.edit:has(.lead-switch) > label {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 14px;
+}
+/* an inline link inside help text: looks like the "More" button next to it */
+.text-link {
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.od-notice {
+  margin: 4px 0 12px;
+}
+.od-block {
+  padding: 12px 0;
+  border-top: 1px solid var(--hairline);
+}
+.od-empty .t,
+.model-empty .t,
+.model-row .t {
+  font-weight: 500;
+}
+.od-empty,
+.model-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.od-classes {
+  margin: 0;
+  padding: 10px 0 12px;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  min-width: 0;
+}
+/* a legend normally sits in the fieldset's top border; floated, it is an ordinary line under it */
+legend.od-classes-head {
+  float: left;
+  width: 100%;
+}
+legend.od-classes-head + * {
+  clear: both;
+}
+.kv select.select.ui {
+  font-family: var(--font-ui);
+}
+.od-reason {
+  overflow-wrap: anywhere;
+}
+.od-classes-head {
+  padding: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-2);
+}
+.od-class-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+  gap: 0 16px;
+}
+.od-class {
+  font-size: 13px;
+  line-height: 18px;
+  min-width: 0;
+}
+.od-class-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* a class's overlay colour; the hairline keeps the light tints visible on a white card */
+.od-sw {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+}
+.od-detail {
+  font-size: 13px;
+  line-height: 20px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.od-note {
+  margin-top: 8px;
+}
+.od-times tbody th {
+  width: 46%;
+}
+.od-warnings {
+  margin-top: 10px;
+}
+.od-counters {
+  margin-top: 10px;
+}
+.od-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.od-item {
+  padding: 8px 0;
+  border-top: 1px solid var(--hairline);
+  font-size: 13px;
+  line-height: 20px;
+}
+.od-list > .od-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.od-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.od-label {
+  font-weight: 500;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.od-dist {
+  margin-left: auto;
+}
+.od-item-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  padding-left: 22px;
+}
+.cam-objects {
+  font-size: 13px;
+  line-height: 20px;
+}
+.od-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+.od-line-why {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.shell[data-stale] .card.live .od-sw {
+  opacity: 0.45;
+}
+
+/* ---------- object detection models (Settings "Models" tab) ---------- */
+.model-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 16px;
+  align-items: start;
+  padding: 14px 0;
+  border-top: 1px solid var(--hairline);
+}
+.model-list > .model-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.model-list > .model-row:last-child {
+  padding-bottom: 0;
+}
+.model-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.model-id,
+.model-labels,
+.model-file-name,
+.path-val {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.model-why {
+  grid-column: 1 / -1;
+}
+.model-upload {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 599px) {
+  .model-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .model-actions {
+    justify-content: flex-start;
+  }
+}
+
+/* a dialog with a form in it: wider than a confirm dialog, and it scrolls instead of leaving the window */
+.modal.form {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.model-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.model-form .field-error {
+  line-height: 20px;
+}
+.model-file {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--fill);
+}
+.model-file-name {
+  font-size: 13px;
+  line-height: 20px;
+}
+.input.textarea {
+  height: auto;
+  min-height: 84px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 20px;
+  resize: vertical;
+}
+.model-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.model-sizes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.model-sizes .field-label {
+  font-weight: 600;
+  color: var(--text);
+}
+.size-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.size-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.size-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+.size-label {
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.size-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+.size-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.size-field .input {
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+/* NPU card */
+.npu-mock {
+  margin-bottom: 12px;
+}
+.npu-cores {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* touch widths: 44 px targets for the slider and the inline link */
+@media (max-width: 767px), (pointer: coarse) {
+  .row-range {
+    height: 44px;
+  }
+}
+@media (max-width: 767px) {
+  .text-link {
+    display: inline-block;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 13px 0;
+    margin: -13px 0;
+  }
 }

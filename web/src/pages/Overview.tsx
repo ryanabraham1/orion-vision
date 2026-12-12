@@ -8,6 +8,7 @@ import { useRecording } from '../state/recording';
 import { FieldMap } from '../ui/FieldMap';
 import { Preview } from '../ui/Preview';
 import { RecordingBanner } from '../ui/RecordingBanner';
+import { ObjectLine } from '../ui/ObjectDetection';
 import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loading, PageHead, StaleTag, Status as StatusLabel } from '../ui/primitives';
 import { useToast } from '../ui/Toasts';
 import { href } from '../lib/route';
@@ -77,6 +78,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
             {cam.config.tracking && searchModeOf(trackingOf(cam.config)) === 'mapTrusted' && <StatusLabel tone={tone('warn')}>Map-trusted (experimental)</StatusLabel>}
           </div>
           <TrackingLine tracking={s.tracking} />
+          <ObjectLine od={s.objectDetection} configuredModel={cam.config.objectDetection?.model} />
           {notes.length > 0 && !offline && (
             <ul className="cam-notes">
               {notes.map((w) => (

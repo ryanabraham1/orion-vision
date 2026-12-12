@@ -34,6 +34,12 @@ void NtBatch::add_string(int h, int64_t ts, const std::string& v) {
   msgpack::Writer w(buf_);
   w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::String)); w.str(v);
 }
+void NtBatch::add_string_array(int h, int64_t ts, const std::vector<std::string>& v) {
+  msgpack::Writer w(buf_);
+  w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::StringArray));
+  w.array(uint32_t(v.size()));
+  for (const auto& s : v) w.str(s);
+}
 void NtBatch::add_int_array(int h, int64_t ts, const int64_t* v, size_t n) {
   msgpack::Writer w(buf_);
   w.array(4); w.integer(h); w.integer(ts); w.integer(int(NtType::IntArray));

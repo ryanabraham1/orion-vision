@@ -25,6 +25,7 @@
 #include <wpi/nt/NetworkTable.hpp>
 #include <wpi/nt/NetworkTableInstance.hpp>
 #include <wpi/nt/RawTopic.hpp>
+#include <wpi/nt/StringArrayTopic.hpp>
 #include <wpi/nt/StringTopic.hpp>
 #include <wpi/nt/ntcore_cpp.hpp>
 #include <wpi/units/angle.hpp>
@@ -67,6 +68,7 @@ using Matrixd = ::wpi::math::Matrixd<Rows, Cols>;
 #include <networktables/NetworkTable.h>
 #include <networktables/NetworkTableInstance.h>
 #include <networktables/RawTopic.h>
+#include <networktables/StringArrayTopic.h>
 #include <networktables/StringTopic.h>
 #include <ntcore_cpp.h>
 #include <units/angle.h>

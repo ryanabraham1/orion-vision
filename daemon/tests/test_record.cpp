@@ -6,6 +6,8 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <atomic>
+#include <sstream>
 
 #include "camera/source.h"
 #include "core/fault_hooks.h"
@@ -327,4 +329,179 @@ TEST_CASE("recorder: drop_camera finishes that camera's files and returns its fr
     if (f.camera == "b") CHECK(f.frames == 9);
   }
   fs::remove_tree(dir);
+}
+
+// ---- MP4 export --------------------------------------------------------------------------------
+
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+#include "record/exporter.h"
+
+namespace {
+std::string test_ffmpeg() {
+  for (const char* v : {"ORION_TEST_FFMPEG", "ORION_FFMPEG"})
+    if (const char* e = std::getenv(v); e && *e && ::access(e, X_OK) == 0) return e;
+  return "";
+}
+std::string run_out(const std::string& cmd) {
+  std::string out;
+  FILE* p = ::popen(cmd.c_str(), "r");
+  if (!p) return out;
+  char buf[4096];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof buf, p)) > 0) out.append(buf, n);
+  ::pclose(p);
+  return out;
+}
+bool wait_state(VideoExporter& ex, const std::function<bool(const ExportState&)>& pred, int ms = 60000) {
+  for (int i = 0; i < ms / 20; ++i) {
+    if (pred(ex.state())) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return false;
+}
+}  // namespace
+
+TEST_CASE("export: H.264 encoders from `ffmpeg -encoders`, preferred first") {
+  const std::string out =
+      "Encoders:\n V..... = Video\n ------\n"
+      " V....D libopenh264          OpenH264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)\n"
+      " V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)\n"
+      " V....D mjpeg                MJPEG (Motion JPEG)\n"
+      " A....D aac                  AAC (Advanced Audio Coding)\n"
+      " V..... h264_rkmpp           Rockchip MPP H264 encoder (codec h264)\n";
+  CHECK(parse_h264_encoders(out) == std::vector<std::string>{"h264_rkmpp", "libx264", "libopenh264"});
+  CHECK(parse_h264_encoders(" V....D mjpeg  MJPEG\n").empty());
+  CHECK(export_output_name("front.mkv") == "front.mp4");
+  CHECK(export_output_name("x") == "x.mp4");
+}
+
+TEST_CASE("export: ffmpeg arguments keep every frame at its recorded time") {
+  auto a = export_ffmpeg_args("/usr/bin/ffmpeg", "in.mkv", "out.tmp", "libx264", 1600, 1304);
+  auto has = [&](const std::string& k, const std::string& v) {
+    for (size_t i = 0; i + 1 < a.size(); ++i)
+      if (a[i] == k && a[i + 1] == v) return true;
+    return false;
+  };
+  CHECK(a.front() == "/usr/bin/ffmpeg");
+  CHECK(a.back() == "out.tmp");
+  CHECK(has("-fps_mode", "passthrough"));
+  CHECK(has("-c:v", "libx264"));
+  CHECK(has("-f", "mp4"));
+  CHECK(has("-progress", "pipe:1"));
+  auto rk = export_ffmpeg_args("ffmpeg", "in.mkv", "o", "h264_rkmpp", 1600, 1304);
+  CHECK(std::find(rk.begin(), rk.end(), "-b:v") != rk.end());
+  CHECK(std::find(rk.begin(), rk.end(), "-crf") == rk.end());
+}
+
+TEST_CASE("export: no ffmpeg -> unavailable, start refused with 503") {
+  std::string d = tmpdir("exp-none");
+  VideoExporter ex(d, [] { return false; });
+  ex.set_ffmpeg("/nonexistent/ffmpeg");
+  CHECK_FALSE(ex.support().available);
+  CHECK(ex.support().reason.find("not installed") != std::string::npos);
+  std::string err;
+  int code = 0;
+  CHECK_FALSE(ex.start("r", {{"a.mkv", "a.mp4", "cam", 160, 120, 5}}, err, code));
+  CHECK(code == 503);
+  fs::remove_tree(d);
+}
+
+TEST_CASE("export: MKV -> H.264 MP4 with the recorded VFR timestamps, pause while recording, cancel") {
+  const std::string ff = test_ffmpeg();
+  if (ff.empty()) {
+    MESSAGE("no ffmpeg (set ORION_TEST_FFMPEG): skipping the real conversion");
+    return;
+  }
+  std::string root = tmpdir("exp");
+  const std::string d = root + "/rec1";
+  fs::mkdirs(d);
+  const std::vector<int64_t> pts = {0, 16667, 33333, 61000, 70000, 100000, 116667};
+  {
+    MkvWriter w;
+    std::string err;
+    // 162x121: odd height, H.264 needs it padded to even
+    REQUIRE(w.open(d + "/front.mkv", 162, 121, err));
+    for (size_t i = 0; i < pts.size(); ++i) {
+      auto j = make_jpeg(162, 121, int(i));
+      uint64_t off;
+      REQUIRE(w.write_frame(j.data(), j.size(), pts[i], off, err));
+    }
+    REQUIRE(w.close(&err));
+  }
+  std::atomic<bool> recording{true};
+  VideoExporter ex(root, [&] { return recording.load(); });
+  ex.set_ffmpeg(ff);
+  ex.set_reserve_mb(0);
+  REQUIRE(ex.support().available);
+  std::string err;
+  int code = 0;
+  REQUIRE(ex.start("rec1", {{"front.mkv", "front.mp4", "front", 162, 121, int64_t(pts.size())}}, err, code));
+  // A second job while one runs is refused.
+  CHECK_FALSE(ex.start("rec1", {{"front.mkv", "front.mp4", "front", 162, 121, 7}}, err, code));
+  CHECK(code == 409);
+  // Held while "recording"; the output does not appear.
+  CHECK(wait_state(ex, [](const ExportState& s) { return s.state == "paused"; }, 10000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(ex.state().state == "paused");
+  CHECK_FALSE(fs::exists(d + "/front.mp4"));
+  recording = false;
+  REQUIRE(wait_state(ex, [](const ExportState& s) { return s.state == "done" || s.state == "failed"; }));
+  const ExportState st = ex.state();
+  INFO(st.error);
+  REQUIRE(st.state == "done");
+  CHECK(st.outputs == std::vector<std::string>{"front.mp4"});
+  CHECK(st.frame == int64_t(pts.size()));
+  CHECK_FALSE(st.encoder.empty());
+  REQUIRE(fs::exists(d + "/front.mp4"));
+  for (const auto& n : fs::list_dir(d)) CHECK(n.find(".tmp.") == std::string::npos);
+  auto f = fs::read_file(d + "/front.mp4");
+  REQUIRE(f);
+  CHECK(f->substr(4, 4) == "ftyp");
+
+  // Decode it back: same number of frames, same presentation times (VFR kept), H.264, even size.
+  const std::string probe = run_out("'" + ff + "' -hide_banner -nostdin -i '" + d + "/front.mp4' -map 0:v -c copy -f framemd5 - 2>&1");
+  INFO(probe);
+  CHECK(probe.find("Video: h264") != std::string::npos);
+  CHECK(probe.find("162x122") != std::string::npos);
+  int64_t tb_num = 0, tb_den = 0;
+  if (auto p = probe.find("#tb 0: "); p != std::string::npos) std::sscanf(probe.c_str() + p, "#tb 0: %lld/%lld", (long long*)&tb_num, (long long*)&tb_den);
+  REQUIRE(tb_den > 0);
+  std::vector<int64_t> got;
+  std::stringstream ss(probe);
+  std::string line;
+  while (std::getline(ss, line)) {
+    long long sidx, dts, p;
+    if (line.empty() || line[0] == '#') continue;
+    if (std::sscanf(line.c_str(), "%lld, %lld, %lld,", &sidx, &dts, &p) == 3) got.push_back(p * tb_num * 1'000'000 / tb_den);
+  }
+  // packets are in decode order (B-frames); compare presentation times
+  std::sort(got.begin(), got.end());
+  REQUIRE(got.size() == pts.size());
+  for (size_t i = 0; i < pts.size(); ++i) CHECK(std::llabs(got[i] - pts[i]) <= 1000);   // within 1 ms
+
+  // Cancel: a long video, cancelled mid-way, leaves nothing behind.
+  {
+    MkvWriter w;
+    std::string e2;
+    REQUIRE(w.open(d + "/long.mkv", 640, 480, e2));
+    auto j = make_jpeg(640, 480, 1);
+    for (int i = 0; i < 3000; ++i) {
+      uint64_t off;
+      REQUIRE(w.write_frame(j.data(), j.size(), int64_t(i) * 16667, off, e2));
+    }
+    REQUIRE(w.close(&e2));
+  }
+  recording = true;   // keep it paused so it cannot finish before the cancel
+  REQUIRE(ex.start("rec1", {{"long.mkv", "long.mp4", "front", 640, 480, 3000}}, err, code));
+  CHECK(wait_state(ex, [](const ExportState& s) { return s.state == "paused"; }, 10000));
+  CHECK_FALSE(ex.cancel("other-recording"));
+  CHECK(ex.cancel("rec1"));
+  CHECK(ex.state().state == "canceled");
+  CHECK_FALSE(ex.busy());
+  CHECK_FALSE(fs::exists(d + "/long.mp4"));
+  for (const auto& n : fs::list_dir(d)) CHECK(n.find(".tmp.") == std::string::npos);
+  fs::remove_tree(root);
 }

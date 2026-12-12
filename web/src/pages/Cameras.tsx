@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
-import type { Camera, CameraConfig, Control, VideoMode } from '../api/types';
+import type { Camera, CameraConfig, Control, Model, VideoMode } from '../api/types';
 import { deepEqual, diffPatch, setPath } from '../lib/diff';
 import { fmtMode, fmtNum, middleTruncate } from '../lib/format';
-import { useDocumentTitle, useStoredFlag } from '../lib/hooks';
+import { useAsync, useDocumentTitle, useStoredFlag } from '../lib/hooks';
 import { PRESET_ORDER, STREAM_PRESETS, fmtPreview, isReduced, presetLabel, presetOf, previewSize, streamFor, streamPatch, withPreset } from '../lib/network';
 import type { StreamPreset } from '../api/types';
 import { hashParam, href, navigate, useHashTab } from '../lib/route';
@@ -17,6 +17,7 @@ import { DirtyBar } from '../ui/DirtyBar';
 import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, MenuButton, MoreHint, PageHead, Segmented, StaleTag, Status, TabPanel, Tabs, type TabSpec } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
 import { TrackingReadout } from '../ui/TrackingReadout';
+import { ObjectDetectionCard, ObjectListCard, ObjectStatusCard, ObjectsUnsupported } from '../ui/ObjectDetection';
 import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SEARCH_MODES, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, searchModeOf, searchModePatch, trackingOf, type MapGuidedField, type MapGuidedKey, type SearchMode, type TrackingField, type TrackingTuningKey } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
@@ -141,8 +142,8 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
 
 // ---------- editor ----------
 
-type CamTab = 'image' | 'detection' | 'pose' | 'stats';
-const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'pose', 'stats'];
+type CamTab = 'image' | 'detection' | 'objects' | 'pose' | 'stats';
+const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'objects', 'pose', 'stats'];
 
 type DetectorAdvancedKey = 'maxHamming' | 'minDecisionMargin' | 'minTagSidePx' | 'minWhiteBlackDiff' | 'decodeSharpening' | 'quadSigma' | 'threads';
 /** oriond's defaults (daemon/src/config/types.h DetectorCfg). */
@@ -167,7 +168,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   }
   const [idsText, setIdsText] = useState(() => base.detector.allowedIds.join(', '));
   const [invalid, setInvalid] = useState(0);
-  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, pose: 0, stats: 0 });
+  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, objects: 0, pose: 0, stats: 0 });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [controls, setControls] = useState<Control[]>(cam.controls);
@@ -240,6 +241,9 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const p = draft.pose;
   const supportsTracking = draft.tracking !== undefined; // an older daemon does not send it
   const tr = trackingOf(draft);
+  const supportsObjects = draft.objectDetection !== undefined; // an older daemon does not send it
+  // the uploaded models, for the model list and its labels; not asked of a daemon that has no object detection
+  const models = useAsync<Model[]>((signal) => (supportsObjects ? api.models({ signal }) : Promise.resolve([])), supportsObjects ? 'models' : 'no-models');
   const [showWindows, setShowWindows] = useStoredFlag('orion.searchWindows', false);
 
   const forget = async () => {
@@ -259,6 +263,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const tabs: TabSpec<CamTab>[] = [
     { id: 'image', label: 'Image', flagged: tabInvalid.image > 0 },
     { id: 'detection', label: 'Detection', flagged: tabInvalid.detection > 0 || idsParsed === undefined },
+    { id: 'objects', label: 'Objects', flagged: tabInvalid.objects > 0 },
     { id: 'pose', label: 'Mounting & pose', flagged: tabInvalid.pose > 0 },
     { id: 'stats', label: 'Stats' },
   ];
@@ -393,6 +398,22 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                     <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />
                   </Disclosure>
                 </Card>
+              </div>
+            </FormScope>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="objects" active={tab === 'objects'}>
+            <FormScope onInvalidCount={tabCounter.objects}>
+              <div className="stack-24">
+                {supportsObjects ? (
+                  <>
+                    <ObjectDetectionCard draft={draft} set={set} models={models.data} modelsError={models.error} onRetryModels={models.reload} />
+                    <ObjectListCard camera={cam.id} od={status.objectDetection} calibrated={status.calibrated} active={tab === 'objects'} />
+                    <ObjectStatusCard od={status.objectDetection} configuredModel={base.objectDetection?.model} models={models.data} calibrated={status.calibrated} />
+                  </>
+                ) : (
+                  <ObjectsUnsupported />
+                )}
               </div>
             </FormScope>
           </TabPanel>
