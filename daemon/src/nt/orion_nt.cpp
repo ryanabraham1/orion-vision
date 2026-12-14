@@ -1,7 +1,9 @@
 #include "nt/orion_nt.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 
 #include "core/log.h"
 #include "core/time.h"
@@ -135,9 +137,17 @@ void OrionNt::setup(const std::string& version) {
   s_quaternion_ = nt_.publish("/.schema/struct:Quaternion", "structschema", retained);
   nt_.subscribe({"/orion/robot/", "/orion/control/"}, true, true,
                 [this](const std::string& t, const NtValue& v) { on_value(t, v); });
+  // Every WPILib robot publishes its match info here; it names recordings when robot code doesn't.
+  nt_.subscribe({"/FMSInfo/EventName", "/FMSInfo/MatchType", "/FMSInfo/MatchNumber"}, false, false,
+                [this](const std::string& t, const NtValue& v) { on_value(t, v); });
   nt_.on_connect([this] {
     // A new session may be a different robot / restarted clock: old robot state is void.
     clear_robot_buffers();
+    {
+      std::lock_guard lk(mu_);
+      fms_event_.clear();
+      fms_type_ = fms_number_ = 0;
+    }
     send_schemas();
   });
 }
@@ -254,6 +264,12 @@ void OrionNt::on_value(const std::string& topic, const NtValue& v) {
     fms_ = v.b;
   } else if (topic == "/orion/robot/match" && v.type == NtType::String) {
     match_ = v.s.substr(0, 64);
+  } else if (topic == "/FMSInfo/EventName" && v.type == NtType::String) {
+    fms_event_ = v.s.substr(0, 32);
+  } else if ((topic == "/FMSInfo/MatchType" || topic == "/FMSInfo/MatchNumber") &&
+             (v.type == NtType::Int || v.type == NtType::Double)) {
+    int64_t n = v.type == NtType::Int ? v.i : int64_t(v.d);
+    (topic == "/FMSInfo/MatchType" ? fms_type_ : fms_number_) = n;
   } else if (topic == "/orion/robot/alliance" && v.type == NtType::String) {
     alliance_ = v.s.substr(0, 8);
   } else if (topic == "/orion/control/allowed_tag_ids" && v.type == NtType::IntArray) {
@@ -293,7 +309,23 @@ bool OrionNt::record_requested() const {
 }
 std::string OrionNt::match() const {
   std::lock_guard lk(mu_);
-  return match_;
+  if (!match_.empty()) return match_;
+  std::time_t now = std::time(nullptr);
+  std::tm tm{};
+  gmtime_r(&now, &tm);
+  int year = tm.tm_year + 1900;
+  // An Orange Pi without a network time source may boot in 1970: leave the year out then.
+  return fms_match_label(fms_event_, fms_type_, fms_number_, year >= 2020 ? year : 0);
+}
+
+std::string fms_match_label(const std::string& event, int64_t type, int64_t number, int year) {
+  static const char* kinds[] = {"", "p", "qm", "e"};
+  if (type < 1 || type > 3 || number <= 0) return "";
+  std::string ev;
+  for (char c : event)
+    if (std::isalnum(static_cast<unsigned char>(c))) ev += char(std::tolower(static_cast<unsigned char>(c)));
+  if (ev.empty()) return "";
+  return (year > 0 ? std::to_string(year) : std::string()) + ev + "_" + kinds[type] + std::to_string(number);
 }
 std::string OrionNt::alliance() const {
   std::lock_guard lk(mu_);
