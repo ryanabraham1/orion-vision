@@ -1,0 +1,1232 @@
+#!/usr/bin/env python3
+"""orion-mount-calib — solve each camera's robot->camera transform from a drive-around recording.
+
+Instead of tape-measuring the camera mount, record the robot driving and turning in front of field
+AprilTags and let this tool solve, jointly,
+
+  * one planar robot pose (x, y, yaw) per used camera frame (the floor is flat: robot z = roll =
+    pitch = 0), and
+  * one 6-DOF robot->camera transform per camera,
+
+by minimising the tag-corner reprojection error against the field layout plus, when a robot
+`.wpilog` is given, gyro and odometry priors between consecutive frames (a small factor graph,
+solved with sparse Levenberg-Marquardt and a Huber loss).
+
+What the data can tell (observability)
+
+  * Vision alone + flat floor -> camera height (z), roll and pitch.
+  * The camera's x / y offset relative to the robot centre needs the robot to ROTATE while
+    something says where its centre went: odometry from the log, or --spin (the robot spins in
+    place, so the camera traces a circle around the fixed centre). A gyro alone is not enough:
+    it fixes how much the robot turned, not about which point.
+  * The camera's yaw relative to the robot needs translation measured in the robot frame
+    (odometry from the log), an absolute field heading (--heading-absolute: the logged heading is
+    trusted as the true field heading), or a known value (--init ... --fix yaw).
+  The report gives each axis's 1-sigma uncertainty and warns about axes the data did not pin down.
+
+Usage
+
+  orion-mount-calib REC [--log ROBOT.wpilog] [--camera NAME ...] [--field LAYOUT] [--spin] [--json]
+
+REC is a recording directory, a sidecar .json, or the zip downloaded from the dashboard (the same
+inputs as orion-sync). The camera intrinsics and the current robotToCamera (used as the initial
+guess) come from the recording's sidecar. The result is printed as a `robotToCamera` object
+(WPILib convention, metres / degrees), which is the body of `PUT /api/v1/cameras/{id}/config` and
+the value of `robotToCamera` in config.json.
+
+Needs numpy, scipy and opencv-python (see tools/README.md).
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import concurrent.futures
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import shutil
+import struct
+import sys
+from dataclasses import dataclass, field
+
+try:
+    import numpy as np
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as spla
+except ImportError as e:   # pragma: no cover
+    raise SystemExit(f"orion-mount-calib needs numpy and scipy ({e}); see tools/README.md")
+
+__version__ = "1.0.0"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FIELDS_DIR = os.path.join(HERE, "..", "daemon", "resources", "fields")
+AXES = ("x", "y", "z", "roll", "pitch", "yaw")
+
+
+def _load_orion_sync():
+    loader = importlib.machinery.SourceFileLoader("orion_sync", os.path.join(HERE, "orion-sync"))
+    spec = importlib.util.spec_from_loader("orion_sync", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+osync = _load_orion_sync()
+
+
+# ---------------------------------------------------------------------------------------------
+# Geometry (conventions identical to daemon/src/pose/geometry.h)
+#   WPILib frames: +x forward, +y left, +z up; Rotation3d(r, p, y) = Rz(y) Ry(p) Rx(r).
+#   OpenCV optical camera frame: +x right, +y down, +z out of the lens.
+#   OpenCV tag frame: +x right, +y down (viewer facing the tag), +z into the tag.
+# ---------------------------------------------------------------------------------------------
+CV_TO_WPI_CAM = np.array([[0.0, 0, 1], [-1, 0, 0], [0, -1, 0]])
+CV_TO_WPI_TAG = np.array([[0.0, 0, -1], [1, 0, 0], [0, -1, 0]])
+# Tag corners in the OpenCV tag frame, in AprilTag / oriond order (bottom-left, bottom-right,
+# top-right, top-left as printed), unit half-size. Same as `corner_cv` in pose_solver.cpp.
+CORNERS_CV = np.array([[-1.0, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]])
+# OpenCV's aruco AprilTag dictionaries report the corners of a tag as (bottom-right, bottom-left,
+# top-left, top-right) of the printed tag (checked in tools/tests against tags rendered from
+# detector/third_party/apriltag/tag36h11.c); this picks them into the order above.
+ARUCO_TO_APRILTAG = [1, 0, 3, 2]
+
+
+def rot_x(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[1.0, 0, 0], [0, c, -s], [0, s, c]])
+
+
+def rot_y(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0, s], [0, 1.0, 0], [-s, 0, c]])
+
+
+def rot_z(a):
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+
+
+def rot_rpy(r, p, y):
+    return rot_z(y) @ rot_y(p) @ rot_x(r)
+
+
+def rot_from_quat(w, x, y, z):
+    n = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
+    w, x, y, z = w / n, x / n, y / n, z / n
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def quat_from_rot(R):
+    m = R
+    tr = m[0, 0] + m[1, 1] + m[2, 2]
+    if tr > 0:
+        s = 0.5 / math.sqrt(tr + 1.0)
+        return 0.25 / s, (m[2, 1] - m[1, 2]) * s, (m[0, 2] - m[2, 0]) * s, (m[1, 0] - m[0, 1]) * s
+    if m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = 2.0 * math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2])
+        return (m[2, 1] - m[1, 2]) / s, 0.25 * s, (m[0, 1] + m[1, 0]) / s, (m[0, 2] + m[2, 0]) / s
+    if m[1, 1] > m[2, 2]:
+        s = 2.0 * math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2])
+        return (m[0, 2] - m[2, 0]) / s, (m[0, 1] + m[1, 0]) / s, 0.25 * s, (m[1, 2] + m[2, 1]) / s
+    s = 2.0 * math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
+    return (m[1, 0] - m[0, 1]) / s, (m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s, 0.25 * s
+
+
+def rpy_from_rot(R):
+    """(roll, pitch, yaw) with WPILib Rotation3d getX/getY/getZ semantics."""
+    w, x, y, z = quat_from_rot(R)
+    cxcy, sxcy = 1.0 - 2.0 * (x * x + y * y), 2.0 * (w * x + y * z)
+    roll = math.atan2(sxcy, cxcy) if cxcy * cxcy + sxcy * sxcy > 1e-20 else 0.0
+    ratio = 2.0 * (w * y - z * x)
+    pitch = math.copysign(math.pi / 2, ratio) if abs(ratio) >= 1.0 else math.asin(ratio)
+    cycz, cysz = 1.0 - 2.0 * (y * y + z * z), 2.0 * (w * z + x * y)
+    yaw = math.atan2(cysz, cycz) if cycz * cycz + cysz * cysz > 1e-20 else math.atan2(2 * w * z, w * w - z * z)
+    return roll, pitch, yaw
+
+
+def wrap(a):
+    return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
+def circ_median(a):
+    a = np.asarray(a, float)
+    if a.size == 0:
+        return 0.0
+    m = math.atan2(np.sin(a).mean(), np.cos(a).mean())
+    return float(m + np.median(wrap(a - m)))
+
+
+# ---------------------------------------------------------------------------------------------
+# Field layout (WPILib AprilTagFieldLayout JSON)
+# ---------------------------------------------------------------------------------------------
+def load_field(spec):
+    path = spec
+    if not os.path.isfile(path):
+        cand = os.path.join(FIELDS_DIR, spec + ("" if spec.endswith(".json") else ".json"))
+        if os.path.isfile(cand):
+            path = cand
+        else:
+            have = sorted(n[:-5] for n in os.listdir(FIELDS_DIR)) if os.path.isdir(FIELDS_DIR) else []
+            raise SystemExit(f"field layout '{spec}' not found (a WPILib layout .json, or one of: {', '.join(have)})")
+    with open(path) as f:
+        j = json.load(f)
+    tags = {}
+    for t in j.get("tags", []):
+        tr, q = t["pose"]["translation"], t["pose"]["rotation"]["quaternion"]
+        tags[int(t["ID"])] = (rot_from_quat(q["W"], q["X"], q["Y"], q["Z"]), np.array([tr["x"], tr["y"], tr["z"]], float))
+    if not tags:
+        raise SystemExit(f"{path}: no tags in the layout")
+    return tags
+
+
+def tag_corners_field(layout, tag_id, size):
+    """(4, 3) field coordinates of the tag's corners in AprilTag order."""
+    R, t = layout[tag_id]
+    local = (CV_TO_WPI_TAG @ (CORNERS_CV * (size / 2)).T).T
+    return (R @ local.T).T + t
+
+
+# ---------------------------------------------------------------------------------------------
+# Camera model
+# ---------------------------------------------------------------------------------------------
+@dataclass
+class Camera:
+    name: str
+    id: str
+    K: np.ndarray
+    dist: np.ndarray
+    width: int
+    height: int
+    tag_size: float = 0.1651
+    init: list = field(default_factory=lambda: [0.0] * 6)    # x, y, z (m), roll, pitch, yaw (rad)
+    init_source: str = "zero"
+
+    @property
+    def fx(self):
+        return float(self.K[0, 0])
+
+    def undistort(self, px):
+        import cv2
+        pts = np.asarray(px, np.float64).reshape(-1, 1, 2)
+        if hasattr(cv2, "undistortPointsIter"):
+            crit = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 50, 1e-12)
+            out = cv2.undistortPointsIter(pts, self.K, self.dist, None, None, crit)
+        else:   # pragma: no cover
+            out = cv2.undistortPoints(pts, self.K, self.dist)
+        return out.reshape(-1, 2)
+
+    def project(self, p_cv):
+        """OpenCV optical-frame points (n, 3) -> pixels (n, 2) with distortion."""
+        import cv2
+        out, _ = cv2.projectPoints(np.asarray(p_cv, np.float64).reshape(-1, 1, 3), np.zeros(3), np.zeros(3), self.K,
+                                   self.dist)
+        return out.reshape(-1, 2)
+
+
+def camera_from_track(track, tag_size=None, calib_file=None):
+    meta = track.meta
+    cm = meta.get("camera_meta") or {}
+    cal = cm.get("calibration")
+    if calib_file:
+        with open(calib_file) as f:
+            cal = json.load(f)
+    if not cal or "cameraMatrix" not in cal:
+        raise SystemExit(f"camera {track.name}: the recording has no calibration for {meta.get('width')}x"
+                         f"{meta.get('height')}; calibrate the camera first or pass --calibration")
+    K = np.array(cal["cameraMatrix"], float).reshape(3, 3)
+    dist = np.array(cal.get("distCoeffs") or [], float).ravel()
+    w, h = int(meta.get("width") or cal.get("width")), int(meta.get("height") or cal.get("height"))
+    if cal.get("width") and cal.get("height") and (int(cal["width"]), int(cal["height"])) != (w, h):
+        raise SystemExit(f"camera {track.name}: calibration is for {cal['width']}x{cal['height']}, recording is {w}x{h}")
+    cfg = cm.get("config") or {}
+    size = tag_size or ((cfg.get("pose") or {}).get("tagSizeM")) or 0.1651
+    cam = Camera(track.name, meta.get("camera") or track.name, K, dist, w, h, float(size))
+    rtc = cfg.get("robotToCamera")
+    if rtc:
+        cam.init = [rtc.get("x", 0.0), rtc.get("y", 0.0), rtc.get("z", 0.0), math.radians(rtc.get("rollDeg", 0.0)),
+                    math.radians(rtc.get("pitchDeg", 0.0)), math.radians(rtc.get("yawDeg", 0.0))]
+        cam.init_source = "recording config"
+    cam.family = (cfg.get("detector") or {}).get("family", "tag36h11")
+    return cam
+
+
+# ---------------------------------------------------------------------------------------------
+# MKV (Matroska) frame access: the JPEG payload of every SimpleBlock / Block, in file order
+# ---------------------------------------------------------------------------------------------
+_MASTERS = {0x18538067, 0x1F43B675, 0xA0}   # Segment, Cluster, BlockGroup
+
+
+def _vint(buf, pos, keep_marker):
+    b = buf[pos]
+    n = 1
+    while n <= 8 and not (b & (0x80 >> (n - 1))):
+        n += 1
+    if n > 8:
+        raise ValueError("bad EBML vint")
+    v = b if keep_marker else b & ((0x80 >> (n - 1)) - 1)
+    for i in range(1, n):
+        v = (v << 8) | buf[pos + i]
+    unknown = (not keep_marker) and v == (1 << (7 * n)) - 1
+    return v, n, unknown
+
+
+def mkv_blocks(path):
+    """[(payload_offset, payload_length)] for every video block, in file order."""
+    with open(path, "rb") as f:
+        buf = f.read()
+    out = []
+
+    def walk(pos, end):
+        while pos < end:
+            try:
+                eid, n1, _ = _vint(buf, pos, True)
+                size, n2, unknown = _vint(buf, pos + n1, False)
+            except (ValueError, IndexError):
+                return
+            body = pos + n1 + n2
+            stop = end if unknown else min(end, body + size)
+            if eid in _MASTERS:
+                walk(body, stop)
+            elif eid in (0xA3, 0xA1):   # SimpleBlock / Block: track vint, int16 timecode, flags
+                _, nt, _ = _vint(buf, body, False)
+                off = body + nt + 3
+                if stop > off:
+                    out.append((off, stop - off))
+            pos = stop
+
+    walk(0, len(buf))
+    return out
+
+
+def frame_payloads(track):
+    """{frame_index: (offset, length)} matched through frames.csv's file_offset (falls back to order)."""
+    blocks = mkv_blocks(track.video)
+    by_off = {o: (o, n) for o, n in blocks}
+    rows = track.rows
+    out = {}
+    if rows and all(r[6] in by_off for r in rows if r[6]):
+        for r in rows:
+            if r[6] in by_off:
+                out[r[0]] = by_off[r[6]]
+    if len(out) < min(len(rows), len(blocks)) // 2:   # no usable offsets: CSV rows and blocks are 1:1 in order
+        out = {r[0]: b for r, b in zip(rows, blocks)}
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# AprilTag detection (OpenCV aruco AprilTag dictionaries)
+# ---------------------------------------------------------------------------------------------
+def make_detector(family="tag36h11"):
+    import cv2
+    names = {"tag36h11": "DICT_APRILTAG_36h11", "tag16h5": "DICT_APRILTAG_16h5", "tag25h9": "DICT_APRILTAG_25h9"}
+    if family not in names:
+        raise SystemExit(f"unsupported tag family {family}")
+    d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, names[family]))
+    p = cv2.aruco.DetectorParameters()
+    p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    p.cornerRefinementWinSize = 4
+    p.cornerRefinementMaxIterations = 50
+    p.cornerRefinementMinAccuracy = 0.01
+    return cv2.aruco.ArucoDetector(d, p)
+
+
+def detect_tags(gray, detector, min_side_px=12.0):
+    """[(tag_id, corners (4, 2) px in AprilTag order)]."""
+    corners, ids, _ = detector.detectMarkers(gray)
+    out = []
+    if ids is None:
+        return out
+    for c, i in zip(corners, ids.ravel()):
+        c = c.reshape(4, 2)[ARUCO_TO_APRILTAG].astype(float)
+        side = min(np.linalg.norm(c[k] - c[(k + 1) % 4]) for k in range(4))
+        if side >= min_side_px:
+            out.append((int(i), c))
+    return out
+
+
+@dataclass
+class Frame:
+    cam: int                       # index into the camera list
+    mono_us: int                   # coprocessor CLOCK_MONOTONIC (common to all cameras)
+    server_us: int | None          # robot/FPGA time (None if never synced)
+    tags: list                     # [(tag_id, px (4, 2) in AprilTag corner order)]
+    index: int = -1                # frame_index in the recording
+
+
+def detect_recording(track, cam_index, cam, max_frames, min_side_px, threads, log_frame_times=None, progress=True):
+    import cv2
+    rows = track.rows
+    if not rows:
+        return []
+    cand = [r for r in rows if r[5] > 0] or list(rows)     # num_tags column: frames where oriond saw tags
+    if max_frames and len(cand) > max_frames:
+        step = len(cand) / max_frames
+        cand = [cand[int(k * step)] for k in range(max_frames)]
+    payload = frame_payloads(track)
+    detector_family = getattr(cam, "family", "tag36h11")
+    local = __import__("threading").local()
+
+    with open(track.video, "rb") as f:
+        data = f.read()
+
+    def work(r):
+        if r[0] not in payload:
+            return None
+        o, n = payload[r[0]]
+        img = cv2.imdecode(np.frombuffer(data, np.uint8, n, o), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            return None
+        if not hasattr(local, "det"):
+            local.det = make_detector(detector_family)
+        tags = detect_tags(img, local.det, min_side_px)
+        server = r[2] if r[3] else (log_frame_times or {}).get(r[0])
+        return Frame(cam_index, r[1], server, tags, r[0])
+
+    frames = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, threads)) as ex:
+        for k, fr in enumerate(ex.map(work, cand)):
+            if fr is not None and fr.tags:
+                frames.append(fr)
+            if progress and (k + 1) % 100 == 0:
+                print(f"  {track.name}: {k + 1}/{len(cand)} frames decoded, {len(frames)} with tags", file=sys.stderr)
+    return frames
+
+
+def frames_to_json(frames):
+    return [{"cam": f.cam, "mono": f.mono_us, "server": f.server_us, "index": f.index,
+             "tags": [[i, c.tolist()] for i, c in f.tags]} for f in frames]
+
+
+def frames_from_json(j):
+    return [Frame(d["cam"], d["mono"], d["server"], [(i, np.array(c, float)) for i, c in d["tags"]], d.get("index", -1))
+            for d in j]
+
+
+# ---------------------------------------------------------------------------------------------
+# Robot log (gyro heading, odometry) from a .wpilog
+# ---------------------------------------------------------------------------------------------
+class Signal:
+    """Time series (µs) with linear interpolation; angle columns are unwrapped at construction."""
+
+    def __init__(self, t, v, angle_cols=(), max_gap_us=150_000, name=""):
+        order = np.argsort(t, kind="stable")
+        self.t = np.asarray(t, np.int64)[order]
+        self.v = np.asarray(v, float)[order]
+        if self.v.ndim == 1:
+            self.v = self.v[:, None]
+        keep = np.concatenate([[True], np.diff(self.t) > 0])
+        self.t, self.v = self.t[keep], self.v[keep]
+        for c in angle_cols:
+            self.v[:, c] = np.unwrap(self.v[:, c])
+        self.max_gap_us = max_gap_us
+        self.name = name
+
+    def __len__(self):
+        return len(self.t)
+
+    def at(self, tq):
+        """(values (n, k), ok (n,)) at query times."""
+        tq = np.asarray(tq, np.int64)
+        i = np.clip(np.searchsorted(self.t, tq), 1, len(self.t) - 1)
+        t0, t1 = self.t[i - 1], self.t[i]
+        a = ((tq - t0) / np.maximum(t1 - t0, 1)).clip(0, 1)[:, None]
+        vals = self.v[i - 1] * (1 - a) + self.v[i] * a
+        ok = (tq >= self.t[0]) & (tq <= self.t[-1]) & ((t1 - t0) <= self.max_gap_us)
+        return vals, ok
+
+
+def _decode_doubles(typ, body):
+    if typ in ("double[]", "struct:Pose2d", "struct:Pose2d[]"):
+        n = len(body) // 8
+        return list(struct.unpack(f"<{n}d", body[:8 * n]))
+    if typ == "float[]":
+        n = len(body) // 4
+        return list(struct.unpack(f"<{n}f", body[:4 * n]))
+    if typ == "double" and len(body) == 8:
+        return [struct.unpack("<d", body)[0]]
+    if typ == "float" and len(body) == 4:
+        return [struct.unpack("<f", body)[0]]
+    return None
+
+
+def load_robot_log(path, heading_entry, pose_entry):
+    """Returns (heading Signal [yaw, yaw_rate] or None, pose Signal [x, y, yaw, vx, vy] or None, notes)."""
+    found = {}
+    for name, typ, ts, body in osync.iter_wpilog(path):
+        for key, suffix in (("heading", heading_entry), ("pose", pose_entry)):
+            if suffix and name.endswith(suffix):
+                v = _decode_doubles(typ, body)
+                if v:
+                    found.setdefault(key, {}).setdefault(name, []).append((ts, v))
+    notes = []
+    heading = pose = None
+    if "heading" in found:
+        name, samples = max(found["heading"].items(), key=lambda kv: len(kv[1]))
+        t = [s[0] for s in samples]
+        v = [[s[1][0], s[1][1] if len(s[1]) > 1 else 0.0] for s in samples]
+        heading = Signal(t, v, angle_cols=(0,), name=name)
+        notes.append(f"gyro heading: {name} ({len(heading)} samples)")
+    if "pose" in found:
+        name, samples = max(found["pose"].items(), key=lambda kv: len(kv[1]))
+        t, v = [], []
+        for ts, s in samples:
+            if len(s) >= 3:
+                t.append(ts)
+                v.append([s[0], s[1], s[2], s[3] if len(s) > 4 else math.nan, s[4] if len(s) > 4 else math.nan])
+        if t:
+            pose = Signal(t, v, angle_cols=(2,), name=name)
+            notes.append(f"odometry: {name} ({len(pose)} samples)")
+    return heading, pose, notes
+
+
+# ---------------------------------------------------------------------------------------------
+# Initial values: per-frame camera pose from PnP
+# ---------------------------------------------------------------------------------------------
+def frame_camera_candidates(frame, cam, layout):
+    """[(R_field_cam (WPILib camera frame), t_field_cam, rms_px)] — two for a single tag (IPPE)."""
+    import cv2
+    tags = [(i, c) for i, c in frame.tags if i in layout]
+    if not tags:
+        return []
+    objs, imgs = [], []
+    for i, c in tags:
+        objs.append(tag_corners_field(layout, i, cam.tag_size))
+        imgs.append(cam.undistort(c))
+    obj, img = np.concatenate(objs), np.concatenate(imgs)
+    I3 = np.eye(3)
+    sols = []
+    if len(tags) == 1:
+        h = cam.tag_size / 2
+        # IPPE_SQUARE wants (-h, h), (h, h), (h, -h), (-h, -h) in the tag's OpenCV frame = CORNERS_CV order.
+        local = (CORNERS_CV * h).astype(np.float64)
+        ok, rvecs, tvecs, _ = cv2.solvePnPGeneric(local, img.reshape(-1, 1, 2), I3, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        Rt, tt = layout[tags[0][0]]
+        R_ft_cv = Rt @ CV_TO_WPI_TAG    # field <- OpenCV tag frame
+        for rv, tv in zip(rvecs, tvecs):
+            R_ct = cv2.Rodrigues(rv)[0]           # cv cam <- cv tag
+            R_cf = R_ct @ R_ft_cv.T               # cv cam <- field
+            t_cf = tv.ravel() - R_cf @ tt
+            sols.append((R_cf, t_cf))
+    else:
+        ok, rv, tv = cv2.solvePnP(obj, img.reshape(-1, 1, 2), I3, None, flags=cv2.SOLVEPNP_SQPNP)
+        if not ok:
+            return []
+        ok, rv, tv = cv2.solvePnP(obj, img.reshape(-1, 1, 2), I3, None, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
+        sols.append((cv2.Rodrigues(rv)[0], tv.ravel()))
+    out = []
+    for R_cf, t_cf in sols:
+        pc = (R_cf @ obj.T).T + t_cf
+        if np.any(pc[:, 2] <= 1e-3):
+            continue
+        err = (pc[:, :2] / pc[:, 2:3] - img) * cam.fx
+        R_fc_cv = R_cf.T
+        out.append((R_fc_cv @ CV_TO_WPI_CAM.T, -R_fc_cv @ t_cf, float(np.sqrt((err ** 2).sum(1).mean()))))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# The joint problem
+# ---------------------------------------------------------------------------------------------
+@dataclass
+class Options:
+    pixel_sigma: float = 1.0          # px, tag-corner noise
+    huber: float = 3.0                # in sigmas
+    max_reproj_px: float = 4.0        # tags whose corner RMS exceeds this after a solve are dropped
+    spin: bool = False
+    spin_sigma: float = 0.03          # m, how far the robot centre wanders during the spin
+    odometry: bool = True
+    odom_sigma0: float = 0.003        # m per link
+    odom_drift: float = 0.05          # fraction of the distance driven
+    gyro_sigma0_deg: float = 0.05     # per link
+    gyro_drift_deg_s: float = 0.02    # gyro drift rate allowance
+    gyro_scale: float = 0.005         # gyro scale error allowance (fraction of the rotation)
+    time_sigma_ms: float = 1.0        # frame <-> log time alignment error
+    heading_absolute: bool = False
+    heading_sigma_deg: float = 1.0    # accuracy of the absolute field heading (--heading-absolute)
+    max_link_s: float = 2.0           # no odometry link across longer gaps between used frames
+    prior_sigma_m: float = 1.0        # weak prior on the mount around the initial guess
+    prior_sigma_deg: float = 180.0
+    fix: tuple = ()                   # axes held at the initial value
+    max_iter: int = 100
+
+
+class Problem:
+    """Parameters: [6 per camera (x, y, z, roll, pitch, yaw)] + [spin centre (2)] + [odometry scale (1)]
+    + [3 per node (x, y, yaw)]."""
+
+    def __init__(self, cams, layout, frames, init_mounts, init_nodes, opts, heading=None, pose=None):
+        self.cams, self.opts = cams, opts
+        C, N = len(cams), len(frames)
+        self.C, self.N = C, N
+        self.frames = frames
+        self.n_centre = 2 if opts.spin else 0
+        self.i_scale = 6 * C + self.n_centre     # odometry scale factor (wheel radius error)
+        self.o_nodes = self.i_scale + 1
+        self.n_params = self.o_nodes + 3 * N
+        # --- vision observations, one row pair per corner
+        obs_node, obs_cam, P, uv, scale, tag_of = [], [], [], [], [], []
+        self.tag_obs = []   # (node, cam, tag_id, first corner row)
+        for n, fr in enumerate(frames):
+            cam = cams[fr.cam]
+            for tid, px in fr.tags:
+                if tid not in layout:
+                    continue
+                self.tag_obs.append((n, fr.cam, tid, len(obs_node)))
+                P.append(tag_corners_field(layout, tid, cam.tag_size))
+                uv.append(cam.undistort(px))
+                obs_node += [n] * 4
+                obs_cam += [fr.cam] * 4
+                scale += [cam.fx / opts.pixel_sigma] * 4
+        self.obs_node = np.array(obs_node, int)
+        self.obs_cam = np.array(obs_cam, int)
+        self.P = np.concatenate(P) if P else np.zeros((0, 3))
+        self.uv = np.concatenate(uv) if uv else np.zeros((0, 2))
+        self.scale = np.array(scale, float)
+        self.obs_active = np.ones(len(obs_node), bool)
+        # --- robot-log factors between consecutive nodes (in coprocessor time order)
+        self.links_odom, self.links_gyro, self.abs_heading = [], [], []
+        self.log_info = {"odometry_links": 0, "gyro_links": 0}
+        t_srv = np.array([fr.server_us if fr.server_us is not None else -1 for fr in frames], np.int64)
+        has_t = t_srv >= 0
+        sig_t = opts.time_sigma_ms * 1e-3
+        if heading is not None and has_t.any():
+            hv, hok = heading.at(np.where(has_t, t_srv, 0))
+            hok &= has_t
+        else:
+            hv, hok = None, np.zeros(N, bool)
+        if pose is not None and has_t.any() and opts.odometry:
+            pv, pok = pose.at(np.where(has_t, t_srv, 0))
+            pok &= has_t
+        else:
+            pv, pok = None, np.zeros(N, bool)
+        yaw_src, yaw_ok = (hv[:, 0], hok) if hv is not None else ((pv[:, 2], pok) if pv is not None else (None, hok))
+        self.gyro = (yaw_src, yaw_ok)
+        prev = None
+        for n in range(N):
+            if not (yaw_ok[n] or pok[n]):
+                continue
+            if prev is not None:
+                dt = (t_srv[n] - t_srv[prev]) * 1e-6
+                if 0 <= dt <= opts.max_link_s:
+                    if yaw_ok[n] and yaw_ok[prev]:
+                        dg = yaw_src[n] - yaw_src[prev]
+                        rate = abs(hv[n, 1]) if hv is not None else abs(dg) / max(dt, 1e-3)
+                        s = math.sqrt(math.radians(opts.gyro_sigma0_deg) ** 2 + (math.radians(opts.gyro_drift_deg_s) * dt) ** 2
+                                      + (opts.gyro_scale * dg) ** 2 + (rate * sig_t) ** 2)
+                        self.links_gyro.append((prev, n, dg, s))
+                    if pok[n] and pok[prev]:
+                        q0, q1, psi = pv[prev, :2], pv[n, :2], pv[prev, 2]
+                        d = rot_z(-psi)[:2, :2] @ (q1 - q0)
+                        dist = float(np.linalg.norm(d))
+                        v = math.hypot(pv[n, 3], pv[n, 4]) if not math.isnan(pv[n, 3]) else dist / max(dt, 1e-3)
+                        s = math.sqrt(opts.odom_sigma0 ** 2 + (opts.odom_drift * dist) ** 2 + (v * sig_t) ** 2)
+                        self.links_odom.append((prev, n, d, s))
+            prev = n
+        if opts.heading_absolute and yaw_src is not None:
+            idx = [n for n in range(N) if yaw_ok[n]]
+            s = math.radians(opts.heading_sigma_deg) * math.sqrt(max(1, len(idx)))
+            self.abs_heading = [(n, yaw_src[n], s) for n in idx]
+        self.log_info = {"odometry_links": len(self.links_odom), "gyro_links": len(self.links_gyro),
+                         "absolute_heading": len(self.abs_heading) > 0}
+        # --- priors / fixed axes
+        self.prior_mean = np.array(init_mounts, float).ravel()
+        self.prior_sigma = np.tile([opts.prior_sigma_m] * 3 + [math.radians(opts.prior_sigma_deg)] * 3, C)
+        self.free = np.ones(self.n_params, bool)
+        for c in range(C):
+            for a in opts.fix:
+                self.free[6 * c + AXES.index(a)] = False
+        x0 = np.zeros(self.n_params)
+        x0[:6 * C] = self.prior_mean
+        x0[self.i_scale] = 1.0
+        x0[self.o_nodes:] = np.asarray(init_nodes, float).ravel()
+        if opts.spin:
+            x0[6 * C:6 * C + 2] = np.asarray(init_nodes, float)[:, :2].mean(0)
+        self.x0 = x0
+        self._build_structure()
+
+    # ----- residual layout
+    def _build_structure(self):
+        C, o = self.C, self.o_nodes
+        rows, cols = [], []
+        r = 0
+        M = len(self.obs_node)
+        # vision: rows 2m, 2m+1
+        mount_cols = np.arange(6)
+        for m in range(M):
+            c, n = self.obs_cam[m], self.obs_node[m]
+            cc = list(6 * c + mount_cols) + [o + 3 * n, o + 3 * n + 1, o + 3 * n + 2]
+            for k in range(2):
+                rows += [r + k] * len(cc)
+                cols += cc
+            r += 2
+        self.r_vision = (0, r)
+        for (a, b, _, _) in self.links_odom:
+            cc = [o + 3 * a, o + 3 * a + 1, o + 3 * a + 2, o + 3 * b, o + 3 * b + 1, self.i_scale]
+            for k in range(2):
+                rows += [r + k] * len(cc)
+                cols += cc
+            r += 2
+        self.r_odom = (self.r_vision[1], r)
+        for (a, b, _, _) in self.links_gyro:
+            rows += [r, r]
+            cols += [o + 3 * a + 2, o + 3 * b + 2]
+            r += 1
+        self.r_gyro = (self.r_odom[1], r)
+        for (a, _, _) in self.abs_heading:
+            rows.append(r)
+            cols.append(o + 3 * a + 2)
+            r += 1
+        self.r_abs = (self.r_gyro[1], r)
+        if self.opts.spin:
+            for n in range(self.N):
+                for k in range(2):
+                    rows += [r, r]
+                    cols += [o + 3 * n + k, 6 * C + k]
+                    r += 1
+        self.r_spin = (self.r_abs[1], r)
+        for i in list(range(6 * C)) + [self.i_scale]:
+            rows.append(r)
+            cols.append(i)
+            r += 1
+        self.r_prior = (self.r_spin[1], r)
+        self.n_res = r
+        self.S = sp.csc_matrix((np.ones(len(rows)), (rows, cols)), shape=(r, self.n_params))
+        self.S.data[:] = 1.0
+        # column colouring for grouped finite differences: shared columns alone, node columns greedy
+        groups = [[i] for i in range(o)]
+        Sn = self.S[:, o:]
+        conflict = (Sn.T @ Sn).tocsr()
+        color = -np.ones(3 * self.N, int)
+        for j in range(3 * self.N):
+            nb = conflict.indices[conflict.indptr[j]:conflict.indptr[j + 1]]
+            used = set(color[nb][color[nb] >= 0].tolist())
+            k = 0
+            while k in used:
+                k += 1
+            color[j] = k
+        for k in range(color.max() + 1 if self.N else 0):
+            groups.append(list(o + np.nonzero(color == k)[0]))
+        self.groups = [np.array(g, int) for g in groups]
+
+    def mounts(self, x):
+        out = []
+        for c in range(self.C):
+            p = x[6 * c:6 * c + 6]
+            out.append((rot_rpy(p[3], p[4], p[5]), p[:3].copy()))
+        return out
+
+    def residuals(self, x, active_only=True):
+        C, o = self.C, self.o_nodes
+        nodes = x[o:].reshape(-1, 3)
+        res = np.empty(self.n_res)
+        # vision
+        M = len(self.obs_node)
+        if M:
+            mts = self.mounts(x)
+            Rm = np.stack([m[0] for m in mts])[self.obs_cam]
+            tm = np.stack([m[1] for m in mts])[self.obs_cam]
+            nd = nodes[self.obs_node]
+            c, s = np.cos(nd[:, 2]), np.sin(nd[:, 2])
+            dx, dy, dz = self.P[:, 0] - nd[:, 0], self.P[:, 1] - nd[:, 1], self.P[:, 2]
+            pr = np.stack([c * dx + s * dy, -s * dx + c * dy, dz], 1) - tm
+            pc = np.einsum("mji,mj->mi", Rm, pr)   # camera (WPILib) frame
+            Z = np.maximum(pc[:, 0], 0.05)
+            u, v = -pc[:, 1] / Z, -pc[:, 2] / Z
+            e = np.empty(2 * M)
+            e[0::2] = (u - self.uv[:, 0]) * self.scale
+            e[1::2] = (v - self.uv[:, 1]) * self.scale
+            if active_only:
+                e[0::2] *= self.obs_active
+                e[1::2] *= self.obs_active
+            res[:2 * M] = e
+        r = self.r_odom[0]
+        for (a, b, d, sg) in self.links_odom:
+            pa, pb = nodes[a], nodes[b]
+            pred = rot_z(-pa[2])[:2, :2] @ (pb[:2] - pa[:2])
+            res[r:r + 2] = (pred - x[self.i_scale] * d) / sg
+            r += 2
+        for (a, b, dg, sg) in self.links_gyro:
+            res[r] = float(wrap((nodes[b, 2] - nodes[a, 2]) - dg)) / sg
+            r += 1
+        for (a, g, sg) in self.abs_heading:
+            res[r] = float(wrap(nodes[a, 2] - g)) / sg
+            r += 1
+        if self.opts.spin:
+            ctr = x[6 * C:6 * C + 2]
+            sg = self.opts.spin_sigma
+            res[r:r + 2 * self.N] = ((nodes[:, :2] - ctr) / sg).ravel()
+            r += 2 * self.N
+        d = x[:6 * C] - self.prior_mean
+        d[3::6], d[4::6], d[5::6] = wrap(d[3::6]), wrap(d[4::6]), wrap(d[5::6])
+        res[r:r + 6 * C] = d / self.prior_sigma
+        res[r + 6 * C] = (x[self.i_scale] - 1.0) / 0.2
+        return res
+
+    def jacobian(self, x):
+        """Central differences, grouped by column colour; returns csc (n_res x n_free)."""
+        rows, cols, vals = [], [], []
+        S = self.S
+        for g in self.groups:
+            g = g[self.free[g]]
+            if g.size == 0:
+                continue
+            h = 1e-6 * np.maximum(1.0, np.abs(x[g]))
+            xp, xm = x.copy(), x.copy()
+            xp[g] += h
+            xm[g] -= h
+            d = self.residuals(xp) - self.residuals(xm)
+            for j, hj in zip(g, h):
+                rr = S.indices[S.indptr[j]:S.indptr[j + 1]]
+                rows.append(rr)
+                cols.append(np.full(rr.size, j))
+                vals.append(d[rr] / (2 * hj))
+        rows, cols, vals = np.concatenate(rows), np.concatenate(cols), np.concatenate(vals)
+        fmap = -np.ones(self.n_params, int)
+        fmap[self.free] = np.arange(self.free.sum())
+        return sp.csc_matrix((vals, (rows, fmap[cols])), shape=(self.n_res, int(self.free.sum())))
+
+    def robust_weights(self, r):
+        k = self.opts.huber
+        a = np.abs(r)
+        w = np.where(a <= k, 1.0, k / np.maximum(a, 1e-12))
+        w[self.r_prior[0]:] = 1.0   # priors are not robustified
+        return w
+
+    def cost(self, r):
+        k = self.opts.huber
+        a = np.abs(r)
+        rho = np.where(a <= k, 0.5 * a * a, k * (a - 0.5 * k))
+        rho[self.r_prior[0]:] = 0.5 * a[self.r_prior[0]:] ** 2
+        return float(rho.sum())
+
+    def solve(self, x0, verbose=False):
+        x = x0.copy()
+        lam = 1e-3
+        r = self.residuals(x)
+        cost = self.cost(r)
+        it = 0
+        for it in range(self.opts.max_iter):
+            w = self.robust_weights(r)
+            sw = np.sqrt(w)
+            J = sp.diags(sw) @ self.jacobian(x)
+            rw = sw * r
+            H = (J.T @ J).tocsc()
+            g = J.T @ rw
+            D = H.diagonal() + 1e-9
+            improved = False
+            for _ in range(12):
+                A = (H + sp.diags(lam * D)).tocsc()
+                try:
+                    delta = spla.spsolve(A, -g)
+                except RuntimeError:
+                    delta = np.full_like(g, np.nan)
+                if not np.all(np.isfinite(delta)):
+                    lam *= 10
+                    continue
+                xn = x.copy()
+                xn[self.free] += delta
+                rn = self.residuals(xn)
+                cn = self.cost(rn)
+                if cn < cost:
+                    rel = (cost - cn) / max(cost, 1e-12)
+                    x, r, cost = xn, rn, cn
+                    lam = max(lam / 3, 1e-9)
+                    improved = True
+                    break
+                lam *= 4
+            if verbose:
+                print(f"    iter {it}: cost {cost:.3f} lambda {lam:.1e}", file=sys.stderr)
+            if not improved or rel < 1e-10 or np.max(np.abs(delta)) < 1e-10:
+                break
+        return x, it + 1
+
+    def covariance(self, x):
+        """Covariance of the free mount parameters (+ the residual scale factor)."""
+        r = self.residuals(x)
+        w = self.robust_weights(r)
+        sw = np.sqrt(w)
+        J = sp.diags(sw) @ self.jacobian(x)
+        H = (J.T @ J).tocsc()
+        nfree = int(self.free.sum())
+        dof = max(1, int(np.count_nonzero(r)) - nfree)
+        s2 = float((w * r * r).sum() / dof)
+        fmap = -np.ones(self.n_params, int)
+        fmap[self.free] = np.arange(nfree)
+        mount_free = [fmap[i] for i in range(6 * self.C) if self.free[i]]
+        E = np.zeros((nfree, len(mount_free)))
+        for k, i in enumerate(mount_free):
+            E[i, k] = 1.0
+        try:
+            X = spla.splu(H + sp.identity(nfree, format="csc") * 1e-12).solve(E)
+        except RuntimeError:
+            X = np.full(E.shape, np.inf)
+        cov = np.full((6 * self.C, 6 * self.C), 0.0)
+        idx = [i for i in range(6 * self.C) if self.free[i]]
+        cov[np.ix_(idx, idx)] = X[mount_free, :] * s2
+        return cov, s2
+
+    def vision_errors_px(self, x):
+        """Per-corner pixel error vectors (M, 2) (independent of the active mask)."""
+        r = self.residuals(x, active_only=False)
+        M = len(self.obs_node)
+        return r[:2 * M].reshape(-1, 2) / self.scale[:, None] * np.array([c.fx for c in self.cams])[self.obs_cam][:, None]
+
+
+# ---------------------------------------------------------------------------------------------
+# Calibration driver
+# ---------------------------------------------------------------------------------------------
+def initial_values(cams, layout, frames, heading, init_given, fix):
+    """Initial mounts (6 per camera) and nodes (x, y, yaw per frame); drops frames without a sane PnP."""
+    cands = [frame_camera_candidates(fr, cams[fr.cam], layout) for fr in frames]
+    mounts = []
+    for c, cam in enumerate(cams):
+        m = list(cam.init)
+        # consensus camera height / roll / pitch from unambiguous views (>=2 tags or low IPPE error)
+        zs, rolls, pitches = [], [], []
+        for fr, cs in zip(frames, cands):
+            if fr.cam != c or not cs:
+                continue
+            errs = sorted(s[2] for s in cs)
+            if len(fr.tags) > 1 or (len(errs) == 2 and errs[0] * 3 < errs[1]) or len(errs) == 1:
+                R, t, _ = min(cs, key=lambda s: s[2])
+                r_, p_, _ = rpy_from_rot(R)
+                zs.append(t[2])
+                rolls.append(r_)
+                pitches.append(p_)
+        if zs:
+            for a, val in (("z", float(np.median(zs))), ("roll", circ_median(rolls)), ("pitch", circ_median(pitches))):
+                if a not in fix and not init_given[c]:
+                    m[AXES.index(a)] = val
+        mounts.append(m)
+    # choose per-frame candidates closest to the consensus, then robot pose = camera ∘ mount⁻¹
+    keep, nodes = [], []
+    for fr, cs in zip(frames, cands):
+        if not cs:
+            continue
+        m = mounts[fr.cam]
+        R_rc = rot_rpy(m[3], m[4], m[5])
+
+        def score(s):
+            r_, p_, _ = rpy_from_rot(s[0])
+            return abs(s[1][2] - m[2]) / 0.05 + abs(float(wrap(r_ - m[3]))) / 0.05 + abs(float(wrap(p_ - m[4]))) / 0.05 + s[2] / 2
+
+        R, t, err = min(cs, key=score)
+        r_, p_, _ = rpy_from_rot(R)
+        if err > 20 or abs(t[2] - m[2]) > 0.5 or abs(float(wrap(r_ - m[3]))) > 0.35 or abs(float(wrap(p_ - m[4]))) > 0.35:
+            continue
+        R_fr = R @ R_rc.T
+        th = math.atan2(R_fr[1, 0], R_fr[0, 0])
+        tr = t - rot_z(th) @ np.array(m[:3])
+        keep.append(fr)
+        nodes.append([tr[0], tr[1], th])
+    return mounts, keep, nodes
+
+
+def _seed_yaw_from_gyro(cams, frames, nodes, mounts, heading, init_given, fix):
+    """Mount yaw guess = camera yaw - gyro yaw (the heading is field-relative by the NT contract)."""
+    if heading is None:
+        return
+    for c in range(len(cams)):
+        if init_given[c] or "yaw" in fix:
+            continue
+        idx = [k for k, fr in enumerate(frames) if fr.cam == c and fr.server_us is not None]
+        if len(idx) < 5:
+            continue
+        hv, ok = heading.at([frames[k].server_us for k in idx])
+        cam_yaw = np.array([nodes[k][2] for k in idx]) + mounts[c][5]
+        if ok.sum() < 5:
+            continue
+        mounts[c][5] = circ_median((cam_yaw - hv[:, 0])[ok])
+
+
+def _renode(cams, frames, nodes, old_mounts, new_mounts):
+    """Re-express robot poses after a change of the initial mount (camera poses unchanged)."""
+    out = []
+    for fr, nd in zip(frames, nodes):
+        mo, mn = old_mounts[fr.cam], new_mounts[fr.cam]
+        R_fc = rot_z(nd[2]) @ rot_rpy(*mo[3:])
+        t_fc = np.array([nd[0], nd[1], 0.0]) + rot_z(nd[2]) @ np.array(mo[:3])
+        R_fr = R_fc @ rot_rpy(*mn[3:]).T
+        th = math.atan2(R_fr[1, 0], R_fr[0, 0])
+        tr = t_fc - rot_z(th) @ np.array(mn[:3])
+        out.append([tr[0], tr[1], th])
+    return out
+
+
+def calibrate(cams, layout, frames, opts=None, heading=None, pose=None, init_given=None, verbose=False):
+    """Solve the mounts. Returns the report dict."""
+    opts = opts or Options()
+    init_given = init_given or [False] * len(cams)
+    frames = sorted([f for f in frames if any(i in layout for i, _ in f.tags)], key=lambda f: (f.mono_us, f.cam))
+    if not frames:
+        raise SystemExit("no frame shows a tag of the field layout (wrong --field?)")
+    mounts, frames, nodes = initial_values(cams, layout, frames, heading, init_given, opts.fix)
+    if not frames:
+        raise SystemExit("no frame gave a usable initial pose (check the calibration / tag size / field layout)")
+    old = [list(m) for m in mounts]
+    _seed_yaw_from_gyro(cams, frames, nodes, mounts, heading, init_given, opts.fix)
+    if mounts != old:
+        nodes = _renode(cams, frames, nodes, old, mounts)
+
+    prob = Problem(cams, layout, frames, mounts, nodes, opts, heading, pose)
+    x = prob.x0
+    rejected = 0
+    iters = 0
+    for rnd in range(3):
+        x, it = prob.solve(x, verbose)
+        iters += it
+        err = prob.vision_errors_px(x)
+        per_tag = np.array([np.sqrt((err[r0:r0 + 4] ** 2).sum(1).mean()) for (_, _, _, r0) in prob.tag_obs])
+        bad = per_tag > opts.max_reproj_px
+        newly = 0
+        for (n, c, tid, r0), b in zip(prob.tag_obs, bad):
+            if b and prob.obs_active[r0]:
+                prob.obs_active[r0:r0 + 4] = False
+                newly += 1
+        rejected += newly
+        if not newly:
+            break
+    cov, s2 = prob.covariance(x)
+    return build_report(prob, x, cov, s2, iters, rejected, opts)
+
+
+def build_report(prob, x, cov, s2, iters, rejected, opts):
+    cams = prob.cams
+    err = prob.vision_errors_px(x)
+    en = np.sqrt((err ** 2).sum(1))
+    nodes = x[prob.o_nodes:].reshape(-1, 3)
+    rep = {"tool": "orion-mount-calib", "version": __version__, "iterations": iters, "residualScale": math.sqrt(s2),
+           "robotLog": prob.log_info, "spin": opts.spin, "fixedAxes": list(opts.fix), "cameras": []}
+    for c, cam in enumerate(cams):
+        p = x[6 * c:6 * c + 6]
+        sd = np.sqrt(np.maximum(np.diag(cov)[6 * c:6 * c + 6], 0))
+        sel = (prob.obs_cam == c) & prob.obs_active
+        cn = en[sel]
+        node_idx = sorted({n for n, cc, _, _ in prob.tag_obs if cc == c})
+        yaws = np.unwrap(nodes[node_idx, 2]) if node_idx else np.zeros(1)
+        xy = nodes[node_idx, :2] if node_idx else np.zeros((1, 2))
+        travel = float(np.linalg.norm(np.diff(xy, axis=0), axis=1).sum()) if len(xy) > 1 else 0.0
+        yaw_span = math.degrees(float(yaws.max() - yaws.min()))
+        ntags = sum(1 for n, cc, _, r0 in prob.tag_obs if cc == c and prob.obs_active[r0])
+        rtc = {"x": round(float(p[0]), 4), "y": round(float(p[1]), 4), "z": round(float(p[2]), 4),
+               "rollDeg": round(math.degrees(p[3]), 3), "pitchDeg": round(math.degrees(p[4]), 3),
+               "yawDeg": round(math.degrees(float(wrap(p[5]))), 3)}
+        sig = {"x": float(sd[0]), "y": float(sd[1]), "z": float(sd[2]), "rollDeg": math.degrees(sd[3]),
+               "pitchDeg": math.degrees(sd[4]), "yawDeg": math.degrees(sd[5])}
+        warnings = []
+        names = {"x": "x", "y": "y", "z": "z", "roll": "rollDeg", "pitch": "pitchDeg", "yaw": "yawDeg"}
+        weak = []
+        for k, a in enumerate(AXES):
+            if a in opts.fix:
+                continue
+            prior = opts.prior_sigma_m if k < 3 else opts.prior_sigma_deg
+            s = sig[names[a]]
+            if s > 0.25 * prior:
+                weak.append((a, "NOT OBSERVED", s))
+            elif (k < 3 and s > 0.01) or (k >= 3 and s > 0.5):
+                weak.append((a, "poorly constrained", s))
+        for a, how, s in weak:
+            unit = "m" if a in ("x", "y", "z") else "°"
+            why = ""
+            if a in ("x", "y"):
+                centre = bool(prob.links_odom) or opts.spin
+                why = (f" — the lever arm needs robot rotation (the robot turned through {yaw_span:.0f}° in the used "
+                       f"frames) while the robot centre is tracked"
+                       + ("" if centre else ": no odometry was used, pass --log with a pose entry or record a "
+                                            "spin in place with --spin"))
+            elif a == "yaw":
+                why = (" — camera yaw relative to the robot needs odometry translation (--log with a pose entry), "
+                       "an absolute field heading (--heading-absolute) or a known value (--init ... --fix yaw)")
+            msg = f"{a} {how} (1σ {s:.3g} {unit}){why}"
+            if how == "NOT OBSERVED":
+                msg += f"; the value is the initial guess ({cam.init_source})"
+            warnings.append(msg)
+        if cn.size and float(np.sqrt((cn ** 2).mean())) > 2.0:
+            warnings.append(f"high reprojection RMS {np.sqrt((cn ** 2).mean()):.2f} px: check the calibration, "
+                            "the tag size and the field layout")
+        if ntags < 50:
+            warnings.append(f"only {ntags} tag views were used; record longer and closer to the tags")
+        rep["cameras"].append({
+            "name": cam.name, "id": cam.id, "robotToCamera": rtc, "sigma": sig,
+            "frames": len(node_idx), "tagViews": ntags,
+            "reprojectionPx": {"rms": float(np.sqrt((cn ** 2).mean())) if cn.size else None,
+                               "median": float(np.median(cn)) if cn.size else None,
+                               "p95": float(np.percentile(cn, 95)) if cn.size else None,
+                               "max": float(cn.max()) if cn.size else None},
+            "robotYawSpanDeg": yaw_span, "robotTravelM": travel,
+            "initial": {"source": cam.init_source, "value": [round(v, 4) for v in cam.init[:3]]
+                        + [round(math.degrees(v), 3) for v in cam.init[3:]]},
+            "warnings": warnings})
+    rep["rejectedTagViews"] = rejected
+    rep["odometryScale"] = float(x[prob.i_scale]) if prob.links_odom else None
+    # robot-log residuals (normalised): ~1 means the noise model fits
+    r = prob.residuals(x)
+    for key, (a, b) in (("odometryChi", prob.r_odom), ("gyroChi", prob.r_gyro), ("spinChi", prob.r_spin)):
+        rep[key] = float(np.sqrt((r[a:b] ** 2).mean())) if b > a else None
+    yaw_src, yaw_ok = prob.gyro
+    if yaw_src is not None and yaw_ok.any():
+        rep["gyroMinusSolvedYawDeg"] = math.degrees(circ_median((yaw_src - nodes[:, 2])[yaw_ok]))
+    return rep
+
+
+def print_report(rep, out=sys.stdout):
+    p = lambda *a: print(*a, file=out)
+    log = rep["robotLog"]
+    p(f"orion-mount-calib {rep['version']}: {rep['iterations']} LM iterations, "
+      f"{log['gyro_links']} gyro / {log['odometry_links']} odometry links"
+      f"{', absolute heading' if log.get('absolute_heading') else ''}{', spin-in-place' if rep['spin'] else ''}"
+      f"; {rep['rejectedTagViews']} tag views rejected as outliers")
+    if rep.get("odometryChi") is not None or rep.get("gyroChi") is not None:
+        p(f"  robot-log fit (normalised RMS, ~1 is ideal): gyro {rep.get('gyroChi') or 0:.2f}, odometry "
+          f"{rep.get('odometryChi') or 0:.2f}")
+    if rep.get("odometryScale") is not None:
+        p(f"  odometry scale: {rep['odometryScale']:.4f} (distance per odometry metre; != 1 means a wheel radius error)")
+    if rep.get("gyroMinusSolvedYawDeg") is not None:
+        p(f"  gyro heading - solved robot yaw: {rep['gyroMinusSolvedYawDeg']:+.2f}° (field-heading offset of the gyro)")
+    for c in rep["cameras"]:
+        r, s = c["robotToCamera"], c["sigma"]
+        rp = c["reprojectionPx"]
+        p("")
+        p(f"camera {c['name']} ({c['id']}): {c['frames']} frames, {c['tagViews']} tag views, robot turned "
+          f"{c['robotYawSpanDeg']:.0f}°, drove {c['robotTravelM']:.1f} m")
+        if rp["rms"] is not None:
+            p(f"  reprojection: RMS {rp['rms']:.2f} px, median {rp['median']:.2f}, p95 {rp['p95']:.2f}, max {rp['max']:.2f}")
+        for a, k, u, f in (("x", "x", "m", 4), ("y", "y", "m", 4), ("z", "z", "m", 4), ("roll", "rollDeg", "°", 2),
+                           ("pitch", "pitchDeg", "°", 2), ("yaw", "yawDeg", "°", 2)):
+            p(f"  {a:6s}= {r[k]:+.{f}f} {u} ± {s[k]:.{f}f}")
+        p(f'  robotToCamera: {json.dumps(r)}')
+        p(f"    -> PUT /api/v1/cameras/{c['id']}/config  {json.dumps({'robotToCamera': r})}")
+        p(f"    -> new Transform3d(new Translation3d({r['x']}, {r['y']}, {r['z']}), new Rotation3d("
+          f"Math.toRadians({r['rollDeg']}), Math.toRadians({r['pitchDeg']}), Math.toRadians({r['yawDeg']})))")
+        for w in c["warnings"]:
+            p(f"  WARNING: {w}")
+
+
+# ---------------------------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------------------------
+def _parse_init(specs, cams):
+    given = [False] * len(cams)
+    for s in specs or []:
+        name, _, vals = s.rpartition("=")
+        v = [float(t) for t in vals.split(",")]
+        if len(v) != 6:
+            raise SystemExit(f"--init {s}: need x,y,z,rollDeg,pitchDeg,yawDeg")
+        targets = [i for i, c in enumerate(cams) if not name or name in (c.name, c.id)]
+        if not targets:
+            raise SystemExit(f"--init {s}: no camera '{name}'")
+        for i in targets:
+            cams[i].init = v[:3] + [math.radians(a) for a in v[3:]]
+            cams[i].init_source = "--init"
+            given[i] = True
+    return given
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="orion-mount-calib", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("rec", help="recording directory, sidecar .json or dashboard zip")
+    ap.add_argument("--log", help="robot .wpilog that captured NT (gyro heading / odometry)")
+    ap.add_argument("--camera", action="append", help="camera nickname or id (repeatable; default: all)")
+    ap.add_argument("--field", default="2026-rebuilt-welded",
+                    help="WPILib AprilTagFieldLayout .json or a built-in name (default 2026-rebuilt-welded)")
+    ap.add_argument("--tag-size", type=float, help="tag size in m (default: the camera's pose.tagSizeM, 0.1651)")
+    ap.add_argument("--calibration", action="append", default=[],
+                    help="[CAM=]intrinsics.json (native calibration JSON) when the recording has none")
+    ap.add_argument("--init", action="append", help="[CAM=]x,y,z,rollDeg,pitchDeg,yawDeg initial guess (default: "
+                                                    "robotToCamera from the recording)")
+    ap.add_argument("--fix", default="", help="axes held at the initial guess, e.g. 'yaw' or 'x,y'")
+    ap.add_argument("--spin", action="store_true", help="the robot spun in place (its centre did not move)")
+    ap.add_argument("--spin-sigma", type=float, default=0.03, help="m the centre may wander in --spin (0.03)")
+    ap.add_argument("--heading-entry", default="/orion/robot/heading", help="log entry (suffix) with the gyro yaw")
+    ap.add_argument("--pose-entry", default="/orion/robot/pose",
+                    help="log entry (suffix) with odometry x, y, yaw (double[] or struct:Pose2d)")
+    ap.add_argument("--no-odometry", action="store_true", help="use only the gyro from the log")
+    ap.add_argument("--heading-absolute", action="store_true",
+                    help="trust the logged heading as the absolute field heading (pins camera yaw)")
+    ap.add_argument("--heading-sigma-deg", type=float, default=1.0)
+    ap.add_argument("--odom-drift", type=float, default=0.05, help="odometry error as a fraction of distance (0.05)")
+    ap.add_argument("--pixel-sigma", type=float, default=1.0, help="corner noise in px (1.0)")
+    ap.add_argument("--max-reproj", type=float, default=4.0, help="drop tag views with corner RMS above this (px)")
+    ap.add_argument("--max-frames", type=int, default=800, help="frames used per camera (evenly spaced, 800)")
+    ap.add_argument("--min-tag-px", type=float, default=15.0, help="ignore tags with a side shorter than this (px)")
+    ap.add_argument("--threads", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--detections", help="cache file: detections are loaded from it if it exists, else saved to it")
+    ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument("-o", "--output", help="also write the JSON report here")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--version", action="version", version=__version__)
+    a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+    fix = tuple(s.strip() for s in a.fix.split(",") if s.strip())
+    for s in fix:
+        if s not in AXES:
+            raise SystemExit(f"--fix: unknown axis {s} (x, y, z, roll, pitch, yaw)")
+    tracks, tmp = osync.load_recording(a.rec)
+    try:
+        if a.camera:
+            tracks = [osync.pick(tracks, c) for c in a.camera]
+        calib = {}
+        for s in a.calibration:
+            name, _, path = s.rpartition("=")
+            calib[name] = path
+        cams = []
+        for t in tracks:
+            cf = calib.get(t.name) or calib.get(t.meta.get("camera")) or calib.get("")
+            cams.append(camera_from_track(t, a.tag_size, cf))
+        init_given = _parse_init(a.init, cams)
+        layout = load_field(a.field)
+        heading = pose = None
+        if a.log:
+            heading, pose, notes = load_robot_log(a.log, a.heading_entry, None if a.no_odometry else a.pose_entry)
+            for n in notes:
+                print(f"log: {n}", file=sys.stderr)
+            if heading is None and pose is None:
+                print(f"log: WARNING no '{a.heading_entry}' or '{a.pose_entry}' entry in {a.log}", file=sys.stderr)
+        frames = None
+        if a.detections and os.path.isfile(a.detections):
+            with open(a.detections) as f:
+                frames = frames_from_json(json.load(f))
+            print(f"detections: loaded {len(frames)} frames from {a.detections}", file=sys.stderr)
+        if frames is None:
+            frames = []
+            for ci, (t, cam) in enumerate(zip(tracks, cams)):
+                lft = None
+                if a.log and any(not r[3] for r in t.rows):
+                    lft, _ = osync.log_frame_times(a.log, t)
+                print(f"detecting tags in {t.name} ({os.path.basename(t.video)})...", file=sys.stderr)
+                frames += detect_recording(t, ci, cam, a.max_frames, a.min_tag_px, a.threads, lft)
+            if a.detections:
+                with open(a.detections, "w") as f:
+                    json.dump(frames_to_json(frames), f)
+        if a.log and not any(f.server_us is not None for f in frames):
+            print("log: WARNING no frame has a robot-time stamp (never time-synced, and no frame_index in the log); "
+                  "the log cannot be used", file=sys.stderr)
+        opts = Options(pixel_sigma=a.pixel_sigma, max_reproj_px=a.max_reproj, spin=a.spin, spin_sigma=a.spin_sigma,
+                       odometry=not a.no_odometry, odom_drift=a.odom_drift, heading_absolute=a.heading_absolute,
+                       heading_sigma_deg=a.heading_sigma_deg, fix=fix)
+        rep = calibrate(cams, layout, frames, opts, heading, pose, init_given, a.verbose)
+        if a.output:
+            with open(a.output, "w") as f:
+                json.dump(rep, f, indent=2)
+        if a.json:
+            print(json.dumps(rep, indent=2))
+        else:
+            print_report(rep)
+        return 0
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
