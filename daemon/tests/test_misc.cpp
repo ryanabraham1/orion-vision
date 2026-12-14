@@ -82,3 +82,12 @@ TEST_CASE("zip: write and read back; size limit enforced") {
   CHECK_FALSE(zip::read(out, files, 100, &err));   // zip bomb guard
   CHECK_FALSE(zip::read("not a zip", files, 1 << 20, &err));
 }
+
+TEST_CASE("match label from the robot's /FMSInfo") {
+  CHECK(fms_match_label("CASJ", 2, 42, 2027) == "2027casj_qm42");
+  CHECK(fms_match_label("casj", 3, 7, 0) == "casj_e7");
+  CHECK(fms_match_label("CA SJ!", 1, 3, 2026) == "2026casj_p3");
+  CHECK(fms_match_label("", 2, 42, 2027).empty());     // no event: not on a field
+  CHECK(fms_match_label("CASJ", 0, 42, 2027).empty()); // match type none
+  CHECK(fms_match_label("CASJ", 2, 0, 2027).empty());  // no match number
+}
