@@ -133,9 +133,8 @@ def pick(tracks, camera):
 # ---------------------------------------------------------------------------------------------
 # WPILOG reader (format: wpiutil/doc/datalog.adoc) — only what we need, no dependencies
 # ---------------------------------------------------------------------------------------------
-def read_wpilog(path, want_suffixes):
-    """Yields (entry_name, timestamp_us, int_value) for int64 entries whose name ends with one of
-    `want_suffixes`."""
+def iter_wpilog(path):
+    """Yields (entry_name, entry_type, timestamp_us, payload_bytes) for every data record."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:6] != b"WPILOG" or len(data) < 12:
@@ -178,10 +177,16 @@ def read_wpilog(path, want_suffixes):
                 entries.pop(struct.unpack_from("<I", body, 1)[0], None)
             continue
         e = entries.get(eid)
-        if not e or e[1] != "int64" or len(body) != 8:
-            continue
-        if any(e[0].endswith(s) for s in want_suffixes):
-            yield e[0], ts, struct.unpack("<q", body)[0]
+        if e:
+            yield e[0], e[1], ts, body
+
+
+def read_wpilog(path, want_suffixes):
+    """Yields (entry_name, timestamp_us, int_value) for int64 entries whose name ends with one of
+    `want_suffixes`."""
+    for name, typ, ts, body in iter_wpilog(path):
+        if typ == "int64" and len(body) == 8 and any(name.endswith(s) for s in want_suffixes):
+            yield name, ts, struct.unpack("<q", body)[0]
 
 
 def log_frame_times(log_path, track):
