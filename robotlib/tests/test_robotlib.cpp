@@ -1236,7 +1236,9 @@ static void TestSimNetworkTables() {
     OrionVisionSim sim{inst};
     sim.AddTag(1, WallTag(0, 0.6));
     sim.AddCamera("solo", Front(), SimCameraProperties::ThriftyCam()).SetSeed(9);
-    auto headingPub = inst.GetDoubleArrayTopic("/orion/robot/heading").Publish();
+    // Same options as OrionRobotState: without keepDuplicates ntcore drops the repeated value.
+    auto headingPub = inst.GetDoubleArrayTopic("/orion/robot/heading")
+                          .Publish({.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
     const int64_t t0 = ntc::Now() + 5'000'000;
     int constrained = 0, total = 0;
     for (int i = 0; i <= 25; ++i) {
