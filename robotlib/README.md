@@ -54,6 +54,23 @@ class Vision {
   FPGA timestamp exist; explicit timestamps must not go backwards (NetworkTables drops an older
   value).
 
+## Simulation
+
+`orion::OrionVisionSim` simulates the coprocessors in robot simulation, like PhotonVision's
+`VisionSystemSim`. It publishes `orion.obs.v1` packets with realistic frame timing, latency,
+dropped frames, corner noise, motion blur, ambiguity and covariance, so `OrionCamera` code runs
+unchanged. It also publishes each camera's pose and intrinsics for a dashboard camera view.
+
+```cpp
+void Robot::SimulationInit() {
+  m_visionSim.AddAprilTags(frc::AprilTagFieldLayout::LoadField(frc::AprilTagField::kDefaultField));
+  m_visionSim.AddCamera("front", kRobotToFront, orion::SimCameraProperties::ThriftyCam());
+}
+void Robot::SimulationPeriodic() { m_visionSim.Update(m_driveSim.GetPose()); }  // TRUE pose
+```
+
+See `docs/SIMULATION.md`.
+
 ## Measurement covariance
 
 When the coprocessor propagates the per-corner uncertainty of the detections through the pose
@@ -69,8 +86,7 @@ pass there; the full matrix is for estimators that accept correlated measurement
 ## Object detection
 
 When object detection is enabled on a camera (`docs/OBJECT_DETECTION.md`), the same `OrionCamera`
-delivers the detections. The Java API mirrors this one (`readObjectFrames()`, `OrionObject`,
-`OrionObjectTracker`, lengths and angles as `...Meters()` / `...Radians()` doubles).
+delivers the detections.
 
 ```cpp
 orion::OrionCamera m_intake{"intake"};
@@ -167,8 +183,6 @@ robot pose used to place it on the field.
 
 Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.0.0-alpha-6 desktop libraries
 and runs the suite against a real in-process NetworkTables server and client on each.
-
-A Java port with the same API lives in `java/`.
 
 ## NetworkTables notes
 

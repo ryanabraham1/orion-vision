@@ -128,7 +128,65 @@ struct ObservationPacket {
     return p;
   }
 
+  /// Encodes the packet exactly as oriond puts it on the wire (the inverse of Decode). Used by
+  /// the simulator (OrionSim.h).
+  std::vector<uint8_t> Encode() const {
+    std::vector<uint8_t> b;
+    b.reserve(kHeaderBytes + kPoseBytes + kTagBytes * tags.size());
+    Writer w{b};
+    w.Put<uint8_t>(kVersion);
+    w.Put<uint8_t>(flags);
+    w.Put<uint16_t>(static_cast<uint16_t>(tags.size()));
+    w.Put<uint32_t>(frameSeq);
+    w.Put<int64_t>(captureTimeUs);
+    w.Put<uint32_t>(latencyUs);
+    w.Put<uint32_t>(exposureUs);
+    w.Put<uint16_t>(static_cast<uint16_t>(imageWidth));
+    w.Put<uint16_t>(static_cast<uint16_t>(imageHeight));
+    w.Put<float>(fps);
+    w.Put<int16_t>(corrXY);
+    w.Put<int16_t>(corrXTheta);
+    w.Put<int16_t>(corrYTheta);
+    w.Put<uint16_t>(0);
+    for (double v : robotPose) w.Put<double>(v);
+    w.Put<float>(reprojErrorPx);
+    w.Put<float>(ambiguity);
+    w.Put<float>(avgTagDistanceM);
+    w.Put<float>(tagAreaFraction);
+    w.Put<float>(stdX);
+    w.Put<float>(stdY);
+    w.Put<float>(stdTheta);
+    w.Put<float>(altX);
+    w.Put<float>(altY);
+    w.Put<float>(altYaw);
+    w.Put<uint16_t>(static_cast<uint16_t>(numTagsUsed));
+    w.Put<uint16_t>(0);
+    for (const PacketTag& t : tags) {
+      w.Put<int16_t>(static_cast<int16_t>(t.id));
+      w.Put<uint8_t>(static_cast<uint8_t>(t.hamming));
+      w.Put<uint8_t>(t.flags);
+      w.Put<float>(t.decisionMargin);
+      for (float v : t.corners) w.Put<float>(v);
+      w.Put<float>(t.areaPx);
+      w.Put<float>(t.ambiguity);
+      for (float v : t.best) w.Put<float>(v);
+      w.Put<float>(t.bestReprojErrorPx);
+      for (float v : t.alt) w.Put<float>(v);
+      w.Put<float>(t.altReprojErrorPx);
+    }
+    return b;
+  }
+
  private:
+  struct Writer {
+    std::vector<uint8_t>& b;
+    template <typename T>
+    void Put(T v) {
+      uint8_t t[sizeof(T)];
+      std::memcpy(t, &v, sizeof(T));
+      b.insert(b.end(), t, t + sizeof(T));
+    }
+  };
   // The wire format is little-endian; so are the roboRIO, SystemCore and every desktop target.
   struct Reader {
     const uint8_t* p;

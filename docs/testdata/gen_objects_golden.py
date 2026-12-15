@@ -2,8 +2,8 @@
 """Reference implementation of the object 3D solve and the `orion.objects.v1` packet.
 
 Written from docs/OBJECT_DETECTION.md ("3D position") and docs/NT_SCHEMA.md only, independently of
-the C++ and Java code. It writes objects_v1_golden.json next to itself; oriond's unit tests,
-robotlib's tests and the Java tests all decode the packets in that file and must reproduce the
+the C++ code. It writes objects_v1_golden.json next to itself; oriond's unit tests
+and robotlib's tests both decode the packets in that file and must reproduce the
 expected values. Re-run it only when the specification changes:
 
     python3 docs/testdata/gen_objects_golden.py

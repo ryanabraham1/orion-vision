@@ -27,6 +27,7 @@
 #include <wpi/nt/RawTopic.hpp>
 #include <wpi/nt/StringArrayTopic.hpp>
 #include <wpi/nt/StringTopic.hpp>
+#include <wpi/nt/StructTopic.hpp>
 #include <wpi/nt/ntcore_cpp.hpp>
 #include <wpi/units/angle.hpp>
 #include <wpi/units/angular_velocity.hpp>
@@ -70,6 +71,7 @@ using Matrixd = ::wpi::math::Matrixd<Rows, Cols>;
 #include <networktables/RawTopic.h>
 #include <networktables/StringArrayTopic.h>
 #include <networktables/StringTopic.h>
+#include <networktables/StructTopic.h>
 #include <ntcore_cpp.h>
 #include <units/angle.h>
 #include <units/angular_velocity.h>
