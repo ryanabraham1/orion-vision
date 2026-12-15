@@ -130,7 +130,7 @@ A bounding box is a direction, not a position. With the camera calibrated and it
 (robot → camera transform) set, Orion solves a position for every object. Two measurements are
 available, and by default both are used.
 
-All of this is implemented identically in oriond, in `orionlib` (C++) and in the Java library.
+All of this is implemented identically in oriond, and in `orionlib` (C++).
 The inputs are in the `orion.objects.v1` packet (`docs/NT_SCHEMA.md`), so robot code can redo the
 solve with its own numbers.
 
@@ -250,24 +250,23 @@ the libraries take that function directly.
 
 ## Robot code
 
-Java:
+```cpp
+orion::OrionCamera intake{"intake"};
+orion::OrionObjectTracker tracker;
 
-```java
-OrionCamera intake = new OrionCamera("intake");
-
-// in periodic():
-for (OrionObjectFrame frame : intake.readObjectFrames()) {
-  for (OrionObject obj : frame.objects()) {
-    if (!obj.positionValid()) continue;
-    Translation3d robotRelative = obj.robotToObject();
+// in Periodic():
+for (const auto& frame : intake.ReadObjectFrames()) {
+  for (const auto& obj : frame.objects) {
+    if (!obj.PositionValid()) continue;
+    frc::Translation3d robotRelative = obj.robotToObject;
   }
   // field positions, using the pose the robot had when the frame was captured
-  tracker.update(frame, poseEstimator::sampleAt);
+  tracker.Update(frame, [&](units::second_t t) { return poseEstimator.SampleAt(t); });
 }
-Optional<OrionObjectTracker.Track> nearest = tracker.nearest(poseEstimator.getEstimatedPosition(), "fuel");
+auto nearest = tracker.Nearest(poseEstimator.GetEstimatedPosition(), "fuel");
 ```
 
-C++ mirrors it (`ReadObjectFrames()`, `orion::OrionObjectTracker`). See `robotlib/README.md`.
+See `robotlib/README.md`.
 
 `OrionObjectTracker` keeps a field-frame map of objects across frames and cameras: detections are
 matched to known objects by class and distance, positions are averaged by their uncertainty,

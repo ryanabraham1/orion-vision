@@ -126,8 +126,7 @@ at 60 fps, depending on how many tags are visible), but camera previews are not:
 | Dashboard | Camera setup, live preview, calibration, recordings and settings, served by `oriond` on port 5800 |
 | Object detection | Optional, per camera: runs the same `.rknn` YOLO models PhotonVision takes on the Orange Pi's NPU beside the tag pipeline, and solves each object's position relative to the robot and on the field. [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md) |
 | `orion-npu` | The small worker process that runs those models through Rockchip's runtime |
-| `robotlib/` | Header-only C++ robot library for WPILib 2026 and the 2027 (SystemCore) alpha |
-| `java/` | Java port of the robot library |
+| `robotlib/` | Header-only C++ robot library for WPILib 2026 and the 2027 (SystemCore) alpha, with a vision simulator for robot simulation ([`docs/SIMULATION.md`](docs/SIMULATION.md)) |
 | `orion-bench` | Detector benchmark for measuring your own hardware |
 | `tools/orion-sync` | Aligns recorded video with a `.wpilog` for AdvantageScope |
 
