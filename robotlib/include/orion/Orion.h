@@ -7,5 +7,6 @@
 #include "orion/OrionObjectSolver.h"
 #include "orion/OrionObjectTracker.h"
 #include "orion/OrionRobotState.h"
+#include "orion/OrionSim.h"
 #include "orion/OrionTimeServer.h"
 #include "orion/ObservationPacket.h"

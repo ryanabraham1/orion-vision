@@ -221,7 +221,21 @@ published 1.57 Mbit/s to the server. NT4 servers only forward values (and announ
 topics a client subscribes to. The robot-side link (coprocessor to roboRIO, usually wired) always
 carries everything oriond publishes.
 
-## Robot → coprocessor (published by `orionlib`)
+### Simulation-only topics (`orion::OrionVisionSim`, `docs/SIMULATION.md`)
+
+While robot code runs the vision simulator, it publishes every topic above that `OrionCamera` reads
+(`observation`, `pose`, `tag_ids`, `fps`, `latency_ms`, `connected`), the same way oriond does. It
+also publishes the following, so a dashboard can render each camera's view. oriond does not publish
+these.
+
+| Topic | Type | Notes |
+|---|---|---|
+| `/orion/sim/active` | `boolean` | true while a simulator runs |
+| `/orion/<cam>/camera_pose` | `struct:Pose3d` | true field → camera pose at capture time, WPILib camera frame (x out of the lens, y left, z up); every frame, capture-timestamped |
+| `/orion/<cam>/camera_info` | `double[11]` | `{width, height, fx, fy, cx, cy, k1, k2, p1, p2, k3}`: pinhole intrinsics in pixels and OpenCV distortion; once a second |
+| `/orion/<cam>/sim/robot_to_camera` | `double[7]` | `{x, y, z, qw, qx, qy, qz}` the mount the simulator uses; on change and once a second |
+
+
 
 | Topic | Type | Notes |
 |---|---|---|

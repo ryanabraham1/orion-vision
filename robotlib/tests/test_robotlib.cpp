@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <numbers>
 #include <sstream>
 #include <string>
@@ -26,6 +27,8 @@ static int g_failures = 0;
 #define CHECK(c) \
   do { if (!(c)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); ++g_failures; } } while (0)
 #define NEAR(a, b, e) CHECK(std::abs((a) - (b)) <= (e))
+
+#include "sim_tests.h"
 
 template <typename T>
 static void Put(std::vector<uint8_t>& b, T v) {
@@ -1171,6 +1174,92 @@ static void TestObjectsNetworkTables() {
   ntc::NetworkTableInstance::Destroy(robot);
 }
 
+// The simulator publishes what oriond publishes; robot code's OrionCamera reads it unchanged.
+static void TestSimNetworkTables() {
+  using simtest::Front, simtest::Robot, simtest::WallTag;
+  auto inst = ntc::NetworkTableInstance::Create();
+  {
+    OrionCamera cam{inst, "front"};
+    OrionVisionSim sim{inst};
+    sim.AddTag(1, WallTag(0, 0.6));
+    sim.AddTag(2, WallTag(1, 0.6));
+    sim.SetFieldSize(un::meter_t{16.54}, un::meter_t{8.07});
+    auto& camSim = sim.AddCamera("front", Front(), SimCameraProperties::ThriftyCam());
+    camSim.SetSeed(7);
+    std::map<uint32_t, double> trueCapture;
+    camSim.AddFrameListener([&](const SimFrame& f) { trueCapture[f.frameSeq] = f.captureTime.value(); });
+    auto camPoseSub = inst.GetStructTopic<geo::Pose3d>("/orion/front/camera_pose").Subscribe({});
+    auto infoSub = inst.GetDoubleArrayTopic("/orion/front/camera_info").Subscribe({});
+    auto mountSub = inst.GetDoubleArrayTopic("/orion/front/sim/robot_to_camera").Subscribe({});
+    auto tagIdsSub = inst.GetIntegerArrayTopic("/orion/front/tag_ids").Subscribe({});
+    auto activeSub = inst.GetBooleanTopic("/orion/sim/active").Subscribe(false);
+
+    const int64_t t0 = ntc::Now();
+    std::vector<OrionObservation> obs;
+    for (int i = 0; i <= 25; ++i) {  // 0.5 s of robot loops
+      sim.Update(Robot(12, 0.4, 0), t0 + i * 20'000);
+      for (auto& o : cam.ReadObservations()) obs.push_back(std::move(o));
+    }
+    if (!(obs.size() >= 25 && obs.size() <= 31)) std::printf("  sim NT: %zu observations\n", obs.size());
+    CHECK(obs.size() >= 25 && obs.size() <= 31);
+    for (const auto& o : obs) {
+      CHECK(o.poseValid && o.timeSynced && o.calibrated && o.multiTag && o.covarianceValid);
+      CHECK(o.tags.size() == 2);
+      NEAR(o.robotPose.X().value(), 12.0, 5 * o.stdX);
+      NEAR(o.latency.value(), 0.0145, 0.006);
+      CHECK(trueCapture.count(o.frameSeq) == 1);
+      if (trueCapture.count(o.frameSeq)) NEAR(o.timestamp.value(), trueCapture[o.frameSeq], 0.001);
+    }
+    CHECK(cam.GetDroppedFrames() == 0 && cam.GetMalformedPackets() == 0);
+    CHECK(cam.IsConnected());
+    NEAR(cam.GetFps(), 60.0, 3.0);
+    NEAR(cam.GetLatency().value(), 14.5, 6.0);
+    NEAR(camPoseSub.Get().Z().value(), 0.5, 1e-6);
+    NEAR(camPoseSub.Get().X().value(), 12.3, 1e-6);
+    const auto info = infoSub.Get();
+    CHECK(info.size() == 11 && info[0] == 1600 && info[1] == 1304 && info[2] == 1000);
+    const auto mount = mountSub.Get();
+    CHECK(mount.size() == 7);
+    if (mount.size() == 7) NEAR(mount[2], 0.5, 1e-12);
+    CHECK(tagIdsSub.Get().size() == 2);
+    CHECK(activeSub.Get());
+
+    // Unplugging the camera: connected goes false, frames stop.
+    camSim.SetEnabled(false);
+    for (int i = 26; i <= 30; ++i) sim.Update(Robot(12, 0.4, 0), t0 + i * 20'000);
+    CHECK(!cam.IsConnected());
+    CHECK(cam.ReadObservations().empty());
+  }
+  {
+    // Heading published by robot code → the simulated coprocessor constrains single-tag poses.
+    OrionCamera cam{inst, "solo"};
+    OrionVisionSim sim{inst};
+    sim.AddTag(1, WallTag(0, 0.6));
+    sim.AddCamera("solo", Front(), SimCameraProperties::ThriftyCam()).SetSeed(9);
+    auto headingPub = inst.GetDoubleArrayTopic("/orion/robot/heading").Publish();
+    const int64_t t0 = ntc::Now() + 5'000'000;
+    int constrained = 0, total = 0;
+    for (int i = 0; i <= 25; ++i) {
+      const int64_t t = t0 + i * 20'000;
+      const double hv[2] = {simtest::Deg(-5), 0.0};
+      headingPub.Set(hv, t);
+      sim.Update(Robot(13, 0.2, -5), t);
+      for (const auto& o : cam.ReadAll()) {
+        ++total;
+        if (o.headingConstrained) {
+          ++constrained;
+          CHECK(o.poseValid && o.stdTheta == 1000.0);
+          NEAR(o.robotPose.Y().value(), 0.2, 0.1);
+        }
+      }
+    }
+    CHECK(total > 20);
+    if (constrained != total) std::printf("  heading: %d of %d constrained\n", constrained, total);
+    CHECK(constrained == total);
+  }
+  ntc::NetworkTableInstance::Destroy(inst);
+}
+
 int main(int argc, char** argv) {
   // The golden vectors live in docs/testdata; this file is <root>/robotlib/tests/test_robotlib.cpp.
   if (argc > 1) {
@@ -1189,6 +1278,8 @@ int main(int argc, char** argv) {
   TestTimeServer();
   TestNetworkTables();
   TestObjectsNetworkTables();
+  simtest::RunOffline();
+  TestSimNetworkTables();
   std::printf(g_failures ? "%d FAILURES\n" : "robotlib: all tests passed\n", g_failures);
   return g_failures ? 1 : 0;
 }
