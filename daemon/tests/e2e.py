@@ -121,6 +121,8 @@ def main():
         R.run("NT observations: decode, flags, timestamps, pose vs ground truth", check_observations, d, nt, obs_subs, truth,
               args.seconds)
         R.run("fps and latency budget (2 x 1600x1200@60)", check_rates, d)
+        R.run("JPEG decoder: switch cam0 to the two-core decoder and back (same tags, no corrupt frames)",
+              jpeg_decoder_switch, d, obs_subs["cam0"])
 
         # ---- API surface ---------------------------------------------------------------------
         R.run("API: status / settings / logs", api_status_settings, d)
@@ -248,6 +250,42 @@ def check_rates(d):
                    f"{lm['detect']:.1f} + pose {lm['pose']:.2f} + publish {lm['publish']:.2f}")
     METRICS["system"] = {"rssKb": s["system"]["rssKb"], "openFds": s["system"]["openFds"]}
     return "; ".join(out)
+
+
+def jpeg_decoder_switch(d, sub):
+    cam = d.get("/cameras/cam0").json()
+    check(cam["config"]["jpegDecoder"] == "turbo", cam["config"].get("jpegDecoder"))
+    check(cam["status"]["decoder"] == "libjpeg-turbo", cam["status"]["decoder"])
+
+    def sample(settle=1.0):
+        d.wait_streaming("cam0", 60, fps=50)
+        time.sleep(settle)
+        obs = collect_obs(sub, 2.0)
+        check(len(obs) > 60, f"{len(obs)} observations in 2 s")
+        st = d.cam_status("cam0")
+        ids = set(t["id"] for o in obs for t in o.tags)
+        counts = sorted(len(o.tags) for o in obs)
+        return st, ids, counts[len(counts) // 2]
+
+    st0, ids0, n0 = sample()
+    check(len(ids0) > 0, "no tags with libjpeg-turbo")
+    r = d.put("/cameras/cam0/config", {"jpegDecoder": "parallel"})
+    check(r.status_code == 200 and r.json()["config"]["jpegDecoder"] == "parallel", r.text)
+    st1, ids1, n1 = sample(settle=8.0)   # the latency medians cover the last 512 frames (8.5 s)
+    # "libjpeg-turbo" here means this CPU cannot run it (x86-64 without AVX2): then nothing changed.
+    check(st1["decoder"].startswith("parallel") or st1["decoder"] == "libjpeg-turbo", st1["decoder"])
+    check(ids1 == ids0 and n1 == n0, f"tags differ: {sorted(ids0)} x{n0} vs {sorted(ids1)} x{n1}")
+    check(st1["counters"]["corruptFrames"] == st0["counters"]["corruptFrames"], "corrupt frames with the two-core decoder")
+    check(st1["latencyMs"]["decode"] > 0, st1["latencyMs"])
+    METRICS["jpeg_decode_ms"] = {st0["decoder"]: st0["latencyMs"]["decode"], st1["decoder"]: st1["latencyMs"]["decode"]}
+    r = d.put("/cameras/cam0/config", {"jpegDecoder": "fastest"})
+    check(r.status_code == 400 and "jpegDecoder" in r.text, f"bad jpegDecoder must be 400: {r.status_code} {r.text}")
+    r = d.put("/cameras/cam0/config", {"jpegDecoder": "turbo"})
+    check(r.status_code == 200, r.text)
+    st2, ids2, _ = sample()
+    check(st2["decoder"] == "libjpeg-turbo" and ids2 == ids0, st2["decoder"])
+    return (f"{st0['decoder']} {st0['latencyMs']['decode']} ms -> {st1['decoder']} {st1['latencyMs']['decode']} ms decode, "
+            f"tags {sorted(ids0)}")
 
 
 def api_status_settings(d):

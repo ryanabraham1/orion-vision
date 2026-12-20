@@ -477,6 +477,18 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                     {status.timestampSource === 'kernel' ? 'Kernel, start of frame' : 'Dequeue time (estimated)'}
                   </Kv>
                   <RowNum label="Sensor delay (ms)" hint="The camera's own delay. Subtracted from the frame timestamp to find when the picture was taken." value={draft.sensorLatencyMs} min={0} max={100} decimals={2} onChange={(v) => set(['sensorLatencyMs'], v)} />
+                  {draft.jpegDecoder !== undefined && (
+                    <RowSelect
+                      label="JPEG decoder"
+                      hint="Two cores splits each MJPEG frame across both of this camera's CPU cores. The picture is the same; only the decode time changes."
+                      value={draft.jpegDecoder}
+                      onChange={(v) => set(['jpegDecoder'], v)}
+                      options={[
+                        { value: 'turbo', label: 'Standard' },
+                        { value: 'parallel', label: 'Two cores' },
+                      ]}
+                    />
+                  )}
                 </Card>
               </div>
             </FormScope>

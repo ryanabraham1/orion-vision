@@ -30,8 +30,16 @@ std::unique_ptr<JpegLumaDecoder> make_turbo_luma_decoder();
 /// be dlopen()ed at runtime. (Rockchip MPP: not implemented yet — see decode/jpeg.cpp.)
 std::unique_ptr<JpegLumaDecoder> make_hw_luma_decoder();
 
-/// Best available decoder (hardware if present, else libjpeg-turbo).
-std::unique_ptr<JpegLumaDecoder> make_luma_decoder();
+/// Two-core software decoder for baseline MJPEG (decode/specjpeg.h, docs/PARALLEL_JPEG.md). Pixels
+/// are identical to libjpeg-turbo's, and libjpeg-turbo still decides every frame this decoder does
+/// not accept, so no frame is lost that libjpeg-turbo alone would have decoded. Returns nullptr
+/// where it cannot run (x86-64 without AVX2).
+/// `threads` is 2, or 1 to run the same decoder on the calling thread only (a camera with one CPU).
+std::unique_ptr<JpegLumaDecoder> make_parallel_luma_decoder(int threads = 2);
+
+/// Decoder for a camera. `kind` is CameraConfig::jpeg_decoder: "turbo" (hardware if present, else
+/// libjpeg-turbo) or "parallel" (the two-core decoder where it can run, else as "turbo").
+std::unique_ptr<JpegLumaDecoder> make_luma_decoder(const std::string& kind = "turbo", int threads = 2);
 
 class JpegEncoder {
  public:

@@ -97,6 +97,7 @@ add_library(oriond_core STATIC
   ${HD_SRC}/config/config_store.cpp
   ${HD_SRC}/decode/yuv.cpp
   ${HD_SRC}/decode/jpeg.cpp
+  ${HD_SRC}/decode/specjpeg.cpp
   ${HD_SRC}/decode/gray_decoder.cpp
   ${HD_SRC}/camera/source.cpp
   ${HD_SRC}/camera/fault.cpp

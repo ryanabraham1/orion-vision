@@ -46,6 +46,15 @@ add_executable(pose_study EXCLUDE_FROM_ALL pose_study.cpp)
 target_link_libraries(pose_study PRIVATE oriond_core libjpeg-turbo::turbojpeg-static)
 target_compile_options(pose_study PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 
+# The parallel JPEG decoder against libjpeg-turbo on a directory of PGM frames: pixel identity,
+# damaged streams, timing (docs/PARALLEL_JPEG.md; not a test).
+add_executable(jpeg_bench EXCLUDE_FROM_ALL jpeg_bench.cpp)
+target_link_libraries(jpeg_bench PRIVATE oriond_core libjpeg-turbo::jpeg-static)
+target_compile_options(jpeg_bench PRIVATE -Wall -Wextra)
+if(CMAKE_CROSSCOMPILING)
+  target_link_options(jpeg_bench PRIVATE -static)
+endif()
+
 # End-to-end and fault-injection suites drive the real binary (host only; need the Python venv).
 if(NOT CMAKE_CROSSCOMPILING)
   set(_py ${CMAKE_SOURCE_DIR}/.deps/py/venv/bin/python)

@@ -141,6 +141,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
     sensorLatencyMs: 0.7,
     transferTimeMs: 15,
     cpuAffinity: [],
+    jpegDecoder: 'turbo',
     detector: {
       family: 'tag36h11',
       threads: 2,

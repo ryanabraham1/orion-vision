@@ -74,6 +74,9 @@ latest-value slot; if a consumer is slow, older frames are dropped and counted.
 * **Decode**: MJPEG → gray with libjpeg-turbo requesting `JCS_GRAYSCALE` (luma only, chroma IDCT
   skipped). YUYV/UYVY/NV12/GREY → gray with NEON kernels or zero-copy. An optional Rockchip MPP
   hardware JPEG decoder backend may be loaded with `dlopen` when present; it is not required.
+  Optional per camera (`jpegDecoder: "parallel"`, off by default): a decoder that splits each
+  MJPEG frame across the camera's two cores, same pixels, with libjpeg-turbo behind it for
+  anything it does not accept (`docs/PARALLEL_JPEG.md`).
 * **Detect**: `orion::Detector` (see `detector/include/orion/detector.h`), one instance per
   camera, pinned to A76 cores. Default CPU plan for two cameras: camera 0 → CPUs 4,5; camera 1 →
   CPUs 6,7; everything else (HTTP, preview, recording, NT I/O) → CPUs 0-3. Pipeline threads use
