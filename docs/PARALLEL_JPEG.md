@@ -2,7 +2,7 @@
 
 An optional MJPEG decoder for `oriond` that uses both of a camera's CPU cores. It gives the same
 pixels as libjpeg-turbo. It is **off by default**: it has been measured on the development host
-only, never on an Orange Pi.
+and on CI's x86-64 and arm64 runners, never on an Orange Pi.
 
 ## Turning it on
 
@@ -105,6 +105,20 @@ libjpeg-turbo has SIMD; the host's default build does not (`nasm` is not install
 reads lower with the parallel decoder. The likely reason is that the camera's second core is
 already awake when detection starts; this was not investigated.
 
+On real ARM hardware: GitHub's `ubuntu-24.04-arm` runner (4 vCPUs, a cloud server core, not a
+Cortex-A76), native build, libjpeg-turbo with NEON, unpinned. CI runs this on every push
+("JPEG decode benchmark" step); these are from the first run:
+
+| stream | libjpeg-turbo | parallel, 1 thread | parallel, 2 threads |
+|---|---|---|---|
+| typical, back to back | 3.56 ms | 2.48 ms (1.44x) | 1.37 ms (2.59x) |
+| typical, paced at 60 fps | 3.74 ms | 2.54 ms (1.48x) | 1.42 ms (2.64x) |
+| clutter, back to back | 4.62 ms | 3.32 ms (1.39x) | 1.84 ms (2.51x) |
+| clutter, paced at 60 fps | 4.76 ms | 3.36 ms (1.42x) | 1.90 ms (2.51x) |
+
+The x86-64 runner in the same run gave 2.76 ms, 2.19 ms (1.26x) and 1.27 ms (2.18x) for the
+typical stream back to back.
+
 Other observations:
 
 - The second thread fell into step after 1 to 2 MCUs (median; 19 at most in any run), about 20 to
@@ -132,6 +146,9 @@ Other observations:
 - AddressSanitizer with UBSan, and ThreadSanitizer: no reports, valid frames and damaged streams.
 - aarch64 build (the NEON inverse DCT) under `qemu-aarch64`: equal pixels on every valid frame, same
   damaged-stream behaviour. This verifies correctness only; qemu timings mean nothing.
+- On CI's arm64 runner (real hardware): the daemon's unit tests pass, and `jpeg_bench` gives equal
+  pixels on 40/40 frames per scene with one and two threads; of 1,000 damaged streams none was
+  accepted that libjpeg-turbo rejects and none decoded to different pixels.
 - `daemon/tests/e2e.py` switches a live camera to the parallel decoder and back: same tags, no
   corrupt frames.
 
@@ -144,8 +161,9 @@ Independent of this decoder, the same test shows that baseline JPEG has no integ
 
 ## What was not
 
-- No measurement on a Cortex-A76. libjpeg-turbo's NEON path differs from its AVX2 one, and the
-  cores have different caches and wake-up costs, so the ratios above may not carry over.
+- No measurement on a Cortex-A76 or on an Orange Pi. The arm64 CI runner uses the same NEON code
+  paths, but it is a different core in a cloud VM with different caches, wake-up costs and
+  scheduling, so its ratios may not carry over.
 - Frames are rendered scenes encoded by libjpeg-turbo, not MJPEG from a real camera.
 - Two cameras decoding at once on a Pi, and decode overlapping a slow detection of the previous
   frame, were not measured.
