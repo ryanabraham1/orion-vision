@@ -124,10 +124,13 @@ class OrionAlerts {
     }
   }
 
-  // True once `text` has been reported in every check for `debounce`.
+  // True once `text` has been reported in every check for `debounce`. Numbers are ignored: a warning
+  // that counts something ("corrupt frames (57 total)") is the same problem while the count changes.
   bool Lasting(const std::string& text, int64_t now, int64_t debounce) {
-    m_seen[text] = true;
-    return now - m_since.try_emplace(text, now).first->second >= debounce;
+    std::string key = text;
+    std::erase_if(key, [](char c) { return c >= '0' && c <= '9'; });
+    m_seen[key] = true;
+    return now - m_since.try_emplace(std::move(key), now).first->second >= debounce;
   }
 
   void Check(int64_t now, std::vector<std::string>& errors, std::vector<std::string>& warnings) {
@@ -177,7 +180,7 @@ class OrionAlerts {
   ntc::StringArrayPublisher m_errorsPub, m_warningsPub, m_infosPub;
   std::map<std::string, Entry, std::less<>> m_entries;
   std::vector<OrionDevice> m_devices;
-  std::map<std::string, int64_t> m_since;  // problem → first check that saw it
+  std::map<std::string, int64_t> m_since;  // problem (without its numbers) → first check that saw it
   std::map<std::string, bool> m_seen;      // problems of the current check
   std::vector<std::string> m_errors, m_warnings;
   bool m_updated = false;

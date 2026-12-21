@@ -1495,6 +1495,12 @@ static void TestReliability() {
     protocol.Set(0);
     live(2);
     CHECK(Has(alerts.GetErrors(), "update the coprocessor"));
+    // A warning with a counter in it is one lasting problem, not a new one every second.
+    for (int i = 1; i <= 5; ++i) {
+      warnings.Set(std::vector<std::string>{"front: corrupt frames received (" + std::to_string(i * 37) + " total)"});
+      live(0);
+      if (i > 2) CHECK(Has(alerts.GetWarnings(), "(" + std::to_string(i * 37) + " total)"));
+    }
     // No time sync for longer than it normally takes.
     for (int i = 0; i < 8; ++i) {
       obs.Set(Build(1, P::kFlagPoseValid, ++seq, 5), ntc::Now());
