@@ -226,7 +226,7 @@ double value_for_pixel(const Img& im, double px, double py) {
 }
 
 // Upstream refine_edges (operates in upstream +0.5 coordinates on the full-resolution image).
-void refine_edges(const Img& im, float quad_decimate, Quad& quad) {
+void refine_edges(const Img& im, float quad_decimate, Quad& quad, bool fast_quads) {
   double lines[4][4];
   for (int edge = 0; edge < 4; edge++) {
     const int a = edge, b = (edge + 1) & 3;
@@ -251,31 +251,53 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad) {
       const double step_length = 1.0 / steps_per_unit;
       const int max_steps = 2 * steps_per_unit * range + 1;
       const double delta = 0.5;
-      for (int step = 0; step < max_steps; ++step) {
-        const double n = -range + step_length * step;
-        const double grange = 1;
-        const double x1 = x0 + (n + grange) * nx - delta;
-        const double y1 = y0 + (n + grange) * ny - delta;
-        // modf() == truncation + remainder (exact); a negative fraction only occurs for
-        // coordinates in (-1, 0), which upstream also accepts with index 0.
-        if (!(x1 > -1.0 && y1 > -1.0 && x1 < im.w && y1 < im.h)) continue;
-        const int x1i = static_cast<int>(x1), y1i = static_cast<int>(y1);
-        if (x1i + 1 >= im.w || y1i + 1 >= im.h) continue;
-        const double a1 = x1 - x1i, b1 = y1 - y1i;
-        const double x2 = x0 + (n - grange) * nx - delta;
-        const double y2 = y0 + (n - grange) * ny - delta;
-        if (!(x2 > -1.0 && y2 > -1.0 && x2 < im.w && y2 < im.h)) continue;
-        const int x2i = static_cast<int>(x2), y2i = static_cast<int>(y2);
-        if (x2i + 1 >= im.w || y2i + 1 >= im.h) continue;
-        const double a2 = x2 - x2i, b2 = y2 - y2i;
-        const double g1 = (1 - a1) * (1 - b1) * im.at(x1i, y1i) + a1 * (1 - b1) * im.at(x1i + 1, y1i) +
-                          (1 - a1) * b1 * im.at(x1i, y1i + 1) + a1 * b1 * im.at(x1i + 1, y1i + 1);
-        const double g2 = (1 - a2) * (1 - b2) * im.at(x2i, y2i) + a2 * (1 - b2) * im.at(x2i + 1, y2i) +
-                          (1 - a2) * b2 * im.at(x2i, y2i + 1) + a2 * b2 * im.at(x2i + 1, y2i + 1);
-        if (g1 < g2) continue;
-        const double weight = (g2 - g1) * (g2 - g1);
-        Mn += weight * n;
-        Mcount += weight;
+      // With decimation 1 the 17 pairs use only 25 distinct quarter-pixel
+      // offsets. Evaluate the shared profile once. Keep the original fallback
+      // for borders where pairs may be clipped independently.
+      if (fast_quads && range == 2 && std::isfinite(nx) && std::isfinite(ny) && x0 >= 4 && y0 >= 4 && x0 < im.w - 4 && y0 < im.h - 4) {
+        double g[25];
+        for (int i = 0; i < 25; ++i) {
+          const double n = -3 + 0.25 * i;
+          const double x = x0 + n * nx - delta, y = y0 + n * ny - delta;
+          const int ix = static_cast<int>(x), iy = static_cast<int>(y);
+          const double u = x - ix, v = y - iy;
+          g[i] = (1 - u) * (1 - v) * im.at(ix, iy) + u * (1 - v) * im.at(ix + 1, iy) +
+                 (1 - u) * v * im.at(ix, iy + 1) + u * v * im.at(ix + 1, iy + 1);
+        }
+        for (int i = 0; i < 17; ++i) {
+          const double diff = g[i] - g[i + 8];
+          if (diff > 0) continue;
+          const double weight = diff * diff;
+          Mn += weight * (-2 + 0.25 * i);
+          Mcount += weight;
+        }
+      } else {
+        for (int step = 0; step < max_steps; ++step) {
+          const double n = -range + step_length * step;
+          const double grange = 1;
+          const double x1 = x0 + (n + grange) * nx - delta;
+          const double y1 = y0 + (n + grange) * ny - delta;
+          // modf() == truncation + remainder (exact); a negative fraction only occurs for
+          // coordinates in (-1, 0), which upstream also accepts with index 0.
+          if (!(x1 > -1.0 && y1 > -1.0 && x1 < im.w && y1 < im.h)) continue;
+          const int x1i = static_cast<int>(x1), y1i = static_cast<int>(y1);
+          if (x1i + 1 >= im.w || y1i + 1 >= im.h) continue;
+          const double a1 = x1 - x1i, b1 = y1 - y1i;
+          const double x2 = x0 + (n - grange) * nx - delta;
+          const double y2 = y0 + (n - grange) * ny - delta;
+          if (!(x2 > -1.0 && y2 > -1.0 && x2 < im.w && y2 < im.h)) continue;
+          const int x2i = static_cast<int>(x2), y2i = static_cast<int>(y2);
+          if (x2i + 1 >= im.w || y2i + 1 >= im.h) continue;
+          const double a2 = x2 - x2i, b2 = y2 - y2i;
+          const double g1 = (1 - a1) * (1 - b1) * im.at(x1i, y1i) + a1 * (1 - b1) * im.at(x1i + 1, y1i) +
+                            (1 - a1) * b1 * im.at(x1i, y1i + 1) + a1 * b1 * im.at(x1i + 1, y1i + 1);
+          const double g2 = (1 - a2) * (1 - b2) * im.at(x2i, y2i) + a2 * (1 - b2) * im.at(x2i + 1, y2i) +
+                            (1 - a2) * b2 * im.at(x2i, y2i + 1) + a2 * b2 * im.at(x2i + 1, y2i + 1);
+          if (g1 < g2) continue;
+          const double weight = (g2 - g1) * (g2 - g1);
+          Mn += weight * n;
+          Mcount += weight;
+        }
       }
       if (Mcount == 0) continue;
       const double n0 = Mn / Mcount;
@@ -431,7 +453,7 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
         if (!(m0 >= 0) || !found0) return false;
       }
     }
-    refine_edges(full, dp.quad_decimate, quad);
+    refine_edges(full, dp.quad_decimate, quad, dp.fast_quads);
   }
   for (int i = 0; i < 4; ++i)
     if (!std::isfinite(quad.p[i][0]) || !std::isfinite(quad.p[i][1])) return false;

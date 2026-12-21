@@ -199,6 +199,8 @@ export type DetectorConfig = {
   quadSigma: number;
   refineEdges: boolean;
   subpixelRefine: boolean;
+  /** Experimental detector path. Absent on older daemons. */
+  fastQuads?: boolean;
   decodeSharpening: number;
   maxHamming: number;
   minDecisionMargin: number;

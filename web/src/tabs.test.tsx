@@ -90,6 +90,28 @@ describe('camera header and menu', () => {
   });
 });
 
+describe('experimental camera speed settings', () => {
+  it('saves fast quad detection independently in both directions', async () => {
+    const { daemon, user } = await setup({ hash: `${CAM}?tab=speed` });
+    const toggle = () => screen.findByRole('switch', { name: 'Fast quad detection' });
+    expect(await toggle()).not.toBeChecked();
+    for (const enabled of [true, false]) {
+      await user.click(await toggle());
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(putsTo(daemon, '/config').at(-1)?.body).toEqual({ detector: { fastQuads: enabled } }));
+      await waitFor(() => expect(daemon.cams.find((c) => c.id === FRONT)!.config.detector.fastQuads).toBe(enabled));
+    }
+  });
+
+  it('does not offer the switch on older daemons', async () => {
+    await setup({ hash: `${CAM}?tab=speed`, before: (d) => {
+      delete d.cams.find((c) => c.id === FRONT)!.config.detector.fastQuads;
+    } });
+    expect(await screen.findByText(/Update oriond to enable fast quad detection/)).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Fast quad detection' })).not.toBeInTheDocument();
+  });
+});
+
 describe('advanced detection defaults', () => {
   it('counts values changed from the daemon defaults and resets them as an ordinary unsaved edit', async () => {
     const { daemon, user } = await setup({ hash: `${CAM}?tab=detection` });

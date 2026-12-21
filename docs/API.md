@@ -309,6 +309,8 @@ type CameraConfig = {
     family: "tag36h11" | "tag16h5" | "tag25h9";
     threads: number; quadDecimate: number; quadSigma: number;
     refineEdges: boolean; subpixelRefine: boolean; decodeSharpening: number;
+    fastQuads: boolean;                 // additive, experimental, default false. Saves work on edges and
+                                         // rejects unlikely contours early. Partial tags may be missed.
     maxHamming: number; minDecisionMargin: number; minTagSidePx: number;
     minWhiteBlackDiff: number;            // additive, default 25: minimum tag-edge contrast (0-255); higher skips
                                           // noise (faster), 50+ starts to miss faint tags

@@ -28,6 +28,29 @@ int check_cov(const std::vector<Detection>& v, bool may_fit) {
 }  // namespace
 
 int main() {
+  // Toggle the experimental path in place. Exercise both a partial mask
+  // word and a full one, and compare results after switching back.
+  for (int width : {639, 640}) {
+    auto s = test::make_scene(width, 480, {{5, 150, 150, 90}, {2, 450, 150, 90}});
+    DetectorConfig cfg;
+    cfg.backend = DetectorBackend::Fast;
+    CHECK(!cfg.fast_quads);
+    Detector det(cfg);
+    std::vector<Detection> baseline, actual;
+    det.detect(s.img.view(), baseline);
+    CHECK(baseline.size() == 2);
+    for (bool enabled : {true, false}) {
+      cfg.fast_quads = enabled;
+      det.set_config(cfg);
+      CHECK(det.config().fast_quads == enabled);
+      det.detect(s.img.view(), actual);
+      CHECK(actual.size() == baseline.size());
+      for (size_t i = 0; i < actual.size() && i < baseline.size(); ++i) {
+        CHECK(actual[i].id == baseline[i].id);
+        CHECK(std::memcmp(actual[i].corners, baseline[i].corners, sizeof actual[i].corners) == 0);
+      }
+    }
+  }
   // Corner covariance on every backend / path.
   {
     auto s = test::make_scene(640, 480, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 60}});

@@ -142,8 +142,8 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
 
 // ---------- editor ----------
 
-type CamTab = 'image' | 'detection' | 'objects' | 'pose' | 'stats';
-const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'objects', 'pose', 'stats'];
+type CamTab = 'image' | 'detection' | 'speed' | 'objects' | 'pose' | 'stats';
+const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'speed', 'objects', 'pose', 'stats'];
 
 type DetectorAdvancedKey = 'maxHamming' | 'minDecisionMargin' | 'minTagSidePx' | 'minWhiteBlackDiff' | 'decodeSharpening' | 'quadSigma' | 'threads';
 /** oriond's defaults (daemon/src/config/types.h DetectorCfg). */
@@ -168,7 +168,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   }
   const [idsText, setIdsText] = useState(() => base.detector.allowedIds.join(', '));
   const [invalid, setInvalid] = useState(0);
-  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, objects: 0, pose: 0, stats: 0 });
+  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, speed: 0, objects: 0, pose: 0, stats: 0 });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [controls, setControls] = useState<Control[]>(cam.controls);
@@ -263,6 +263,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const tabs: TabSpec<CamTab>[] = [
     { id: 'image', label: 'Image', flagged: tabInvalid.image > 0 },
     { id: 'detection', label: 'Detection', flagged: tabInvalid.detection > 0 || idsParsed === undefined },
+    { id: 'speed', label: 'Speed' },
     { id: 'objects', label: 'Objects', flagged: tabInvalid.objects > 0 },
     { id: 'pose', label: 'Mounting & pose', flagged: tabInvalid.pose > 0 },
     { id: 'stats', label: 'Stats' },
@@ -400,6 +401,24 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                 </Card>
               </div>
             </FormScope>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="speed" active={tab === 'speed'}>
+            <div className="stack-24">
+              <Card title="Experimental">
+                {d.fastQuads === undefined ? (
+                  <div className="small muted">Update oriond to enable fast quad detection.</div>
+                ) : (
+                  <RowSwitch
+                    label="Fast quad detection"
+                    checked={d.fastQuads}
+                    onChange={(v) => set(['detector', 'fastQuads'], v)}
+                    hint="Skip unlikely tag outlines and reuse edge samples. Partially visible tags may be missed."
+                    more="Turn this off to compare detection time and tag counts on the same scene. This applies to the fast detector only."
+                  />
+                )}
+              </Card>
+            </div>
           </TabPanel>
 
           <TabPanel idBase={idBase} id="objects" active={tab === 'objects'}>
