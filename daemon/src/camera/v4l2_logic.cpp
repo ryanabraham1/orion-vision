@@ -121,6 +121,7 @@ std::vector<std::string> control_apply_order(const std::vector<std::string>& ids
   auto rank = [](const std::string& id) {
     if (id == "auto_exposure" || id == "exposure_auto") return 0;
     if (id == "white_balance_automatic" || id == "white_balance_temperature_auto") return 0;
+    if (id == "focus_automatic_continuous" || id == "focus_auto") return 0;
     if (id == "exposure_dynamic_framerate" || id == "exposure_auto_priority") return 1;
     if (id == "power_line_frequency") return 1;
     if (id == "exposure_time_absolute" || id == "exposure_absolute") return 3;

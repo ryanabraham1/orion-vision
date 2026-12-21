@@ -286,6 +286,16 @@ void Nt4Client::handle_binary(const uint8_t* p, size_t n) {
         }
         break;
       }
+      case NtType::StringArray: {
+        uint32_t m;
+        ok = r.read_array(m) && m <= 4096;
+        for (uint32_t i = 0; ok && i < m; ++i) {
+          std::string_view sv;
+          ok = r.read_bin(sv);
+          if (ok) v.sa.emplace_back(sv);
+        }
+        break;
+      }
       default: ok = r.skip(); name.clear(); break;
     }
     if (!ok) {

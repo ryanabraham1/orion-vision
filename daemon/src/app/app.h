@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/updater.h"
 #include "config/config_store.h"
 #include "net/governor.h"
 #include "core/sysinfo.h"
@@ -90,10 +91,14 @@ class App {
   json npu_json();
   /// Export recording `id` to MP4 (all cameras, or only `camera` when non-empty).
   bool start_export(const std::string& id, const std::string& camera, std::string& err, int& http_code);
+  Updater& updater() { return *updater_; }
   ClockSync& clock() { return clock_; }
   EventBus& events() { return events_; }
 
   json status_json();
+  /// Problems that do not belong to one camera: lost settings, name clashes with another
+  /// coprocessor, a field layout that differs from robot code's, a failed update.
+  std::vector<std::string> warnings();
   json settings_json();
   /// Apply settings after they were stored (NT server, layout, recording limits).
   /// `reload_layout` re-reads the active layout even if its name did not change (custom layout
@@ -131,6 +136,7 @@ class App {
     std::optional<double> budget_bps;   // nullopt = unlimited
   };
   FieldModeState field_mode();
+  bool robot_enabled() const { return hnt_->robot_enabled(); }
   net::PreviewGovernor& governor() { return *governor_; }
   /// Minimum interval between SSE `frame` events per camera and client.
   int64_t sse_frame_period_us() const { return sse_frame_period_us_.load(); }
@@ -141,12 +147,16 @@ class App {
  private:
   void status_loop();
   void scan_devices();
+  /// Announces this device to robot code and to other coprocessors (1 Hz).
+  void publish_device();
+  DeviceEntry self_entry() const;
   /// Share the NPU cores (and the CPUs for the object worker threads) between the cameras that
   /// run object detection. Called whenever a camera's configuration changes.
   void rebalance_objects();
   json recording_entry(const std::string& id);
 
   AppOptions opt_;
+  std::unique_ptr<Updater> updater_;
   std::unique_ptr<ConfigStore> config_;
   std::unique_ptr<FieldLayoutStore> layouts_;
   std::unique_ptr<CalibrationStore> calibs_;
@@ -174,6 +184,7 @@ class App {
   std::mutex sys_mu_;
   SystemInfo last_sys_;
   bool last_nt_record_ = false, last_enabled_ = false;
+  std::vector<std::string> logged_warnings_;   // status thread
   std::string nt_target_;
   std::optional<std::vector<discovery::Target>> test_candidates_;   // fault injection only
   std::unique_ptr<net::PreviewGovernor> governor_;

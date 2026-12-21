@@ -28,6 +28,7 @@ type Tone = 'ok' | 'warn' | 'bad' | 'neutral';
 
 /** The one-line headline of a camera card: is it producing poses, and if not, why. */
 export function poseState(s: CameraStatus): { tone: Tone; text: string } {
+  if (s.pausedByRobot) return { tone: 'neutral', text: 'Paused by robot code' };
   if (!s.streaming) return { tone: 'bad', text: s.connected ? 'No pose: camera not streaming' : 'No pose: camera disconnected' };
   if (s.poseValid) return { tone: 'ok', text: 'Pose valid' };
   if (!s.calibrated) return { tone: 'warn', text: 'No pose: not calibrated' };
@@ -47,7 +48,7 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
   // While disconnected nothing here is known to be current: neutral tones, no green, one stale label instead of the state headline.
   const state = offline ? { tone: 'neutral' as Tone, text: '' } : poseState(s);
   const tone = (t: Tone | 'rec'): Tone | 'rec' => (offline ? 'neutral' : t);
-  const notes = [...(s.error ? [s.error] : []), ...(s.warnings ?? [])];
+  const notes = [...(s.error ? [s.error] : []), ...(s.warnings ?? []), ...(s.fpsLimit != null && !s.pausedByRobot ? [`Robot code limits this camera to ${fmtNum(s.fpsLimit, 0)} fps`] : [])];
   const mode = fmtMode(s.mode ?? cam.config.mode);
   return (
     <section className="card flush cam-card" data-tone={state.tone} data-stale={offline || undefined} aria-label={`Camera ${s.nickname}`}>
@@ -123,6 +124,24 @@ function CameraCard({ cam, status }: { cam: Camera; status: Status | null }) {
         </div>
       </div>
     </section>
+  );
+}
+
+/** Problems of the coprocessor as a whole: another device with the same name, a broken settings file, a failed update … */
+function DeviceWarnings({ warnings }: { warnings: string[] | undefined }) {
+  const offline = useOffline();
+  if (!warnings?.length || offline) return null;
+  return (
+    <div className="notice warn device-warnings" role="alert">
+      <div className="grow">
+        <div className="title">{warnings.length === 1 ? 'This coprocessor needs attention' : `${warnings.length} things need attention`}</div>
+        <ul className="cam-notes">
+          {warnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }
 
@@ -330,6 +349,7 @@ export default function Overview() {
         </div>
       )}
       <RecordingBanner />
+      <DeviceWarnings warnings={status?.warnings} />
       {error && !cameras ? (
         <ErrorNotice title="Cannot load the cameras" error={error} onRetry={reload} />
       ) : !cameras && loading ? (

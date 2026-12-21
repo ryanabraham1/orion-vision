@@ -127,7 +127,6 @@ int main(int argc, char** argv) {
   if (restart) usleep(300'000);   // let the 202 response go out
   http.stop();
   app.stop();
-  log::info("oriond stopped");
   if (restart) {
     std::vector<char*> args;
     for (auto& a : opt.argv) args.push_back(a.data());

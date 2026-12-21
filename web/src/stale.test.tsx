@@ -122,7 +122,7 @@ describe('disconnected: nothing looks live', () => {
     await user.click(screen.getByRole('tab', { name: 'Field' }));
     expect(screen.getByRole('button', { name: 'Upload layout file' })).toBeDisabled();
     await user.click(screen.getByRole('tab', { name: 'Diagnostics' }));
-    expect(screen.getByRole('button', { name: 'Download logs' })).toBeDisabled();
+    expect(screen.getByRole('link', { name: 'Download logs', hidden: true })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('recordings: start, stop, delete and download are disabled', async () => {

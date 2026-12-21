@@ -46,6 +46,8 @@ TEST_CASE("v4l2: control naming, UVC exposure units, apply order") {
   CHECK(pos("auto_exposure") < pos("exposure_time_absolute"));
   CHECK(pos("white_balance_automatic") < pos("white_balance_temperature"));
   CHECK(order.size() == 5);
+  order = control_apply_order({"focus_absolute", "focus_automatic_continuous"});
+  CHECK(order.front() == "focus_automatic_continuous");   // the driver refuses focus_absolute while it is on
 }
 
 TEST_CASE("v4l2: timestamp sanity") {

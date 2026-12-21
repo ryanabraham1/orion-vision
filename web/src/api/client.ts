@@ -12,11 +12,13 @@ import type {
   Model,
   ModelClass,
   ModelVersion,
+  NetworkAddress,
   Recording,
   RecordingMeta,
   RecordingState,
   Settings,
   Status,
+  UpdateStatus,
 } from './types';
 
 export const API_BASE = '/api/v1';
@@ -54,7 +56,11 @@ type Opts = {
   signal?: AbortSignal;
   timeoutMs?: number;
   query?: Record<string, string | number | boolean | undefined>;
+  headers?: Record<string, string>;
 };
+
+/** The daemon wants this header on requests that change the system: another web site cannot send it. */
+const FROM_DASHBOARD = { 'X-Orion-Request': '1' };
 
 export function qs(query?: Opts['query']): string {
   if (!query) return '';
@@ -107,7 +113,7 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   opts.signal?.addEventListener('abort', onAbort);
   if (opts.signal?.aborted) ctl.abort();
   try {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = { Accept: 'application/json', ...opts.headers };
     let body: BodyInit | undefined;
     if (opts.raw !== undefined) {
       body = opts.raw;
@@ -152,6 +158,7 @@ export type UploadOpts = Sig & {
   /** Fraction of the body sent so far, 0..1. Not called when the browser cannot tell. */
   onProgress?: (fraction: number) => void;
   timeoutMs?: number;
+  headers?: Record<string, string>;
 };
 
 /**
@@ -160,7 +167,7 @@ export type UploadOpts = Sig & {
  */
 export function uploadRaw<T>(path: string, body: Blob, query: Opts['query'], opts: UploadOpts = {}): Promise<T> {
   const timeoutMs = opts.timeoutMs ?? 600_000;
-  if (typeof XMLHttpRequest === 'undefined') return request<T>(path, { method: 'POST', raw: body, query, signal: opts.signal, timeoutMs });
+  if (typeof XMLHttpRequest === 'undefined') return request<T>(path, { method: 'POST', raw: body, query, signal: opts.signal, timeoutMs, headers: opts.headers });
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const onAbort = () => xhr.abort();
@@ -168,6 +175,7 @@ export function uploadRaw<T>(path: string, body: Blob, query: Opts['query'], opt
     xhr.open('POST', API_BASE + path + qs(query));
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('Accept', 'application/json');
+    for (const [k, v] of Object.entries(opts.headers ?? {})) xhr.setRequestHeader(k, v);
     xhr.timeout = timeoutMs;
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && e.total > 0) opts.onProgress?.(Math.min(1, e.loaded / e.total));
@@ -242,12 +250,20 @@ export const api = {
   importConfig: (zip: Blob) =>
     request<{ imported: boolean; calibrations: number; fields: number }>('/system/import', { method: 'POST', raw: zip, timeoutMs: 60_000 }),
 
+  updateStatus: (o?: Sig) => request<UpdateStatus>('/system/update', o),
+  installUpdate: (archive: Blob, o?: UploadOpts) => uploadRaw<UpdateStatus>('/system/update', archive, undefined, { ...o, headers: FROM_DASHBOARD }),
+  dismissUpdate: () => request<UpdateStatus>('/system/update', { method: 'DELETE' }),
+  address: (o?: Sig) => request<NetworkAddress>('/system/address', o),
+  saveAddress: (body: { mode: 'dhcp' } | { mode: 'static'; host: number }) =>
+    request<{ address: string | null }>('/system/address', { method: 'PUT', body, headers: FROM_DASHBOARD }),
+
   cameras: (o?: Sig) => request<Camera[]>('/cameras', o),
   camera: (id: string, o?: Sig) => request<Camera>(`/cameras/${enc(id)}`, o),
   saveCameraConfig: (id: string, patch: DeepPartial<CameraConfig>) =>
     request<Camera>(`/cameras/${enc(id)}/config`, { method: 'PUT', body: patch, timeoutMs: 20_000 }),
   saveControls: (id: string, values: Record<string, number>) =>
     request<Control[]>(`/cameras/${enc(id)}/controls`, { method: 'PUT', body: values }),
+  focus: (id: string, o?: Sig) => request<{ seq: number; sharpness: number }>(`/cameras/${enc(id)}/focus`, { ...o, timeoutMs: 4000 }),
   forgetCamera: (id: string) => request<void>(`/cameras/${enc(id)}`, { method: 'DELETE' }),
 
   startCalibration: (id: string, board: CalibrationBoard, autoCapture: boolean) =>
@@ -300,6 +316,7 @@ export const urls = {
     `${API_BASE}/cameras/${enc(id)}/stream.mjpg${qs({ overlay: o.overlay ? 1 : 0, scale: o.scale, fps: o.fps, quality: o.quality, t: o.nonce })}`,
   snapshot: (id: string, full = false) => `${API_BASE}/cameras/${enc(id)}/snapshot.jpg${full ? '?full=1' : ''}`,
   boardSvg: (b: CalibrationBoard) => `${API_BASE}/calibration/board.svg${qs(boardParams(b))}`,
+  logs: () => `${API_BASE}/system/logs.zip`,
   exportConfig: () => `${API_BASE}/system/export`,
   modelFile: (id: string) => `${API_BASE}/models/${enc(id)}/file`,
   recordingDownload: (id: string) => `${API_BASE}/recordings/${enc(id)}/download`,

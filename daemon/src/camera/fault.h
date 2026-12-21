@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "camera/source.h"
 #include "json.hpp"
@@ -28,8 +29,13 @@ struct FaultState {
   std::atomic<bool> fail_open{false};
   std::atomic<bool> fail_controls{false};
   std::atomic<int64_t> extra_delay_us{0};   // emulate slow delivery (CPU/USB starvation)
+  /// Adds the automatic-mode controls a UVC camera has (auto_exposure, exposure_dynamic_framerate,
+  /// focus_automatic_continuous, focus_absolute). Like some real cameras it refuses an exposure
+  /// time while automatic exposure is on.
+  std::atomic<bool> uvc_controls{false};
   std::mutex mu;
-  std::string device_name, usb_path;        // identity override ("" = pass through)
+  std::string device_name, usb_path, usb_id;   // identity override ("" = pass through)
+  std::vector<std::string> control_writes;     // "id=value" of every write since the knob was set
 };
 
 class FaultRegistry {

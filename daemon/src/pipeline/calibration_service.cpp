@@ -144,6 +144,23 @@ calib::Board board_from_json(const json& j) {
   return b;
 }
 
+std::vector<std::string> calibration_warnings(const Calibration& c) {
+  std::vector<std::string> out;
+  if (c.num_views > 0 && c.num_views < 15)
+    out.push_back("Made from only " + std::to_string(c.num_views) +
+                  " views. The error looks low with few views even when the calibration is poor; use 25 or more that "
+                  "cover the whole image");
+  if (c.width * c.height < 640 * 480)
+    out.push_back("Made at " + std::to_string(c.width) + "x" + std::to_string(c.height) +
+                  ". Below 640x480 the corners are too coarse for an accurate calibration, and tags are lost at short range");
+  if (c.rms > 1.5) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1f", c.rms);
+    out.push_back(std::string("The error is high (") + buf + " px): the board was moving, bent, or its size was entered wrong");
+  }
+  return out;
+}
+
 json calibration_to_json(const Calibration& c) {
   const double fx = c.K.size() == 9 ? c.K[0] : 1, fy = c.K.size() == 9 ? c.K[4] : 1;
   const double hx = c.width / (2 * fx), hy = c.height / (2 * fy);
@@ -162,7 +179,8 @@ json calibration_to_json(const Calibration& c) {
               {"vertical", 2 * std::atan(hy) * r2d},
               {"diagonal", 2 * std::atan(std::sqrt(hx * hx + hy * hy)) * r2d}}},
             {"board", c.board},
-            {"source", c.source}};
+            {"source", c.source},
+            {"warnings", calibration_warnings(c)}};
   return j;
 }
 

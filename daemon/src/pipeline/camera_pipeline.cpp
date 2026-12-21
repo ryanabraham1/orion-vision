@@ -115,6 +115,8 @@ void CameraPipeline::stop() {
 void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const FieldLayout> layout) {
   bool restart;
   std::map<std::string, double> changed_controls;
+  // Read before cfg_mu_: other threads take cfg_mu_ while they hold src_mu_.
+  const std::vector<ControlInfo> known = controls();
   {
     std::lock_guard lk(cfg_mu_);
     const bool first = cap_th_.get_id() == std::thread::id() && stop_.load();
@@ -128,9 +130,9 @@ void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const Fi
     restart = first || cfg.source != cfg_.source || !(cfg.mode == cfg_.mode) || cfg.enabled != cfg_.enabled ||
               cfg.jpeg_decoder != cfg_.jpeg_decoder ||
               (synthetic && (!same_pose(new_r2c, r2c_) || layout != layout_));
-    for (const auto& [k, v] : cfg.controls) {
+    for (const auto& [k, v] : v4l2::controls_to_apply(cfg.controls, known)) {
       auto it = cfg_.controls.find(k);
-      if (it == cfg_.controls.end() || it->second != v) changed_controls[k] = v;
+      if (it == cfg_.controls.end() || it->second != cfg.controls.at(k)) changed_controls[k] = v;
     }
     cfg_ = cfg;
     layout_ = std::move(layout);
@@ -172,9 +174,20 @@ CameraConfig CameraPipeline::config() const {
 
 void CameraPipeline::start_threads() {
   stop_ = false;
+  started_ = true;
   slot_.reopen();
   cap_th_ = std::thread([this] { capture_loop(); });
   proc_th_ = std::thread([this] { process_loop(); });
+}
+
+void CameraPipeline::publish_disconnected() {
+  if (!deps_.nt) return;
+  std::shared_ptr<const Params> P;
+  {
+    std::lock_guard lk(params_mu_);
+    P = params_;
+  }
+  if (P && P->have_topics) deps_.nt->publish_disconnected(P->topics);
 }
 
 void CameraPipeline::stop_threads() {
@@ -188,6 +201,9 @@ void CameraPipeline::stop_threads() {
   close_source();
   connected_ = false;
   streaming_ = false;
+  // `connected` is retained on the robot and nothing else would ever set it to false.
+  if (started_) publish_disconnected();
+  started_ = false;
   cap_th_ = std::thread();
   proc_th_ = std::thread();
 }
@@ -259,6 +275,12 @@ void CameraPipeline::rebuild_params() {
   if (deps_.nt) {
     p->topics = deps_.nt->camera(c.nickname);
     p->have_topics = true;
+    std::shared_ptr<const Params> old;
+    {
+      std::lock_guard lk(params_mu_);
+      old = params_;
+    }
+    if (old && old->cfg.nickname != c.nickname) publish_disconnected();   // renamed: end the old topics
   }
   // Calibration: strictly per mode.
   p->cal_gen = deps_.calibrations->generation();
@@ -338,11 +360,22 @@ bool CameraPipeline::open_source(std::string& err) {
     device_ = dev;
     open_ = true;
     modes_cache_ = source_->modes();
+    quirk_ = v4l2::find_quirk(dev.usb_id, dev.name);
+    read_controls_locked();
     // Controls are applied after streaming started (UVC drivers drop some before STREAMON),
     // auto-exposure mode before the exposure value, each read back and verified.
     apply_controls_locked(errs);
-    controls_cache_ = source_->controls();
+    kick_step_ = 0;
+    if (quirk_ && quirk_->auto_exposure_kick &&
+        std::any_of(controls_cache_.begin(), controls_cache_.end(), [](auto& i) { return i.id == "auto_exposure"; }) &&
+        !v4l2::controlled_automatically("exposure_time_absolute", c.controls, controls_cache_)) {
+      kick_step_ = 1;
+      kick_at_ = mono_us() + 2'000'000;
+    }
   }
+  const v4l2::Quirk* q = quirk_;   // only written above, on this thread
+  if (q && *q->problem) add_warning("camera-model", std::string(q->label) + ": " + q->problem);
+  else clear_warning("camera-model");
   for (const auto& e : errs) add_warning("control:" + e.substr(0, e.find(':')), "control write failed: " + e);
   if (errs.empty()) {
     std::lock_guard lk(st_mu_);
@@ -380,36 +413,106 @@ bool CameraPipeline::open_source(std::string& err) {
   return true;
 }
 
+void CameraPipeline::read_controls_locked() {
+  controls_cache_ = source_->controls();
+  if (quirk_) v4l2::apply_quirk(*quirk_, controls_cache_);
+}
+
+bool CameraPipeline::write_control_locked(const std::string& id, double value, std::vector<std::string>& errs) {
+  std::string e;
+  if (source_->set_control(id, value, e)) return true;
+  errs.push_back(id + ": " + e);
+  return false;
+}
+
 void CameraPipeline::apply_controls_locked(std::vector<std::string>& errs) {
   if (!source_) return;
-  std::map<std::string, double> ctl;
+  std::map<std::string, double> saved;
   {
     std::lock_guard lk(cfg_mu_);
-    ctl = cfg_.controls;
+    saved = cfg_.controls;
   }
-  std::vector<std::string> ids;
-  for (auto& [k, v] : ctl) ids.push_back(k);
-  for (const auto& k : v4l2::control_apply_order(ids)) {
-    std::string e;
-    if (!source_->set_control(k, ctl[k], e)) errs.push_back(k + ": " + e);
+  // Orion's own choices first (a failure is not the user's problem), then what the user saved.
+  std::map<std::string, double> all = v4l2::default_controls(controls_cache_, saved);
+  for (const auto& [id, v] : all) log::info("camera {}: {} set to {} (not configured)", id_, id, v);
+  all.insert(saved.begin(), saved.end());
+  for (const auto& [id, v] : v4l2::controls_to_apply(all, controls_cache_)) {
+    std::vector<std::string> ignored;
+    const auto user = saved.find(id);
+    write_control_locked(id, v, user == saved.end() ? ignored : errs);
+    if (user != saved.end() && user->second != v)
+      log::warn("camera {}: saved {} = {} is outside this camera's range, using {}", id_, id, user->second, v);
+    if (!ignored.empty()) log::debug("camera {}: {}", id_, ignored[0]);
   }
+  read_controls_locked();
 }
 
 std::vector<std::string> CameraPipeline::set_controls(const std::map<std::string, double>& values) {
   std::vector<std::string> errs;
+  std::map<std::string, double> all;
+  {
+    std::lock_guard lk(cfg_mu_);
+    all = cfg_.controls;
+  }
   std::lock_guard lk(src_mu_);
   if (!source_ || !open_) return errs;   // persisted; applied on the next open
-  std::vector<std::string> ids;
-  for (auto& [k, v] : values) ids.push_back(k);
-  for (const auto& k : v4l2::control_apply_order(ids)) {
-    std::string e;
-    if (!source_->set_control(k, values.at(k), e)) errs.push_back(k + ": " + e);
+  if (kick_step_ == 2) {
+    // The user is faster than the kick: go back to manual first, or the write below is refused.
+    std::vector<std::string> ignored;
+    write_control_locked("auto_exposure", 1, ignored);
   }
-  controls_cache_ = source_->controls();
+  kick_step_ = 0;
+  std::vector<std::string> ids;
+  for (auto& [k, v] : values) {
+    ids.push_back(k);
+    all[k] = v;
+  }
+  bool mode_changed = false;
+  for (const auto& k : v4l2::control_apply_order(ids)) {
+    write_control_locked(k, values.at(k), errs);
+    mode_changed |= k == "auto_exposure" || k == "white_balance_automatic" || k == "focus_automatic_continuous";
+  }
+  read_controls_locked();
+  if (mode_changed) {
+    // Automatic mode switched off: the saved manual value, skipped until now, applies again.
+    for (const auto& [id, v] : v4l2::controls_to_apply(all, controls_cache_)) {
+      if (values.count(id) || (id != "exposure_time_absolute" && id != "white_balance_temperature" && id != "focus_absolute"))
+        continue;
+      write_control_locked(id, v, errs);
+    }
+    read_controls_locked();
+  }
   // Exposure / gain / focus / white balance … change the image: the tracked windows' content is
   // no longer predictable, so start again from a full scan (cheap: one frame).
   if (!values.empty()) request_tracking_reset("controls");
   return errs;
+}
+
+// Capture thread, once per frame: cameras with Quirk::auto_exposure_kick start with a wrong
+// exposure and ignore manual values until automatic exposure ran for a moment. Never waits.
+void CameraPipeline::step_exposure_kick() {
+  std::lock_guard lk(src_mu_);
+  if (kick_step_ == 0 || !source_ || mono_us() < kick_at_) return;
+  std::vector<std::string> errs;
+  if (kick_step_ == 1) {
+    double automatic = 3;   // V4L2_EXPOSURE_APERTURE_PRIORITY, what UVC cameras offer
+    for (const auto& c : controls_cache_)
+      if (c.id == "auto_exposure" && !c.menu.empty() &&
+          std::none_of(c.menu.begin(), c.menu.end(), [](auto& m) { return m.value == 3; }))
+        automatic = 0;
+    kick_step_ = write_control_locked("auto_exposure", automatic, errs) ? 2 : 0;
+    kick_at_ = mono_us() + 2'000'000;
+    if (kick_step_ == 0) read_controls_locked();
+    return;
+  }
+  kick_step_ = 0;
+  write_control_locked("auto_exposure", 1, errs);
+  read_controls_locked();
+  apply_controls_locked(errs);
+  log::info("camera {}: exposure re-applied after switching automatic exposure on and off ({})", id_,
+            quirk_ ? quirk_->label : "");
+  for (const auto& e : errs) log::warn("camera {}: {}", id_, e);
+  request_tracking_reset("controls");
 }
 
 void CameraPipeline::close_source() {
@@ -456,6 +559,7 @@ void CameraPipeline::capture_loop() {
   int64_t last_frame = 0, opened_at = 0, prev_stamp = 0, last_check = 0;
   int64_t last_corrupt_t = -100'000'000, last_badts_t = -100'000'000;
   int consecutive_errors = 0;
+  int64_t next_due = 0;   // robot code's fps limit
   bool fps_reapplied = false, ever_opened = false;
   uint64_t corrupt_at_check = 0;
   (void)corrupt_at_check;
@@ -554,6 +658,7 @@ void CameraPipeline::capture_loop() {
       continue;
     }
     consecutive_errors = 0;
+    step_exposure_kick();
     last_frame = t_now;
     streaming_ = true;
     frames_captured_.fetch_add(1, std::memory_order_relaxed);
@@ -576,6 +681,69 @@ void CameraPipeline::capture_loop() {
       if (it != P->cfg.controls.end()) fm.exposure_us = int32_t(it->second);
     }
     const int64_t t_cap = capture_time_us(fm, P ? P->tmodel : CaptureTimeModel{});
+
+    // Health checks once per second. False: the device was closed to be opened again.
+    auto healthy = [&]() -> bool {
+      if (t_now - last_check > 1'000'000) {
+        last_check = t_now;
+        const double rate = cap_rate_.rate(t_now);
+        const double want = P ? P->fps : 0;
+        if (want > 0 && t_now - opened_at > 3'000'000 && rate < 0.8 * want) {
+          add_warning("low-fps", "camera delivers " + std::to_string(int(std::lround(rate))) + " fps, mode is " +
+                                     std::to_string(int(std::lround(want))) +
+                                     " fps — USB bandwidth starvation (shared hub/controller), low light with auto "
+                                     "exposure, or a slow host. Try MJPEG, a separate USB port, or fixed exposure");
+          if (!fps_reapplied && t_now - opened_at > 5'000'000 && f.format != PixelFormat::Unknown &&
+              !(P && P->cfg.source.rfind("synthetic:", 0) == 0) && !(P && P->cfg.source.rfind("file:", 0) == 0)) {
+            fps_reapplied = true;
+            log::warn("camera {}: measured {:.1f} fps < mode {:.1f}; re-applying the mode once", id_, rate, want);
+            close_source();
+            next_open = t_now;
+            return false;
+          }
+        } else if (rate >= 0.9 * want) {
+          clear_warning("low-fps");
+        }
+        if (t_now - last_corrupt_t < 5'000'000)
+          add_warning("corrupt", "corrupt / short frames received (" + std::to_string(corrupt_.load()) +
+                                     " total) — USB bandwidth starvation, a failing cable or an overloaded hub");
+        else
+          clear_warning("corrupt");
+        if (t_now - last_badts_t < 5'000'000)
+          add_warning("timestamps", "driver timestamps unusable (zero / backwards / jumping, " +
+                                        std::to_string(bad_ts_.load()) +
+                                        " frames); using dequeue time minus the transfer-time model");
+        else
+          clear_warning("timestamps");
+        clear_warning("stall");
+      }
+      return true;
+    };
+
+    // Robot code may switch a camera off or limit its rate to save CPU: drop the frame before it
+    // is decoded. The device keeps streaming, so switching back on takes one frame.
+    if (P && deps_.nt && !calib_->wants_frames()) {
+      const CameraRequest rq = deps_.nt->camera_request(P->cfg.nickname);
+      paused_ = !rq.enabled;
+      fps_limit_ = rq.fps_limit;
+      bool skip = !rq.enabled;
+      if (!skip && rq.fps_limit > 0) {
+        const int64_t limit_us = int64_t(1e6 / rq.fps_limit);
+        if (t_cap + int64_t(period_us / 2) < next_due && next_due - t_cap <= 2 * limit_us) skip = true;
+        else next_due = std::max(next_due + limit_us, t_cap + limit_us / 2);
+      }
+      if (skip) {
+        {
+          std::lock_guard lk(src_mu_);
+          if (source_) source_->release(f);
+        }
+        healthy();
+        continue;
+      }
+    } else {
+      paused_ = false;
+      fps_limit_ = 0;
+    }
 
     FrameRef gray;
     DecodeError de = decoder.decode(f, *gray_pool_, gray, err);
@@ -669,40 +837,7 @@ void CameraPipeline::capture_loop() {
     pf.t_grab = f.t_dequeue_us ? f.t_dequeue_us : t_now;
     slot_.put(std::move(pf));
 
-    // Health checks once per second.
-    if (t_now - last_check > 1'000'000) {
-      last_check = t_now;
-      const double rate = cap_rate_.rate(t_now);
-      const double want = P ? P->fps : 0;
-      if (want > 0 && t_now - opened_at > 3'000'000 && rate < 0.8 * want) {
-        add_warning("low-fps", "camera delivers " + std::to_string(int(std::lround(rate))) + " fps, mode is " +
-                                   std::to_string(int(std::lround(want))) +
-                                   " fps — USB bandwidth starvation (shared hub/controller), low light with auto "
-                                   "exposure, or a slow host. Try MJPEG, a separate USB port, or fixed exposure");
-        if (!fps_reapplied && t_now - opened_at > 5'000'000 && f.format != PixelFormat::Unknown &&
-            !(P && P->cfg.source.rfind("synthetic:", 0) == 0) && !(P && P->cfg.source.rfind("file:", 0) == 0)) {
-          fps_reapplied = true;
-          log::warn("camera {}: measured {:.1f} fps < mode {:.1f}; re-applying the mode once", id_, rate, want);
-          close_source();
-          next_open = t_now;
-          continue;
-        }
-      } else if (rate >= 0.9 * want) {
-        clear_warning("low-fps");
-      }
-      if (t_now - last_corrupt_t < 5'000'000)
-        add_warning("corrupt", "corrupt / short frames received (" + std::to_string(corrupt_.load()) +
-                                   " total) — USB bandwidth starvation, a failing cable or an overloaded hub");
-      else
-        clear_warning("corrupt");
-      if (t_now - last_badts_t < 5'000'000)
-        add_warning("timestamps", "driver timestamps unusable (zero / backwards / jumping, " +
-                                      std::to_string(bad_ts_.load()) +
-                                      " frames); using dequeue time minus the transfer-time model");
-      else
-        clear_warning("timestamps");
-      clear_warning("stall");
-    }
+    if (!healthy()) continue;
   }
   streaming_ = false;
 }
@@ -1145,8 +1280,10 @@ CameraStatusData CameraPipeline::status() const {
     if (source_) skipped = source_->skipped();
   }
   s.dropped = slot_.drops() + skipped + decode_drops_.load() + corrupt_.load();
-  s.tags_seen = s.streaming ? tags_seen_.load() : 0;
-  s.pose_valid = s.streaming && pose_valid_.load();
+  s.paused = s.streaming && paused_.load();
+  s.fps_limit = s.streaming ? fps_limit_.load() : 0;
+  s.tags_seen = s.streaming && !s.paused ? tags_seen_.load() : 0;
+  s.pose_valid = s.streaming && !s.paused && pose_valid_.load();
   s.calibrated = calibrated_.load();
   {
     std::shared_ptr<const Params> P;

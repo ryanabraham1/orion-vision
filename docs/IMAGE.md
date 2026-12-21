@@ -83,12 +83,13 @@ how mDNS resolves name clashes). Give each one its own name with
 
 ### Set the team address (10.TE.AM.11)
 
-FRC teams usually give coprocessors a fixed address `10.TE.AM.11` with gateway `10.TE.AM.1`. The image
+FRC teams usually give coprocessors a fixed address `10.TE.AM.11` with gateway `10.TE.AM.4`. The image
 includes a helper that writes it for you:
 
 ```sh
-sudo orion-set-ip 1234     # team 1234 -> 10.12.34.11/24, gateway 10.12.34.1
-sudo orion-set-ip 254      # team 254  -> 10.2.54.11/24,  gateway 10.2.54.1
+sudo orion-set-ip 1234     # team 1234 -> 10.12.34.11/24, gateway 10.12.34.4
+sudo orion-set-ip 254      # team 254  -> 10.2.54.11/24,  gateway 10.2.54.4
+sudo orion-set-ip 1234 --host 12   # a second coprocessor: 10.12.34.12 (6 to 19)
 sudo orion-set-ip dhcp     # back to DHCP
 orion-set-ip show          # what is configured now
 ```
@@ -96,11 +97,24 @@ orion-set-ip show          # what is configured now
 Applying the change ends an SSH session that is connected over Ethernet; reconnect at the new
 address. `--no-apply` writes the setting without applying it (it then takes effect at the next boot),
 `--dry-run` only prints what it would write. The setting is stored in `/etc/netplan/50-orion.yaml`,
-which an Orion update never overwrites.
+which an Orion update never overwrites. The same setting is on the dashboard under Settings, Device,
+"Network address".
+
+Older versions of the helper wrote gateway `10.TE.AM.1`. An address set with it keeps that gateway until you
+run `orion-set-ip` (or "Apply address" on the dashboard) again. It matters only for traffic that
+leaves the robot network, not for the robot or the dashboard.
 
 ## Updating Orion without re-flashing
 
-The image is just a normal Orion install on top of Armbian/Debian. To move to a newer Orion:
+On the dashboard: Settings, Device, "Software update", then choose the
+`orion-vision-<version>-linux-arm64.tar.gz` from the releases page. The robot has to be disabled and off
+the field, with no recording running. Orion checks the file, installs it and watches the new version:
+when it does not answer within a minute, or does not stay up for 10 seconds, the previous version is put
+back and the dashboard says why. `sudo /opt/orion/share/orion-update rollback` goes back by hand to the
+version before the last update.
+
+A version without this page is updated by hand once. The image is just a normal
+Orion install on top of Armbian/Debian:
 
 ```sh
 # on the Pi (or copy the file over with scp first)
@@ -144,8 +158,9 @@ config, so read it first).
   internet unless you tell it to.
 - **SD-card friendly storage:** root mounted `noatime` with a 60 s commit interval; `fsck` runs at every boot
   and repairs automatically (`fsck.repair=yes`) after a power cut; journald keeps its log in RAM (40 MB
-  cap) and the base image keeps `/var/log` in RAM as well (`armbian-ramlog`, 50 MB), so **logs from
-  before a power cut are lost**; the only swap is Armbian's RAM-based zram, nothing is swapped to the card.
+  cap) and the base image keeps `/var/log` in RAM as well (`armbian-ramlog`, 50 MB), so **the system's logs from
+  before a power cut are lost**. Orion's own log is on the card, at most 10 MB in `/var/lib/orion/logs`, and
+  loses only the last seconds. The only swap is Armbian's RAM-based zram, nothing is swapped to the card.
   `/var/lib/orion` is on the card and survives reboots.
 - **Brown-outs:** ext4's journal plus the automatic `fsck` are the whole protection; nothing more
   was added. A sagging 5 V supply can still corrupt a card, so use a proper regulated supply for
@@ -182,7 +197,7 @@ not been run at all, so do not rely on them without testing.
   image was written completely (re-run the checksum on the downloaded file, and let Etcher finish its
   verify step). Make sure you chose the image for your board (5 vs 5B vs others).
 - **Can reach it but the dashboard does not load.** `ssh orion@orion.local`, then
-  `systemctl status orion` and `journalctl -u orion -b`. Logs are only kept in RAM, so they are gone after a reboot.
+  `systemctl status orion` and `journalctl -u orion -b`. That journal is only kept in RAM and is gone after a reboot; Orion's own log survives it: dashboard, Settings, Diagnostics, "Download logs", or `/var/lib/orion/logs`.
 - **Dashboard works but SSH says "connection refused".** Images built before the SSH host-key fix
   could boot without host keys, and sshd will not start without them. Newer images generate missing
   keys every time sshd starts. To fix a card in place without a monitor, plug a USB keyboard into

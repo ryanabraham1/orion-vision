@@ -23,6 +23,7 @@
 #include "nt/discovery.h"
 #include "core/fs.h"
 #include "core/log.h"
+#include "core/subprocess.h"
 #include "core/threads.h"
 #include "core/time.h"
 #include "core/zip.h"
@@ -31,6 +32,7 @@
 #include "httplib.h"
 #include "miniz.h"
 #include "pipeline/preview.h"
+#include "pipeline/sharpness.h"
 
 namespace orion {
 
@@ -92,6 +94,15 @@ std::string file_mime(const std::string& n) {
   if (n.ends_with(".csv")) return "text/csv; charset=utf-8";
   if (n.ends_with(".json")) return "application/json";
   return "application/octet-stream";
+}
+
+// Installing software and moving the device to another address must come from the dashboard, not from
+// any web page open on the driver station: a browser only sends a custom header across origins after
+// a CORS preflight, which oriond never grants.
+bool from_dashboard(const Request& req, Response& res) {
+  if (req.has_header("X-Orion-Request")) return true;
+  send_error(res, 403, "forbidden", "the X-Orion-Request header is required");
+  return false;
 }
 
 bool valid_layout_name(const std::string& n) {
@@ -317,6 +328,72 @@ void HttpServer::routes() {
     send_json(res, {{"lines", lines}});
   });
 
+  // Everything needed to look into a problem after the match: log files of earlier runs, the
+  // system's own logs, the current state and the configuration.
+  s.Get("/api/v1/system/logs.zip", [&](const Request&, Response& res) {
+    std::vector<zip::Entry> entries;
+    for (const auto& f : log::files())
+      if (auto b = fs::read_file(f, 16u << 20)) entries.push_back({"logs/" + f.substr(f.rfind('/') + 1), *b, ""});
+    std::string recent;
+    for (const auto& l : log::recent(2000)) recent += std::to_string(l.ts_ms) + " " + log_level_name(l.level) + " " + l.msg + "\n";
+    entries.push_back({"logs/recent.log", recent, ""});
+    entries.push_back({"status.json", app.status_json().dump(2), ""});
+    entries.push_back({"config.json", app.config().to_json_locked_copy().dump(2), ""});
+    auto command = [&](const std::string& name, const std::vector<std::string>& argv) {
+      auto r = run_command(argv, 10'000, 8u << 20);
+      if (!r.error.empty()) r.output += "\n(" + r.error + ")\n";
+      entries.push_back({name, r.output, ""});
+    };
+    command("system/journal-orion.txt", {"journalctl", "--no-pager", "-o", "short-precise", "-n", "20000", "-u", "orion",
+                                         "-u", "orion-update"});
+    command("system/journal-kernel.txt", {"journalctl", "--no-pager", "-k", "-n", "20000"});
+    command("system/usb.txt", {"lsusb", "-t"});
+    command("system/address.txt", {"ip", "address"});
+    std::string out, err;
+    if (!zip::write(entries, out, 6, &err)) return send_error(res, 500, "internal", "zip: " + err);
+    res.set_header("Content-Disposition", "attachment; filename=\"orion-logs.zip\"");
+    res.set_content(out, "application/zip");
+  });
+
+  s.Get("/api/v1/system/update", [&](const Request&, Response& res) { send_json(res, app.updater().status()); });
+
+  s.Post("/api/v1/system/update", [&](const Request& req, Response& res) {
+    if (!from_dashboard(req, res)) return;
+    if (app.field_mode().fms.value_or(false))
+      return send_error(res, 409, "conflict", "the robot is connected to a field: update after the match");
+    if (app.robot_enabled()) return send_error(res, 409, "conflict", "the robot is enabled: disable it first");
+    if (app.recorder().active()) return send_error(res, 409, "conflict", "a recording is running: stop it first");
+    std::string err;
+    int code = 500;
+    if (!app.updater().start(req.body, err, code))
+      return send_error(res, code, code == 409 ? "conflict" : code == 501 ? "unsupported" : code == 507 ? "storage" : "invalid", err);
+    send_json(res, app.updater().status(), 202);
+  });
+
+  s.Delete("/api/v1/system/update", [&](const Request&, Response& res) {
+    app.updater().dismiss();
+    send_json(res, app.updater().status());
+  });
+
+  s.Get("/api/v1/system/address", [&](const Request&, Response& res) { send_json(res, app.updater().address()); });
+
+  s.Put("/api/v1/system/address", [&](const Request& req, Response& res) {
+    if (!from_dashboard(req, res)) return;
+    json body;
+    if (!parse_object_body(req, res, body)) return;
+    if (!body.contains("mode") || !body["mode"].is_string()) return send_error(res, 400, "invalid", "mode must be dhcp or static");
+    if (body.contains("host") && !body["host"].is_number_integer()) return send_error(res, 400, "invalid", "host must be an integer");
+    const int host = body.contains("host") ? int(std::clamp<int64_t>(body["host"].get<int64_t>(), -1, 1000)) : 11;
+    std::string err;
+    int code = 500;
+    if (!app.updater().set_address(body["mode"], app.config().settings().team_number, host, err, code))
+      return send_error(res, code, code == 501 ? "unsupported" : "invalid", err);
+    const int team = app.config().settings().team_number.value_or(0);
+    send_json(res, {{"address", body["mode"] == "static" ? json("10." + std::to_string(team / 100) + "." + std::to_string(team % 100) +
+                                                                "." + std::to_string(host))
+                                                         : json(nullptr)}}, 202);
+  });
+
   s.Post("/api/v1/system/restart", [&](const Request&, Response& res) {
     log::info("restart requested via API");
     send_json(res, {{"restarting", true}}, 202);
@@ -477,6 +554,8 @@ void HttpServer::routes() {
     } catch (const ConfigError& e) {
       return send_error(res, 400, "invalid", e.what());
     }
+    if (patch.contains("nickname") && reserved_nickname(nc.nickname))
+      return send_error(res, 400, "invalid", "nickname: '" + nc.nickname + "' is used by Orion itself on NetworkTables");
     for (const auto& [oid, oc] : app.config().cameras())
       if (oid != id && oc.nickname == nc.nickname)
         return send_error(res, 409, "conflict", "nickname '" + nc.nickname + "' is already used by camera " + oid);
@@ -544,6 +623,24 @@ void HttpServer::routes() {
     if (p)
       for (const auto& c : p->controls()) out.push_back(api::control(c));
     send_json(res, out);
+  });
+
+  // Focus helper: sharpness of the newest frame. Computed here, on the HTTP thread; the camera
+  // pipeline only hands over a frame while someone asks.
+  s.Get(R"(/api/v1/cameras/([^/]+)/focus)", [&](const Request& req, Response& res) {
+    auto p = app.pipeline(req.matches[1]);
+    if (!p) return send_error(res, 404, "not_found", "unknown or unconfigured camera");
+    p->add_watcher();
+    FrameRef f;
+    // The slot may still hold the last frame of an earlier watcher: take the one after it.
+    uint64_t seen = p->wait_gray(f, 0, std::chrono::milliseconds(0));
+    f.reset();
+    for (const int64_t deadline = mono_us() + 1'500'000; !f && mono_us() < deadline;)
+      seen = p->wait_gray(f, seen, std::chrono::milliseconds(200));
+    p->remove_watcher();
+    if (!f) return send_error(res, 503, "no_frame", "camera is not delivering frames");
+    send_json(res, {{"seq", f->meta.seq},
+                    {"sharpness", std::round(image_sharpness(f->pixels(), f->meta.width, f->meta.height, f->meta.stride) * 100) / 100}});
   });
 
   s.Delete(R"(/api/v1/cameras/([^/]+))", [&, this](const Request& req, Response& res) {

@@ -39,6 +39,9 @@ for (const auto& obs : m_front.ReadObservations())
 the estimator never gets tested. Use the drivetrain simulation's pose (physics, or odometry from
 perfect simulated encoders).
 
+**Alerts work too.** The simulator describes itself as a coprocessor, so `orion::OrionAlerts` finds a misspelt
+camera name or an unplugged simulated camera (`SetEnabled(false)`) at your desk.
+
 **Only in simulation.** The constructor publishes `/orion/sim/active` and the camera topics, so
 create the simulator only when `frc::RobotBase::IsSimulation()` is true, for example as a
 `std::optional<orion::OrionVisionSim>` that `SimulationInit()` fills. On a real robot those topics

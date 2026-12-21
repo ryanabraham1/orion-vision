@@ -69,9 +69,10 @@ bool App::start(std::string& err) {
   if (::access(d.c_str(), W_OK) != 0)
     log::error("data dir {} is NOT WRITABLE: configuration changes, calibrations and recordings cannot be saved", d);
   fs::cleanup_temp_files(d);
+  log::start_files(d + "/logs");
+  updater_ = std::make_unique<Updater>(d);
   config_ = std::make_unique<ConfigStore>(d + "/config.json");
   config_->load();
-  if (!config_->load_warning().empty()) log::warn("{}", config_->load_warning());
   layouts_ = std::make_unique<FieldLayoutStore>(d + "/fields");
   layouts_->load();
   calibs_ = std::make_unique<CalibrationStore>(d + "/calibrations");
@@ -100,7 +101,7 @@ bool App::start(std::string& err) {
   std::string name = "orion-" + (s.hostname.empty() ? hostname() : s.hostname);
   nt_ = std::make_unique<Nt4Client>(clock_, name);
   hnt_ = std::make_unique<OrionNt>(*nt_, clock_);
-  hnt_->setup(ORION_VERSION);
+  hnt_->setup(ORION_VERSION, device_id(sysmon_.sample(opt_.data_dir).net));
   udp_ = std::make_unique<UdpTimeClient>(clock_);
   // UDP time sync follows the host the NT session is connected to.
   nt_->on_link([this](const std::string& addr) { udp_->set_preferred(addr); });
@@ -136,6 +137,8 @@ void App::stop() {
   if (governor_) governor_->stop();
   if (udp_) udp_->stop();
   if (nt_) nt_->stop();
+  log::info("oriond stopped");
+  log::stop_files();
 }
 
 App::FieldModeState App::field_mode() {
@@ -566,6 +569,53 @@ json App::camera_json(const std::string& id) {
 
 json App::settings_json() { return to_json(config_->settings()); }
 
+DeviceEntry App::self_entry() const {
+  DeviceEntry e;
+  e.id = hnt_->device_id();
+  const Settings s = config_->settings();
+  e.name = s.hostname.empty() ? hostname() : s.hostname;
+  e.version = ORION_VERSION;
+  for (const auto& [id, c] : config_->cameras())
+    if (c.enabled) e.cameras.push_back(c.nickname);
+  return e;
+}
+
+std::vector<std::string> App::warnings() {
+  std::vector<std::string> out;
+  if (!config_->load_warning().empty()) out.push_back(config_->load_warning());
+  if (const auto e = config_->last_save_error(); !e.empty())
+    out.push_back("Settings could not be saved (" + e + "): changes are lost at the next restart");
+  for (auto& c : device_conflicts(self_entry(), hnt_->other_devices())) out.push_back(std::move(c));
+  if (const auto robot = hnt_->robot_field_layout(); !robot.empty())
+    if (const auto lay = active_layout())
+      if (const auto diff = field_layout_difference(*lay, robot); !diff.empty())
+        out.push_back("Robot code uses another field layout than '" + lay->name + "': " + diff +
+                      ". Poses are computed with the layout selected here; select the same one on both sides");
+  if (auto w = updater_->warning(); !w.empty()) out.push_back(std::move(w));
+  return out;
+}
+
+void App::publish_device() {
+  const auto own = warnings();
+  for (const auto& w : own)
+    if (std::find(logged_warnings_.begin(), logged_warnings_.end(), w) == logged_warnings_.end()) log::warn("{}", w);
+  logged_warnings_ = own;
+  const DeviceEntry self = self_entry();
+  DeviceReport r;
+  r.name = self.name;
+  r.cameras = self.cameras;
+  r.warnings = own;
+  if (const auto lay = active_layout()) r.field_layout = lay->name;
+  for (const auto& id : camera_ids()) {
+    auto p = pipeline(id);
+    if (!p) continue;
+    const CameraStatusData st = p->status();
+    for (const auto& w : st.warnings) r.warnings.push_back(st.nickname + ": " + w);
+  }
+  if (r.warnings.size() > 32) r.warnings.resize(32);
+  hnt_->publish_device(r);
+}
+
 json App::status_json() {
   json cams = json::array();
   for (const auto& id : camera_ids()) {
@@ -606,6 +656,10 @@ json App::status_json() {
     net.push_back({{"name", n.name}, {"mac", n.mac}, {"operstate", n.operstate},
                    {"speedMbps", n.speed_mbps ? json(*n.speed_mbps) : json(nullptr)},
                    {"ipv4", n.ipv4}, {"ipv6", n.ipv6}});
+  const DeviceEntry self = self_entry();
+  json others = json::array();
+  for (const auto& o : hnt_->other_devices())
+    others.push_back({{"id", o.id}, {"name", o.name}, {"version", o.version}, {"cameras", o.cameras}});
   json j = {
       {"version", ORION_VERSION},
       {"gitSha", ORION_GIT_SHA},
@@ -651,6 +705,9 @@ json App::status_json() {
         {"thermalTrips", trips},
         {"network", net}}},
       {"cameras", cams},
+      {"warnings", warnings()},
+      {"device", {{"id", self.id}, {"name", self.name}}},
+      {"otherDevices", others},
       {"recording", api::recording_state(recorder_->state())},
       {"network", network_json()},
       {"npu", npu_json()},
@@ -905,6 +962,7 @@ void App::status_loop() {
         t = last_sys_.cpu_temp_c.value_or(NAN);
       }
       hnt_->publish_status(t);
+      publish_device();
     }
     if (now - last_scan >= 2'000'000) {
       last_scan = now;

@@ -32,6 +32,7 @@ struct NtValue {
   std::string s;                 // string / raw
   std::vector<double> da;
   std::vector<int64_t> ia;
+  std::vector<std::string> sa;
 };
 
 /// Several values sent in one WebSocket frame (one syscall). Reuse across frames.

@@ -71,6 +71,10 @@ latest-value slot; if a consumer is slow, older frames are dropped and counted.
   Always dequeue until the newest buffer is in hand before processing.
   Camera identity is the stable `/dev/v4l/by-path` (and by-id) name so two identical ThriftyCams
   keep their roles across reboots.
+  Known camera models have an entry in `camera/quirks.cpp` (by USB id and name): exposure range, modes that do not
+  work, manual exposure that only holds after switching automatic exposure on and off. Orion turns dynamic
+  frame rate, autofocus and stabilisation off unless the user saved a value, and does not write exposure, white
+  balance or focus values while their automatic mode is on (drivers refuse them).
 * **Decode**: MJPEG → gray, luma only (chroma is never decoded). By default (`jpegDecoder:
   "parallel"`) a decoder that splits each frame across the camera's two cores, with libjpeg-turbo
   (`JCS_GRAYSCALE`) behind it for anything it does not accept and the same pixels either way
@@ -167,6 +171,12 @@ Calibrations are stored per camera *and per resolution*, and can be imported/exp
 
 * Config: one JSON file `config.json` in the data dir (`/var/lib/orion` in production,
   `--data-dir` to override), written atomically (temp + fsync + rename), schema-versioned.
+  It never stops the daemon: a bad value falls back to its default and costs only itself, a file that is not
+  JSON is replaced by the newest usable of three backups (`config.json.bak-1..3`, the last files that loaded
+  cleanly). The original is kept as `config.json.corrupt-N`, or `config.json.v<N>` when a newer oriond wrote
+  it, and `Status.warnings` says what happened.
+* Logs: `<data>/logs/oriond.log` and `oriond.1.log` … `oriond.4.log`, 2 MB each, written by a background thread
+  (flushed every second, synced every 10 s and after an error).
 * Layout: `<data>/config.json`, `<data>/calibrations/`, `<data>/fields/`, `<data>/recordings/`,
   `<data>/logs/`.
 * The daemon must run without root for development (`--data-dir ./run --http-port 5800`) and
@@ -174,6 +184,13 @@ Calibrations are stored per camera *and per resolution*, and can be imported/exp
 * Camera sources are abstracted: `v4l2:<path>`, `file:<video or image dir>` (replay at a given
   fps, loops), and `synthetic:<scene>` (renders moving tags with known ground truth). The
   file/synthetic sources exist so the whole system is testable on a machine with no camera.
+
+### Software updates
+
+`app/updater.cpp` checks an uploaded release and starts `packaging/orion-update` in its own systemd unit, because
+the installation stops oriond. The script copies `/opt/orion` to `/opt/orion.prev`, runs `install.sh`, and
+puts the copy back unless the new version answers `GET /status` and stays up. The result is in
+`<data>/updates/state.json`. `packaging/tests/test_packaging.py` runs this with a stand-in `systemctl`.
 
 ### HTTP API and dashboard
 

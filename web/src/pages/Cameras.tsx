@@ -16,6 +16,7 @@ import { Preview } from '../ui/Preview';
 import { DirtyBar } from '../ui/DirtyBar';
 import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, MenuButton, PageHead, StaleTag, Status, TabPanel, Tabs, type TabSpec } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
+import { FocusCard } from '../ui/FocusCard';
 import { TrackingReadout } from '../ui/TrackingReadout';
 import { ObjectDetectionCard, ObjectListCard, ObjectStatusCard, ObjectsUnsupported } from '../ui/ObjectDetection';
 import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SPEEDUP_TEXT, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, searchModeOf, trackingOf, trackingSwitchPatch, type MapGuidedField, type MapGuidedKey, type TrackingField, type TrackingSwitch, type TrackingTuningKey } from '../lib/tracking';
@@ -300,6 +301,11 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
               {fmtNum(status.fps, 1)} fps · {fmtNum(status.latencyMs.total, 1)} ms
             </div>
           </Preview>
+          {(status.pausedByRobot || status.fpsLimit != null) && !offline && (
+            <div className="small robot-limit" role="status">
+              {status.pausedByRobot ? 'Paused by robot code: no frames are processed.' : `Robot code limits this camera to ${fmtNum(status.fpsLimit ?? 0, 0)} fps.`}
+            </div>
+          )}
           {supportsTracking && (
             <div className="preview-opts">
               <RowSwitch
@@ -349,6 +355,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                   ))}
                   {controls.length > 0 && <div className="small muted">Not part of Save: each change goes to the camera right away. Short exposure keeps tags sharp while the robot moves; raise gain before exposure if the image is too dark.</div>}
                 </Card>
+                <FocusCard camera={cam.id} streaming={status.streaming} active={tab === 'image'} />
                 <PreviewStreamCard camera={cam.id} stream={draft.stream} mode={status.mode ?? draft.mode} onPreset={(pr) => set(['stream'], withPreset(draft.stream, pr))} onValue={(k, v) => set(['stream', k], v)} />
               </div>
             </FormScope>

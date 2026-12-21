@@ -93,6 +93,7 @@ add_library(oriond_core STATIC
   ${HD_SRC}/core/stats.cpp
   ${HD_SRC}/core/fs.cpp
   ${HD_SRC}/core/zip.cpp
+  ${HD_SRC}/core/subprocess.cpp
   ${HD_SRC}/config/types.cpp
   ${HD_SRC}/config/config_store.cpp
   ${HD_SRC}/decode/yuv.cpp
@@ -101,6 +102,7 @@ add_library(oriond_core STATIC
   ${HD_SRC}/decode/gray_decoder.cpp
   ${HD_SRC}/camera/source.cpp
   ${HD_SRC}/camera/fault.cpp
+  ${HD_SRC}/camera/quirks.cpp
   ${HD_SRC}/camera/v4l2_logic.cpp
   ${HD_SRC}/camera/v4l2_device.cpp
   ${HD_SRC}/camera/v4l2_source.cpp
@@ -123,6 +125,7 @@ add_library(oriond_core STATIC
   ${HD_SRC}/nt/nt4_client.cpp
   ${HD_SRC}/nt/obs_packet.cpp
   ${HD_SRC}/nt/orion_nt.cpp
+  ${HD_SRC}/nt/devices.cpp
   ${HD_SRC}/record/mkv_writer.cpp
   ${HD_SRC}/record/recorder.cpp
   ${HD_SRC}/record/exporter.cpp
@@ -135,8 +138,10 @@ add_library(oriond_core STATIC
   ${HD_SRC}/objdet/object_pipeline.cpp
   ${HD_SRC}/pipeline/camera_pipeline.cpp
   ${HD_SRC}/pipeline/preview.cpp
+  ${HD_SRC}/pipeline/sharpness.cpp
   ${HD_SRC}/pipeline/calibration_service.cpp
   ${HD_SRC}/app/app.cpp
+  ${HD_SRC}/app/updater.cpp
   ${HD_SRC}/app/json_api.cpp
   ${HD_SRC}/http/assets.cpp
   ${HD_SRC}/http/http_server.cpp

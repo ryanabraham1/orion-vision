@@ -68,6 +68,88 @@ TEST_CASE("config: corrupt file is backed up and defaults are used") {
   fs::remove_tree(d);
 }
 
+TEST_CASE("config: a bad value costs only itself") {
+  std::string d = tmpdir("lenient");
+  json cam = to_json(CameraConfig{});
+  cam["nickname"] = "front";
+  cam["robotToCamera"]["x"] = 0.3;
+  json bad = cam;
+  bad["nickname"] = "rear";
+  bad["detector"]["threads"] = 99;        // out of range
+  bad["pose"]["tagSizeM"] = "big";        // wrong type
+  json j = {{"schemaVersion", 1},
+            {"settings", {{"teamNumber", 254}, {"hostname", "bad host"}, {"recording", {{"maxFps", -1}, {"reserveFreeMb", 77}}}}},
+            {"cameras", {{"cam0", cam}, {"cam1", bad}, {"../x", cam}, {"cam2", 5}}}};
+  fs::atomic_write(d + "/config.json", j.dump());
+  ConfigStore s(d + "/config.json");
+  s.load();
+  CHECK(s.settings().team_number == std::optional<int>(254));
+  CHECK(s.settings().hostname == "orion");
+  CHECK(s.settings().recording.max_fps == RecordingSettings{}.max_fps);
+  CHECK(s.settings().recording.reserve_free_mb == 77);
+  REQUIRE(s.camera("cam0"));
+  CHECK(s.camera("cam0")->nickname == "front");
+  CHECK(s.camera("cam0")->robot_to_camera.x == 0.3);
+  REQUIRE(s.camera("cam1"));
+  CHECK(s.camera("cam1")->nickname == "rear");
+  CHECK(s.camera("cam1")->robot_to_camera.x == 0.3);
+  CHECK(s.camera("cam1")->detector.threads == DetectorCfg{}.threads);
+  CHECK_FALSE(s.camera("../x"));
+  for (const char* what : {"hostname", "recording.maxFps", "detector.threads", "pose.tagSizeM", "../x"})
+    CHECK_MESSAGE(s.load_warning().find(what) != std::string::npos, what);
+  CHECK(fs::read_file(d + "/config.json.corrupt-1") == std::optional<std::string>(j.dump()));
+  // What was kept is saved, so the next start is clean.
+  ConfigStore again(d + "/config.json");
+  again.load();
+  CHECK(again.load_warning().empty());
+  CHECK(again.cameras().size() == s.cameras().size());
+  fs::remove_tree(d);
+}
+
+TEST_CASE("config: an unreadable file is replaced by the newest good backup") {
+  std::string d = tmpdir("backup");
+  const std::string path = d + "/config.json";
+  for (int i = 0; i < 6; ++i) {   // each start with a changed, good file rotates the backups
+    ConfigStore s(path);
+    s.load();
+    CHECK(s.load_warning().empty());
+    Settings st = s.settings();
+    st.team_number = 100 + i;
+    REQUIRE(s.set_settings(st));
+  }
+  { ConfigStore same(path); same.load(); same.load(); }   // unchanged: no extra backup
+  CHECK(fs::exists(path + ".bak-3"));
+  CHECK_FALSE(fs::exists(path + ".bak-4"));
+  fs::atomic_write(path + ".bak-1", "garbage");
+  fs::atomic_write(path, "{\"schemaVersion\": 1, \"settings\"");
+  ConfigStore s(path);
+  s.load();
+  CHECK(s.settings().team_number == std::optional<int>(104));   // bak-1 is broken too: bak-2
+  CHECK(s.load_warning().find("bak-2") != std::string::npos);
+  CHECK(fs::exists(path + ".corrupt-1"));
+  fs::remove_tree(d);
+}
+
+TEST_CASE("config: other schema versions are read, not thrown away") {
+  std::string d = tmpdir("schema");
+  const std::string path = d + "/config.json";
+  json j = {{"schemaVersion", 7}, {"settings", {{"teamNumber", 254}, {"fromTheFuture", 1}}}};
+  fs::atomic_write(path, j.dump());
+  ConfigStore s(path);
+  s.load();
+  CHECK(s.settings().team_number == std::optional<int>(254));
+  CHECK(s.load_warning().find("newer") != std::string::npos);
+  CHECK(fs::read_file(path + ".v7") == std::optional<std::string>(j.dump()));
+  j.erase("schemaVersion");
+  fs::atomic_write(path, j.dump());
+  ConfigStore old(path);
+  old.load();
+  CHECK(old.settings().team_number == std::optional<int>(254));
+  CHECK(old.load_warning().empty());
+  CHECK(json::parse(*fs::read_file(path))["schemaVersion"] == ConfigStore::kSchemaVersion);
+  fs::remove_tree(d);
+}
+
 TEST_CASE("config: strict validation names the field") {
   json j = to_json(CameraConfig{});
   j["mode"]["width"] = -5;

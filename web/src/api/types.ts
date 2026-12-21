@@ -55,6 +55,10 @@ export type CameraStatus = {
   tracking?: TrackingStatus;
   /** Additive: the camera model and tag size the pose solver uses for the current mode (null = not calibrated; absent on an older daemon). */
   poseModel?: PoseModel | null;
+  /** Additive: robot code paused this camera (OrionCamera::SetEnabled(false)). */
+  pausedByRobot?: boolean;
+  /** Additive: frame-rate limit set by robot code, null = none. */
+  fpsLimit?: number | null;
   /** Additive: object detection on the NPU (absent on a daemon without it). */
   objectDetection?: ObjectDetectionStatus;
 };
@@ -553,6 +557,34 @@ export type Status = {
   network?: NetworkStatus;
   /** Additive: the neural processing unit (object detection). Absent on an older daemon. */
   npu?: NpuStatus;
+  /** Additive: what is wrong with this coprocessor as a whole, ready to show. */
+  warnings?: string[];
+  /** Additive: how this coprocessor appears on NetworkTables (/orion/devices/<id>). */
+  device?: { id: string; name: string };
+  /** Additive: the other coprocessors on the same robot. */
+  otherDevices?: { id: string; name: string; version: string; cameras: string[] }[];
+};
+
+/** GET /system/update: whether this device can update itself, and how the last update went. */
+export type UpdateStatus = {
+  supported: boolean;
+  /** Why not, when `supported` is false. */
+  reason: string | null;
+  version: string;
+  state: 'idle' | 'installing' | 'succeeded' | 'rolled_back' | 'failed';
+  from: string | null;
+  to: string | null;
+  message: string;
+  finishedAt: string | null;
+};
+
+/** GET /system/address. `mode` "custom" = set up by hand, not by Orion. */
+export type NetworkAddress = {
+  supported: boolean;
+  reason: string | null;
+  mode: 'dhcp' | 'static' | 'custom' | null;
+  team: number | null;
+  host: number | null;
 };
 
 export type FieldModeSetting = 'auto' | 'on' | 'off';
@@ -727,6 +759,8 @@ export type Calibration = {
   fovDeg: { horizontal: number; vertical: number; diagonal: number };
   board: CalibrationBoard | null;
   source: 'orion' | 'import';
+  /** Additive: reasons to calibrate again (few views, low resolution, high error). */
+  warnings?: string[];
 };
 
 export type FieldLayout = {

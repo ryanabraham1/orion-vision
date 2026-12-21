@@ -1,5 +1,6 @@
 #include "nt/orion_nt.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -123,14 +124,27 @@ std::optional<PlanarPose> PoseBuffer::at(int64_t t) const {
 
 OrionNt::OrionNt(Nt4Client& nt, ClockSync& clock) : nt_(nt), clock_(clock) {}
 
-void OrionNt::setup(const std::string& version) {
+void OrionNt::setup(const std::string& version, const std::string& device_id) {
   version_ = version;
+  device_id_ = device_id;
   using nlohmann::json;
   json retained = {{"retained", true}};
   t_version_ = nt_.publish("/orion/status/version", "string", retained);
   t_rtt_ = nt_.publish("/orion/status/time_sync_rtt_us", "int");
   t_temp_ = nt_.publish("/orion/status/cpu_temp_c", "double");
   t_heartbeat_ = nt_.publish("/orion/status/heartbeat", "int");
+  // Not retained: a coprocessor that leaves takes its entry with it.
+  const std::string dev = DeviceTable::kPrefix + device_id + "/";
+  d_name_ = nt_.publish(dev + "name", "string");
+  d_version_ = nt_.publish(dev + "version", "string");
+  d_protocol_ = nt_.publish(dev + "protocol", "int");
+  d_heartbeat_ = nt_.publish(dev + "heartbeat", "int");
+  d_cameras_ = nt_.publish(dev + "cameras", "string[]");
+  d_warnings_ = nt_.publish(dev + "warnings", "string[]");
+  d_layout_ = nt_.publish(dev + "field_layout", "string");
+  d_synced_ = nt_.publish(dev + "time_synced", "boolean");
+  nt_.subscribe({DeviceTable::kPrefix}, true, false,
+                [this](const std::string& t, const NtValue& v) { devices_.on_value(t, v, mono_us()); });
   s_pose3d_ = nt_.publish("/.schema/struct:Pose3d", "structschema", retained);
   s_translation3d_ = nt_.publish("/.schema/struct:Translation3d", "structschema", retained);
   s_rotation3d_ = nt_.publish("/.schema/struct:Rotation3d", "structschema", retained);
@@ -147,7 +161,10 @@ void OrionNt::setup(const std::string& version) {
       std::lock_guard lk(mu_);
       fms_event_.clear();
       fms_type_ = fms_number_ = 0;
+      requests_.clear();
+      robot_layout_.clear();
     }
+    devices_.clear();
     send_schemas();
   });
 }
@@ -184,7 +201,7 @@ CamTopics OrionNt::camera(const std::string& nick) {
   c.tracking_mode = nt_.publish(p + "tracking_mode", "string");
   c.rec_file = nt_.publish(p + "recording/file", "string", json{{"retained", true}});
   // Exact-name subscription (a prefix subscription would echo our own high-rate topics back).
-  nt_.subscribe({p + "robot_to_camera"}, false, false,
+  nt_.subscribe({p + "robot_to_camera", p + "fps_limit", p + "enabled"}, false, false,
                 [this](const std::string& t, const NtValue& v) { on_value(t, v); });
   std::lock_guard lk(mu_);
   cams_[nick] = c;
@@ -276,6 +293,14 @@ void OrionNt::on_value(const std::string& topic, const NtValue& v) {
     allowed_ids_.clear();
     for (int64_t i : v.ia)
       if (i >= 0 && i < 4096) allowed_ids_.push_back(int(i));
+  } else if (topic == "/orion/robot/field_layout" && v.type == NtType::DoubleArray) {
+    robot_layout_ = v.da;
+  } else if (topic.ends_with("/fps_limit") && (v.type == NtType::Double || v.type == NtType::Int)) {
+    const double hz = v.type == NtType::Int ? double(v.i) : v.d;
+    // Below 1 fps a camera could not be told from a dead one.
+    requests_[topic.substr(7, topic.size() - 10 - 7)].fps_limit = std::isfinite(hz) && hz > 0 ? std::max(hz, 1.0) : 0;
+  } else if (topic.ends_with("/enabled") && v.type == NtType::Boolean) {   // robot/enabled: handled above
+    requests_[topic.substr(7, topic.size() - 8 - 7)].enabled = v.b;
   } else if (topic.size() > 16 && topic.compare(topic.size() - 16, 16, "/robot_to_camera") == 0 &&
              (v.type == NtType::DoubleArray || v.type == NtType::FloatArray)) {
     // 7 == strlen("/orion/")
@@ -340,6 +365,50 @@ std::optional<Pose3> OrionNt::robot_to_camera_override(const std::string& nick) 
   auto it = r2c_override_.find(nick);
   if (it == r2c_override_.end()) return std::nullopt;
   return it->second;
+}
+
+CameraRequest OrionNt::camera_request(const std::string& nick) const {
+  if (!nt_.connected()) return {};
+  std::lock_guard lk(mu_);
+  auto it = requests_.find(nick);
+  return it == requests_.end() ? CameraRequest{} : it->second;
+}
+
+std::vector<double> OrionNt::robot_field_layout() const {
+  if (!nt_.connected()) return {};
+  std::lock_guard lk(mu_);
+  return robot_layout_;
+}
+
+std::vector<DeviceEntry> OrionNt::other_devices() const {
+  if (!nt_.connected()) return {};
+  return devices_.others(device_id_, mono_us());
+}
+
+void OrionNt::publish_device(const DeviceReport& r) {
+  if (!nt_.connected()) return;
+  NtBatch b;
+  int64_t ts;
+  const bool synced = clock_.to_server(mono_us(), ts);
+  // Everything every second (a few hundred bytes): a robot program that restarts has it at once.
+  b.add_string(d_name_, ts, r.name);
+  b.add_string(d_version_, ts, version_);
+  b.add_int(d_protocol_, ts, kProtocolVersion);
+  b.add_string_array(d_cameras_, ts, r.cameras);
+  b.add_string_array(d_warnings_, ts, r.warnings);
+  b.add_string(d_layout_, ts, r.field_layout);
+  b.add_bool(d_synced_, ts, synced);
+  b.add_int(d_heartbeat_, ts, heartbeat_);
+  nt_.send(b);
+}
+
+void OrionNt::publish_disconnected(const CamTopics& t) {
+  if (!nt_.connected()) return;
+  NtBatch b;
+  int64_t ts;
+  clock_.to_server(mono_us(), ts);
+  b.add_bool(t.connected, ts, false);
+  nt_.send(b);
 }
 
 void OrionNt::publish_status(double cpu_temp_c) {

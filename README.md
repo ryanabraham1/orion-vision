@@ -195,7 +195,10 @@ Architecture and contracts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
   The camera's formats and controls are assumed from third-party notes.
 - **Frame rate on the Pi.** The Pi figures above are estimates. Heavily cluttered scenes are
   expected to exceed the 12 ms detection budget on two cores.
-- **The installer.** `install.sh` has not been run on a real Pi.
+- **The installer and updates.** `install.sh` and `orion-update` have not been run on a real Pi, only in a
+  test directory with a stand-in for `systemctl`.
+- **Camera quirks.** The table of known USB cameras comes from other projects' notes; no entry has been tried with
+  the camera itself.
 - **Object detection on a real NPU.** Tested end to end with a stand-in for Rockchip's runtime
   only. No model has been run on an RK3588 through Orion, so its speed there is unknown.
 - **Calibration with a physical board.** Tested against rendered boards only.

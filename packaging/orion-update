@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# orion-update: installs a release over the running one, and goes back if it does not work.
+#
+#   sudo orion-update install <unpacked release> [state file]
+#   sudo orion-update rollback [state file]       back to the version before the last update
+#
+# The dashboard's Settings page runs this (in its own systemd unit, because oriond stops on the way).
+# After installing, the new oriond must answer with its version and stay up for a while; otherwise
+# the previous /opt/orion and service file are put back. Settings, calibrations and recordings
+# (/var/lib/orion) are not touched. The state file tells the dashboard how it went.
+set -uo pipefail
+
+R="${ORION_ROOT:-}"                       # tests: another root directory
+PORT="${ORION_HTTP_PORT:-5800}"
+WAIT_S="${ORION_UPDATE_WAIT_S:-60}"       # for the new version to answer
+STABLE_S="${ORION_UPDATE_STABLE_S:-10}"   # and to keep running
+OPT="$R/opt/orion"
+PREV="$R/opt/orion.prev"                  # the version before the last update, with its service file
+UNIT="$R/etc/systemd/system/orion.service"
+
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+CMD="${1:-}"
+case "$CMD" in
+  install) REL="${2:-}"; STATE="${3:-}"; [ -n "$REL" ] || usage ;;
+  rollback) REL=""; STATE="${2:-}" ;;
+  *) usage ;;
+esac
+[ "$(id -u)" = 0 ] || [ -n "$R" ] || { echo "run with sudo" >&2; exit 1; }
+
+version_of() { timeout 10 "$1/bin/oriond" --version 2>/dev/null | awk 'NR==1 && $1=="oriond" {print $2}'; }
+
+write_state() {   # state message
+  echo "orion-update: $1${2:+: $2}"
+  [ -n "$STATE" ] || return 0
+  local msg
+  msg="$(printf '%s' "${2:-}" | tr -d '"\\' | tr '\000-\037' ' ' | cut -c1-400)"
+  printf '{"state":"%s","from":"%s","to":"%s","message":"%s","finishedAt":"%s"}\n' \
+    "$1" "$FROM" "$TO" "$msg" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATE.tmp" && mv -f "$STATE.tmp" "$STATE"
+  sync
+}
+
+# The version the running oriond reports, "" when it does not answer. No curl, jq or python on every
+# system. Only the top-level "version" counts: otherDevices[] lists the other coprocessors' versions.
+running_version() {
+  timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" && printf "GET /api/v1/status HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && cat <&3' \
+    "$PORT" 2>/dev/null | LC_ALL=C awk '
+      { text = text $0 "\n" }
+      END {
+        n = length(text)
+        for (i = index(text, "{"); i > 0 && i <= n; i++) {
+          c = substr(text, i, 1)
+          if (quoted) {
+            if (c == "\\") { word = word substr(text, i, 2); i++ }
+            else if (c != "\"") word = word c
+            else {
+              quoted = 0
+              if (depth == 1 && key == "version") { print word; exit }
+            }
+          }
+          else if (c == "\"") { quoted = 1; word = "" }
+          else if (c == "{" || c == "[") { depth++; key = "" }
+          else if (c == "}" || c == "]") depth--
+          else if (c == ":") key = word
+          else if (c == ",") key = ""
+        }
+      }'
+}
+
+main_pid() { systemctl show -p MainPID --value orion 2>/dev/null; }
+
+# Waits until oriond answers with version $1 and the same process keeps answering.
+healthy() {
+  local end=$((SECONDS + WAIT_S)) v="" pid="" up=0 answered=""
+  while :; do
+    v="$(running_version)"
+    if [ "$v" = "$1" ]; then
+      answered=1
+      if [ "$up" -gt 0 ] && [ "$(main_pid)" = "$pid" ]; then up=$((up + 1)); else up=1; pid="$(main_pid)"; fi
+      [ "$up" -gt "$STABLE_S" ] && return 0
+    else
+      up=0
+      [ "$SECONDS" -lt "$end" ] || break
+    fi
+    # Crash loops answer now and then: give up on those as well.
+    [ "$SECONDS" -lt $((end + 2 * STABLE_S)) ] || break
+    sleep 1
+  done
+  if [ -n "$answered" ]; then WHY="it did not keep running"; else WHY="it did not start"; fi
+  return 1
+}
+
+restore_previous() {
+  [ -x "$PREV/bin/oriond" ] || { WHY="there is no previous version"; return 1; }
+  systemctl stop orion
+  rm -rf "$OPT.bad"
+  # Two renames: /opt/orion is missing only for an instant, not for a whole copy.
+  [ ! -e "$OPT" ] || mv "$OPT" "$OPT.bad"
+  mv "$PREV" "$OPT" || return 1
+  [ ! -f "$OPT/orion.service" ] || mv -f "$OPT/orion.service" "$UNIT"
+  rm -rf "$OPT.bad"
+  sync
+  systemctl daemon-reload
+  systemctl start orion
+}
+
+FROM="$(version_of "$OPT")"
+WHY=""
+
+if [ "$CMD" = rollback ]; then
+  TO="$(version_of "$PREV")"
+  if restore_previous && healthy "$TO"; then write_state succeeded; exit 0; fi
+  write_state failed "$WHY"
+  exit 1
+fi
+
+TO="$(tr -cd 'A-Za-z0-9._+-' < "$REL/VERSION" 2>/dev/null | cut -c1-64)"
+RUNS="$(version_of "$REL")"
+if [ -z "$RUNS" ]; then
+  write_state failed "the new version does not run on this system; nothing was changed"
+  exit 1
+fi
+[ "$RUNS" = "$TO" ] || TO="$RUNS"
+
+rm -rf "$PREV" "$PREV.tmp"
+if ! { cp -a "$OPT" "$PREV.tmp" && { [ ! -f "$UNIT" ] || cp -a "$UNIT" "$PREV.tmp/orion.service"; } && mv "$PREV.tmp" "$PREV"; }; then
+  rm -rf "$PREV.tmp"
+  write_state failed "the running version could not be saved (disk full?); nothing was changed"
+  exit 1
+fi
+sync
+
+LOG="$(mktemp)"
+trap 'rm -f "$LOG"' EXIT
+if ORION_UPDATE=1 bash "$REL/install.sh" > "$LOG" 2>&1; then
+  cat "$LOG"
+  if healthy "$TO"; then
+    write_state succeeded
+    rm -rf "$REL"
+    exit 0
+  fi
+else
+  cat "$LOG"
+  WHY="the installation failed ($(grep -v '^$' "$LOG" | tail -n 1))"
+fi
+REASON="$WHY"
+if restore_previous && healthy "$FROM"; then
+  write_state rolled_back "$REASON"
+else
+  write_state failed "$REASON, and the previous version could not be restored: $WHY"
+fi
+exit 1

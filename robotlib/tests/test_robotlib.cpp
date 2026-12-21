@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -1362,6 +1363,205 @@ static void TestSimNetworkTables() {
   ntc::NetworkTableInstance::Destroy(inst);
 }
 
+// The library and the daemon must agree on the protocol number (the files are never compiled together).
+static void TestProtocolVersion() {
+  std::ifstream f{std::filesystem::path{g_repoRoot} / "daemon/src/nt/orion_nt.h"};
+  std::stringstream s;
+  s << f.rdbuf();
+  CHECK(s.str().find("kProtocolVersion = " + std::to_string(kProtocolVersion) + ";") != std::string::npos);
+}
+
+static bool Has(const std::vector<std::string>& v, std::string_view text) {
+  return std::any_of(v.begin(), v.end(), [&](const auto& s) { return s.find(text) != std::string::npos; });
+}
+
+// Coprocessors that disappear, robot code's controls, and what the drivers are told.
+static void TestReliability() {
+  using namespace std::chrono_literals;
+  using P = ObservationPacket;
+  auto inst = ntc::NetworkTableInstance::Create();
+  {
+    OrionCamera front{inst, "front"}, typo{inst, "frnt"};
+    OrionAlerts alerts{inst, {&front}};
+    auto errors = inst.GetStringArrayTopic("/SmartDashboard/Orion/errors").Subscribe({});
+    auto type = inst.GetStringTopic("/SmartDashboard/Orion/.type").Subscribe("");
+    int64_t now = ntc::Now();
+    // Runs the check for `seconds` of robot time.
+    auto run = [&](double seconds) {
+      for (int i = 0; i <= int(seconds * 4); ++i) alerts.Update(now += 250'000);
+    };
+    alerts.Update(now);
+    CHECK(alerts.GetErrors().empty());   // not before it lasted a second
+    run(1.5);
+    CHECK(Has(alerts.GetErrors(), "No Orion coprocessor"));
+    CHECK(Has(errors.Get(), "No Orion coprocessor"));
+    CHECK(type.Get() == "Alerts");
+
+    auto obs = inst.GetRawTopic("/orion/front/observation")
+                   .Publish("orion.obs.v1", {.sendAll = true, .keepDuplicates = true});
+    auto connected = inst.GetBooleanTopic("/orion/front/connected").Publish();
+    auto dev = inst.GetTable("orion/devices/aabbcc");
+    auto name = dev->GetStringTopic("name").Publish();
+    auto version = dev->GetStringTopic("version").Publish();
+    auto protocol = dev->GetIntegerTopic("protocol").Publish();
+    auto beat = dev->GetIntegerTopic("heartbeat").Publish();
+    auto cameras = dev->GetStringArrayTopic("cameras").Publish();
+    auto warnings = dev->GetStringArrayTopic("warnings").Publish();
+    name.Set("orion-left");
+    version.Set("9.9");
+    protocol.Set(kProtocolVersion);
+    cameras.Set(std::vector<std::string>{"front", "rear"});
+    int64_t beats = 0;
+    auto live = [&](double seconds) {
+      for (int i = 0; i <= int(seconds); ++i) {
+        beat.Set(++beats);
+        run(0.75);
+      }
+    };
+    uint32_t seq = 0;
+    auto frame = [&](uint8_t flags, int64_t ageUs = 0) {
+      const int64_t t = ntc::Now() - ageUs;
+      obs.Set(Build(1, flags, ++seq, t), t);
+    };
+    const uint8_t good = P::kFlagTimeSynced | P::kFlagPoseValid | P::kFlagCalibrated;
+
+    // "connected" alone is not enough: the coprocessor may have lost power since.
+    connected.Set(true);
+    CHECK(!front.IsConnected());
+    frame(good, 700'000);
+    CHECK(!front.IsConnected());
+    live(2);
+    CHECK(Has(alerts.GetErrors(), "'front' is not delivering frames"));
+    CHECK(alerts.GetErrors().size() == 1);
+    frame(good);
+    CHECK(front.IsConnected() && front.IsTimeSynced());
+    alerts.Update(now += 250'000);
+    CHECK(alerts.GetErrors().empty());
+    // A slow camera on purpose: three frame times.
+    front.SetFpsLimit(2);
+    std::this_thread::sleep_for(600ms);
+    CHECK(front.IsConnected());
+    front.SetFpsLimit(0);
+    CHECK(!front.IsConnected());
+    // Not synchronised: the age is unknown, but new frames are seen to arrive.
+    connected.Set(true);
+    obs.Set(Build(1, P::kFlagPoseValid, ++seq, 5), ntc::Now());
+    CHECK(front.IsConnected() && !front.IsTimeSynced());
+    std::this_thread::sleep_for(600ms);
+    CHECK(!front.IsConnected());
+    obs.Set(Build(1, P::kFlagPoseValid, ++seq, 5), ntc::Now());
+    CHECK(front.IsConnected());
+    connected.Set(false);
+    CHECK(!front.IsConnected());
+    connected.Set(true);
+
+    // Frames skipped on request are not dropped ones, frames missing otherwise are.
+    front.ReadAll();
+    const auto dropped = front.GetDroppedFrames();
+    auto limit = inst.GetDoubleTopic("/orion/front/fps_limit").Subscribe(-1);
+    auto enabled = inst.GetBooleanTopic("/orion/front/enabled").Subscribe(true);
+    front.SetFpsLimit(20);
+    CHECK(limit.Get() == 20);
+    seq += 5;
+    frame(good);
+    front.ReadAll();
+    CHECK(front.GetDroppedFrames() == dropped);
+    front.SetFpsLimit(-3);
+    CHECK(limit.Get() == 0 && front.GetFpsLimit() == 0);
+    std::this_thread::sleep_for(510ms);
+    seq += 5;
+    frame(good);
+    front.ReadAll();
+    CHECK(front.GetDroppedFrames() == dropped + 5);
+
+    // Paused by robot code: not connected, and not an error.
+    front.SetEnabled(false);
+    CHECK(!enabled.Get() && !front.IsConnected());
+    live(3);
+    CHECK(alerts.GetErrors().empty());
+    front.SetEnabled(true);
+    CHECK(enabled.Get());
+
+    // The coprocessor's own warnings, a wrong name, the wrong version.
+    warnings.Set(std::vector<std::string>{"front: not calibrated"});
+    alerts.AddCamera(typo);
+    live(2);
+    CHECK(Has(alerts.GetWarnings(), "orion-left: front: not calibrated"));
+    CHECK(Has(alerts.GetErrors(), "No camera is named 'frnt' (found: front, rear)"));
+    CHECK(alerts.GetDevices().size() == 1 && alerts.GetDevices()[0].id == "aabbcc");
+    protocol.Set(kProtocolVersion + 1);
+    live(2);
+    CHECK(Has(alerts.GetErrors(), "update the library"));
+    protocol.Set(0);
+    live(2);
+    CHECK(Has(alerts.GetErrors(), "update the coprocessor"));
+    // A warning with a counter in it is one lasting problem, not a new one every second.
+    for (int i = 1; i <= 5; ++i) {
+      warnings.Set(std::vector<std::string>{"front: corrupt frames received (" + std::to_string(i * 37) + " total)"});
+      live(0);
+      if (i > 2) CHECK(Has(alerts.GetWarnings(), "(" + std::to_string(i * 37) + " total)"));
+    }
+    // No time sync for longer than it normally takes.
+    for (int i = 0; i < 8; ++i) {
+      obs.Set(Build(1, P::kFlagPoseValid, ++seq, 5), ntc::Now());
+      live(0);
+    }
+    CHECK(Has(alerts.GetWarnings(), "'front': clock not synchronised"));
+    // It loses power: everything about it goes, one clear message stays.
+    std::this_thread::sleep_for(510ms);
+    run(6);
+    CHECK(alerts.GetDevices().empty() && alerts.GetWarnings().empty());
+    CHECK(alerts.GetErrors().size() == 1 && Has(alerts.GetErrors(), "No Orion coprocessor"));
+  }
+  ntc::NetworkTableInstance::Destroy(inst);
+
+  // The simulator describes itself like a coprocessor: no alerts, but a typo is found.
+  inst = ntc::NetworkTableInstance::Create();
+  {
+    OrionCamera front{inst, "front"}, typo{inst, "frnt"};
+    OrionAlerts alerts{inst, {&front, &typo}};
+    OrionVisionSim sim{inst};
+    sim.AddCamera("front", simtest::Front());
+    const int64_t t0 = ntc::Now();
+    for (int i = 0; i <= 150; ++i) {
+      sim.Update(simtest::Robot(12, 0.4, 0), t0 + i * 20'000);
+      alerts.Update(t0 + i * 20'000);
+    }
+    CHECK(alerts.GetErrors().size() == 1 && Has(alerts.GetErrors(), "No camera is named 'frnt' (found: front)"));
+    CHECK(alerts.GetWarnings().empty());
+  }
+  ntc::NetworkTableInstance::Destroy(inst);
+}
+
+// The field layout robot code uses, as the coprocessor compares it.
+static void TestFieldLayout() {
+  struct Tag {
+    int ID;
+    geo::Pose3d pose;
+  };
+  struct Layout {
+    std::vector<Tag> tags;
+    const std::vector<Tag>& GetTags() const { return tags; }
+    un::meter_t GetFieldLength() const { return un::meter_t{16.5}; }
+    un::meter_t GetFieldWidth() const { return un::meter_t{8.0}; }
+  };
+  auto inst = ntc::NetworkTableInstance::Create();
+  {
+    OrionRobotState state{inst, -1};
+    auto sub = inst.GetDoubleArrayTopic("/orion/robot/field_layout").Subscribe({});
+    state.SetFieldLayout(Layout{{{7, geo::Pose3d{geo::Translation3d{un::meter_t{1}, un::meter_t{2}, un::meter_t{3}},
+                                                 geo::Rotation3d{un::radian_t{0}, un::radian_t{0}, un::radian_t{std::numbers::pi}}}}}});
+    const auto v = sub.Get();
+    CHECK(v.size() == 10);
+    if (v.size() == 10) {
+      CHECK(v[0] == 16.5 && v[1] == 8.0 && v[2] == 7 && v[3] == 1 && v[4] == 2 && v[5] == 3);
+      NEAR(v[6], 0, 1e-9);
+      NEAR(std::abs(v[9]), 1, 1e-9);
+    }
+  }
+  ntc::NetworkTableInstance::Destroy(inst);
+}
+
 int main(int argc, char** argv) {
   // The golden vectors live in docs/testdata; this file is <root>/robotlib/tests/test_robotlib.cpp.
   if (argc > 1) {
@@ -1382,6 +1582,9 @@ int main(int argc, char** argv) {
   TestObjectsNetworkTables();
   simtest::RunOffline();
   TestSimNetworkTables();
+  TestProtocolVersion();
+  TestFieldLayout();
+  TestReliability();
   TestMatchLabel();
   TestDriverStation();
   std::printf(g_failures ? "%d FAILURES\n" : "robotlib: all tests passed\n", g_failures);

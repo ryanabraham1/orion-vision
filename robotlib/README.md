@@ -62,6 +62,29 @@ class Vision {
   FPGA timestamp exist; explicit timestamps must not go backwards (NetworkTables drops an older
   value).
 
+* `cam.IsConnected()` is true only while frames arrive: it also turns false when the coprocessor loses
+  power or its network cable, which NetworkTables does not report.
+* `cam.SetFpsLimit(20)` and `cam.SetEnabled(false)` let robot code slow down or pause a camera, for example to
+  give the camera that matters right now more of the coprocessor. Frames skipped this way do not count
+  as dropped. Every camera is enabled and unlimited until robot code says otherwise.
+* `m_state.SetFieldLayout(layout)`, once at start-up, publishes the `AprilTagFieldLayout` robot code uses. A
+  coprocessor with another layout selected warns about it. The layout is only compared, never used.
+
+## Alerts for the drivers
+
+```cpp
+orion::OrionAlerts m_alerts{{&m_front, &m_rear}};   // the cameras must outlive it
+
+void Robot::RobotPeriodic() { m_alerts.Update(); }
+```
+
+Publishes `/SmartDashboard/Orion` in the format of WPILib's Alerts, which dashboards with an "Alerts"
+widget show. Errors: no coprocessor connected, a camera without frames, a camera name no coprocessor has (with the
+names that exist), a coprocessor that does not match this library. Warnings: no time sync, and everything the
+coprocessors themselves warn about, such as a missing calibration, two coprocessors with the same camera name or
+another field layout. A problem has to last a second before it shows. A camera paused with `SetEnabled(false)`
+is not an error. `GetErrors()`, `GetWarnings()` and `GetDevices()` give the same to robot code.
+
 ## Simulation
 
 `orion::OrionVisionSim` simulates the coprocessors in robot simulation, like PhotonVision's

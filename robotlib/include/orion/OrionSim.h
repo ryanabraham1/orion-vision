@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "orion/ObservationPacket.h"
+#include "orion/OrionVersion.h"
 #include "orion/WpilibCompat.h"
 
 namespace orion {
@@ -1208,6 +1209,16 @@ class OrionVisionSim {
                          .Subscribe({}, {.pollStorage = 100, .sendAll = true, .keepDuplicates = true});
       m_activePub = inst->GetBooleanTopic("/orion/sim/active").Publish();
       m_activePub.Set(true);
+      // Describes itself like a coprocessor, so OrionAlerts works in simulation.
+      auto device = inst->GetTable("orion/devices/sim");
+      m_deviceNamePub = device->GetStringTopic("name").Publish();
+      m_deviceVersionPub = device->GetStringTopic("version").Publish();
+      m_deviceProtocolPub = device->GetIntegerTopic("protocol").Publish();
+      m_deviceHeartbeatPub = device->GetIntegerTopic("heartbeat").Publish();
+      m_deviceCamerasPub = device->GetStringArrayTopic("cameras").Publish();
+      m_deviceNamePub.Set("simulation");
+      m_deviceVersionPub.Set("simulation");
+      m_deviceProtocolPub.Set(kProtocolVersion);
     }
   }
   ~OrionVisionSim() {
@@ -1292,6 +1303,13 @@ class OrionVisionSim {
     for (auto& [name, cam] : m_cameras)
       cam->Step(nowMicros, poseAt, headingAt, m_tags, m_fieldLengthM, m_fieldWidthM, m_timeSynced,
                 m_syncErrorStdUs, m_tagSizeM);
+    if (m_inst && (m_heartbeat == 0 || nowMicros - m_heartbeatUs >= 1'000'000)) {
+      m_heartbeatUs = nowMicros;
+      std::vector<std::string> names;
+      for (const auto& [name, cam] : m_cameras) names.push_back(name);
+      m_deviceCamerasPub.Set(names);
+      m_deviceHeartbeatPub.Set(++m_heartbeat);
+    }
   }
   /// Forgets the pose history (call after teleporting the simulated robot).
   void ResetPoseHistory() { m_poses.clear(); }
@@ -1357,6 +1375,10 @@ class OrionVisionSim {
   std::deque<Heading> m_headings;
   ntc::DoubleArraySubscriber m_headingSub;
   ntc::BooleanPublisher m_activePub;
+  ntc::StringPublisher m_deviceNamePub, m_deviceVersionPub;
+  ntc::IntegerPublisher m_deviceProtocolPub, m_deviceHeartbeatPub;
+  ntc::StringArrayPublisher m_deviceCamerasPub;
+  int64_t m_heartbeat = 0, m_heartbeatUs = 0;
 };
 
 }  // namespace orion

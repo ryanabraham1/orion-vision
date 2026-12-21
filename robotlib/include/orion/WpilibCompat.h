@@ -32,6 +32,8 @@ enum class MatchType { kNone, kPractice, kQualification, kElimination };
 #include <wpi/nt/DoubleArrayTopic.hpp>
 #include <wpi/nt/DoubleTopic.hpp>
 #include <wpi/nt/IntegerArrayTopic.hpp>
+#include <wpi/nt/IntegerTopic.hpp>
+#include <wpi/nt/MultiSubscriber.hpp>
 #include <wpi/nt/NetworkTable.hpp>
 #include <wpi/nt/NetworkTableInstance.hpp>
 #include <wpi/nt/RawTopic.hpp>
@@ -99,6 +101,8 @@ inline std::string GetEventName() { return ::wpi::MatchState::GetEventName(); }
 #include <networktables/DoubleArrayTopic.h>
 #include <networktables/DoubleTopic.h>
 #include <networktables/IntegerArrayTopic.h>
+#include <networktables/IntegerTopic.h>
+#include <networktables/MultiSubscriber.h>
 #include <networktables/NetworkTable.h>
 #include <networktables/NetworkTableInstance.h>
 #include <networktables/RawTopic.h>

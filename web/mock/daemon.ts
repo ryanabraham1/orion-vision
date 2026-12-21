@@ -33,6 +33,8 @@ import type {
   ServerEvent,
   Settings,
   Status,
+  NetworkAddress,
+  UpdateStatus,
   VideoMode,
 } from '../src/api/types';
 import { parseModelFileName } from '../src/lib/models';
@@ -269,6 +271,19 @@ export class MockDaemon {
   streams: MockStream[] = [];
   private streamSeq = 1;
   restarts = 0;
+  version = '0.9.2';
+  /** Status.warnings and Status.otherDevices. */
+  warnings: string[] = [];
+  otherDevices: NonNullable<Status['otherDevices']> = [];
+  update: UpdateStatus = { supported: true, reason: null, version: '0.9.2', state: 'idle', from: null, to: null, message: '', finishedAt: null };
+  /** How the next installed update ends (3 s after it starts, with the daemon down in between). */
+  updateResult: 'succeeded' | 'rolled_back' = 'succeeded';
+  private updateDoneAt = 0;
+  address: NetworkAddress = { supported: true, reason: null, mode: 'dhcp', team: null, host: null };
+  /** What robot code asked for, by nickname (/orion/<camera>/enabled and fps_limit). */
+  robotPaused: string[] = [];
+  robotFpsLimit: Record<string, number> = {};
+  private focusSeq = 0;
   /** Requests received, for assertions. */
   calls: { method: string; path: string; body?: unknown; /** The query string, without the `?`. */ query?: string }[] = [];
   /** Inject failures: path substring -> response (first match, consumed when `once`). */
@@ -504,6 +519,8 @@ export class MockDaemon {
       latencyMs: live ? { exposure: 0.4, transfer: 15.5 + jitter(2), decode: 2.9 + turboExtra + jitter(3), detect: detect + jitter(4), pose: 0.15, publish: 0.05, total: 21.4 + turboExtra - (2.4 - detect) + jitter(5) } : { exposure: 0, transfer: 0, decode: 0, detect: 0, pose: 0, publish: 0, total: 0 },
       latencyP99Ms: live ? 23.8 : 0,
       warnings: [],
+      pausedByRobot: this.robotPaused.includes(c.config.nickname),
+      fpsLimit: this.robotFpsLimit[c.config.nickname] ?? null,
       counters: { framesCaptured: Math.floor(this.now / 16), framesProcessed: Math.floor(this.now / 16), corruptFrames: 0, badTimestamps: 0, reconnects: 0, stalls: 0, published: Math.floor(this.now / 16) },
       decoder: c.config.jpegDecoder === 'turbo' ? 'libjpeg-turbo' : 'parallel (2 threads)',
       ...(tracking ? { tracking } : {}),
@@ -649,10 +666,23 @@ export class MockDaemon {
     return { id: c.id, status: this.camStatus(c), config, configured: c.configured, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
   }
 
+  private updateJson(): UpdateStatus {
+    if (this.update.state === 'installing' && this.now >= this.updateDoneAt) {
+      const good = this.updateResult === 'succeeded';
+      if (good) this.version = this.update.to!;
+      this.update = { ...this.update, state: this.updateResult, message: good ? '' : 'it did not start', finishedAt: '2026-01-01T12:00:00Z' };
+    }
+    return { ...this.update, version: this.version };
+  }
+
   statusJson(): Status {
+    this.updateJson();
     const used = this.recording.active ? 1 : 0;
     return {
-      version: '0.9.2',
+      version: this.version,
+      warnings: this.warnings,
+      device: { id: 'c0742bfe1a02', name: this.settings.hostname },
+      otherDevices: this.otherDevices,
       gitSha: '3f9c1a7d2e',
       hostname: this.settings.hostname,
       uptimeS: this.now / 1000 + 5025,
@@ -1087,6 +1117,43 @@ export class MockDaemon {
       if (!this.root) return err(403, 'forbidden', 'reboot not permitted: oriond is not running as root');
       this.downUntil = this.now + 8000;
       return ok({ rebooting: true }, 202);
+    }
+    if (p === '/system/update') {
+      if (m === 'GET') return ok(this.updateJson());
+      if (m === 'DELETE') {
+        if (this.update.state !== 'installing') this.update = { ...this.update, state: 'idle', from: null, to: null, message: '', finishedAt: null };
+        return ok(this.updateJson());
+      }
+      if (m === 'POST') {
+        const raw = req.rawBody ?? new Uint8Array();
+        if (raw[0] !== 0x1f || raw[1] !== 0x8b) return err(400, 'invalid', 'not a release archive (expected orion-vision-<version>-linux-arm64.tar.gz)');
+        this.update = { ...this.update, state: 'installing', from: this.version, to: 'v1.0.0', message: '', finishedAt: null };
+        this.updateDoneAt = this.now + 3000;
+        this.downUntil = this.updateDoneAt;
+        return ok(this.updateJson(), 202);
+      }
+    }
+    if (p === '/system/address') {
+      if (m === 'GET') return ok(this.address);
+      if (m === 'PUT') {
+        const team = this.settings.teamNumber;
+        if (body.mode === 'dhcp') {
+          this.address = { ...this.address, mode: 'dhcp', team: null, host: null };
+          return ok({ address: null }, 202);
+        }
+        if (body.mode !== 'static') return err(400, 'invalid', 'mode must be dhcp or static');
+        if (team == null) return err(400, 'invalid', 'set the team number first');
+        const host = Number(body.host ?? 11);
+        if (host < 6 || host > 19) return err(400, 'invalid', 'orion-set-ip: --host must be 6..19');
+        this.address = { ...this.address, mode: 'static', team, host };
+        return ok({ address: `10.${Math.floor(team / 100)}.${team % 100}.${host}` }, 202);
+      }
+    }
+    if (m === 'GET' && p === '/system/logs.zip') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: 'orion-logs.zip' } };
+    if ((r = p.match(/^\/cameras\/([^/]+)\/focus$/)) && m === 'GET') {
+      const c = this.cam(decodeURIComponent(r[1]!));
+      if (!c || !c.config.enabled) return err(404, 'not_found', 'unknown or unconfigured camera');
+      return ok({ seq: ++this.focusSeq, sharpness: 24 + 6 * Math.sin(this.focusSeq / 8) });
     }
     if (m === 'GET' && p === '/system/export') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: 'orion-config.zip' } };
     if (m === 'POST' && p === '/system/import') return req.rawBody && req.rawBody.length > 0 ? ok({ imported: true, calibrations: 2, fields: 0 }) : err(400, 'bad_zip', 'not a valid zip: empty body');

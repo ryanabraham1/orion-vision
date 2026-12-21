@@ -207,9 +207,9 @@ c_netplan() {
     out="$(cat "$R$d"/run/systemd/network/*.network)"
     echo "$out" | grep -q 'LinkLocalAddressing=ipv4' || { echo "$mode: no IPv4 link-local fallback"; return 1; }
     if [ "$mode" = dhcp ]; then echo "$out" | grep -q 'DHCP=ipv4' || { echo "dhcp: DHCP=ipv4 missing"; return 1; }
-    else echo "$out" | grep -q 'Address=10.12.34.11/24' && echo "$out" | grep -q 'Gateway=10.12.34.1' || { echo "static: wrong address/gateway"; return 1; }; fi
+    else echo "$out" | grep -q 'Address=10.12.34.11/24' && echo "$out" | grep -q 'Gateway=10.12.34.4' || { echo "static: wrong address/gateway"; return 1; }; fi
   done
-  echo "default = DHCP + IPv4 link-local; 'orion-set-ip 1234' = 10.12.34.11/24 via 10.12.34.1 (netplan generate ok)"
+  echo "default = DHCP + IPv4 link-local; 'orion-set-ip 1234' = 10.12.34.11/24 via 10.12.34.4 (netplan generate ok)"
 }
 check "netplan generate: DHCP and team-1234 static" c_netplan
 for m in dhcp 1234; do echo "  networkd config generated for '$m':"; sed 's/^/    | /' "$R"/tmp/np-$m/run/systemd/network/*.network; done

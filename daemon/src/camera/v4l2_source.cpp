@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <mutex>
 
+#include "camera/quirks.h"
 #include "camera/v4l2_device.h"
 #include "camera/v4l2_logic.h"
 #include "core/log.h"
@@ -34,7 +35,8 @@ class V4l2Source final : public FrameSource {
       dev_.close();
       return false;
     }
-    auto formats = dev_.enum_formats();
+    usb_id_ = v4l2::usb_id_of(path_);
+    auto formats = enum_formats_locked(dev_);
     formats_ = formats;
     v4l2::FormatCandidate chosen{};
     double fps = want.fps;
@@ -106,7 +108,7 @@ class V4l2Source final : public FrameSource {
     if (!dev_.is_open()) {
       v4l2::Device d;
       std::string err;
-      if (d.open(path_, err)) formats_ = d.enum_formats();
+      if (d.open(path_, err)) formats_ = enum_formats_locked(d);
     }
     std::vector<VideoMode> out;
     for (const auto& f : formats_) {
@@ -155,7 +157,8 @@ class V4l2Source final : public FrameSource {
       std::string err;
       if (d.open(path_, err)) d.query_caps(card_, driver_, bus_, err);
     }
-    return {card_, path_, driver_, bus_};
+    if (usb_id_.empty()) usb_id_ = v4l2::usb_id_of(path_);
+    return {card_, path_, driver_, bus_, usb_id_};
   }
 
   GrabStatus grab(SourceFrame& f, int timeout_ms, std::string& err) override {
@@ -259,6 +262,12 @@ class V4l2Source final : public FrameSource {
     if (dev_.is_open() && open_ && dev_.queue(index, err)) queued_.fetch_add(1);
   }
 
+  std::vector<v4l2::FormatCandidate> enum_formats_locked(v4l2::Device& d) {
+    auto formats = d.enum_formats();
+    if (const auto* q = v4l2::find_quirk(usb_id_, card_)) v4l2::apply_quirk(*q, formats);
+    return formats;
+  }
+
   void refresh_exposure_locked() {
     auto_exposure_ = false;
     for (const auto& c : controls_) {
@@ -314,7 +323,7 @@ class V4l2Source final : public FrameSource {
   v4l2_pix_format fmt_{};
   PixelFormat format_ = PixelFormat::Unknown;
   VideoMode mode_;
-  std::string card_, driver_, bus_;
+  std::string card_, driver_, bus_, usb_id_;
   std::atomic<bool> open_{false};
   std::atomic<int> queued_{0};
   std::atomic<int> outstanding_{0};

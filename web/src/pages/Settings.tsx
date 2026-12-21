@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, errorMessage, urls } from '../api/client';
-import type { FieldLayout, FieldModeSetting, LogLevel, LogLine, NetworkInterface, NetworkSettings, NtCandidate, Settings, Status as StatusT } from '../api/types';
+import type { FieldLayout, FieldModeSetting, LogLevel, NetworkInterface, NetworkSettings, NtCandidate, Settings, Status as StatusT } from '../api/types';
 import { fmtUptime } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { useLive, useLiveStore } from '../state/context';
@@ -14,6 +14,7 @@ import { Button, Card, Disclosure, ErrorNotice, InlineError, Kv, LinkButton, Loa
 import { useHashTab } from '../lib/route';
 import { useToast } from '../ui/Toasts';
 import { ModelsTab } from '../ui/ModelsCard';
+import { AddressCard, SoftwareUpdateCard } from '../ui/DeviceCards';
 import { TimeSyncRows } from './Overview';
 
 /** WPILib's 10.TE.AM.2 for a team number: no leading zeros (254 -> 10.2.54.2, 5 -> 10.0.5.2). */
@@ -296,10 +297,6 @@ function LogViewer() {
   useEffect(() => {
     if (follow && boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
   }, [shown, follow]);
-  const [download, dl] = useAction(async () => {
-    const r = await api.logs(2000);
-    saveText(r.lines, 'orion-logs.txt');
-  });
   return (
     <Card title="Logs" stack live>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', alignItems: 'flex-end' }}>
@@ -316,12 +313,12 @@ function LogViewer() {
           Follow new lines
         </label>
         <div style={{ marginLeft: 'auto' }}>
-          <Button onClick={() => download()} busy={dl.pending} needsDaemon>
+          <LinkButton href={urls.logs()} download="orion-logs.zip" needsDaemon>
             Download logs
-          </Button>
+          </LinkButton>
         </div>
       </div>
-      <InlineError error={dl.error} />
+      <div className="small muted">The download also holds older log files, the system log and the current settings: attach it when you ask for help.</div>
       {initial.error && logs.length === 0 ? (
         <ErrorNotice error={initial.error} title="Cannot load the log" onRetry={initial.reload} />
       ) : (
@@ -343,18 +340,6 @@ function LogViewer() {
       )}
     </Card>
   );
-}
-
-function saveText(lines: LogLine[], name: string) {
-  const text = lines.map((l) => `${new Date(l.tsMs).toISOString()} ${l.level.toUpperCase().padEnd(5)} ${l.msg}`).join('\n') + '\n';
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 // ---------- page ----------
@@ -607,6 +592,7 @@ export default function SettingsPage() {
                 <Card title="Device" stack>
                   <TextField label="Device name" autoComplete="off" spellCheck={false} value={form.hostname} error={errors.hostname} hint="Used as the host name on the network." onChange={(e) => setForm({ ...form, hostname: e.target.value })} />
                 </Card>
+                <AddressCard team={base?.teamNumber ?? null} />
                 <Card title="Settings and backup">
                   <div className="row-item">
                     <div className="grow">
@@ -645,6 +631,7 @@ export default function SettingsPage() {
                 </Card>
               </div>
               <div className="stack-24">
+                <SoftwareUpdateCard active={tab === 'device'} />
                 <Card title="Restart">
                   <div className="row-item">
                     <div className="grow">
@@ -679,6 +666,11 @@ export default function SettingsPage() {
                   </Kv>
                   <Kv k="Dashboard address">{window.location.host || '—'}</Kv>
                   {status && <NetworkRows status={status} />}
+                  {status?.otherDevices?.map((o) => (
+                    <Kv key={o.id} k={`Coprocessor ${o.name || o.id}`} ui>
+                      {o.version}, {o.cameras.length ? `cameras ${o.cameras.join(', ')}` : 'no cameras'}
+                    </Kv>
+                  ))}
                 </Card>
               </div>
               <div className="stack-24">
