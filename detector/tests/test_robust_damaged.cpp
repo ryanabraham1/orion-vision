@@ -120,15 +120,20 @@ bool on_gt(const std::vector<synth::TagGT>& gt, const Detection& d, int* gi = nu
 }  // namespace
 
 int main(int argc, char** argv) {
+  // --pattern-fit (first argument): the fast backend with DetectorConfig::pattern_fit.
+  const bool pattern_fit = argc > 1 && std::strcmp(argv[1], "--pattern-fit") == 0;
+  if (pattern_fit) --argc, ++argv;
   const uint64_t seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 77001;
   const int per_type = argc > 2 ? std::atoi(argv[2]) : scaled(60, 4);
   const double time_bound_ms = 400.0 * time_factor();
   DetectorConfig fc;
   fc.backend = DetectorBackend::Fast;
   fc.threads = 2;
+  fc.pattern_fit = pattern_fit;
   DetectorConfig rc = fc;
   rc.backend = DetectorBackend::Reference;
   rc.threads = 1;
+  rc.pattern_fit = false;
   Detector fast(fc), ref(rc);
   std::vector<Detection> fd, rd;
   SceneParams sp;
@@ -177,7 +182,8 @@ int main(int argc, char** argv) {
       for (const auto& d : rd)
         if (on_gt(sc.gt, d)) ++n_ref;
       if (orion::test::failures() != before)
-        std::fprintf(stderr, "  reproduce: test_robust_damaged %llu (type %s) frame dumped to %s\n", (unsigned long long)s,
+        std::fprintf(stderr, "  reproduce: test_robust_damaged %s%llu (type %s) frame dumped to %s\n",
+                     pattern_fit ? "--pattern-fit " : "", (unsigned long long)s,
                      T.name, dump(img, T.name, s, i).c_str());
     }
     std::printf("%-20s frames %3d  gt tags %4d  found: fast %4d  reference %4d  capped frames %d\n", T.name, per_type,

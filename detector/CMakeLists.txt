@@ -143,6 +143,7 @@ if(ORION_DETECTOR_FAST)
     src/fast/refine_decode.cpp
     src/fast/subpixel.cpp
     src/fast/pattern_fit.cpp
+    src/fast/blur_fit.cpp
     src/fast/dark_quads.cpp
     src/fast/thread_pool.cpp
     src/fast/kernels_scalar.cpp)

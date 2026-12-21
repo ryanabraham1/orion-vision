@@ -29,7 +29,7 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 using namespace orion;
 using namespace orion::robust;
 
-int main() {
+int main(int argc, char** argv) {
   const char* env = std::getenv("ORION_SOAK_FRAMES");
   const long total = env ? std::atol(env) : static_cast<long>(scaled(100000, 2000));
   std::vector<synth::Gray8> pool;
@@ -60,6 +60,7 @@ int main() {
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
   cfg.threads = 2;
+  cfg.pattern_fit = argc > 1 && std::strcmp(argv[1], "--pattern-fit") == 0;
   Detector det(cfg);
   std::vector<std::vector<Detection>> first(pool.size());
   for (auto& v : first) v.reserve(64);

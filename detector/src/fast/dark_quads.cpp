@@ -193,10 +193,11 @@ bool straight_sides(const int16_t* left, const int16_t* right, int rows, const B
 }
 
 // Per-pixel threshold and validity of one tile row (each tile value repeated four times). Dark is
-// strictly below the rounded midpoint, hence the - 1. Kept to simple loops the compiler vectorises.
-void expand_threshold(const uint8_t* lo, const uint8_t* hi, int n, int contrast, uint8_t* thr, uint8_t* valid) {
+// strictly below lo + level / 8 of the contrast, hence the - 1. Kept to simple loops the compiler
+// vectorises.
+void expand_threshold(const uint8_t* lo, const uint8_t* hi, int n, int contrast, int level, uint8_t* thr, uint8_t* valid) {
   for (int i = 0; i < n; i++) {
-    const uint32_t cut = static_cast<uint32_t>((lo[i] + hi[i] + 1) / 2 - 1) & 0xffu;
+    const uint32_t cut = static_cast<uint32_t>((lo[i] * (8 - level) + hi[i] * level + 4) / 8 - 1) & 0xffu;
     const uint32_t c = cut * 0x01010101u;
     std::memcpy(thr + 4 * i, &c, 4);
   }
@@ -206,11 +207,25 @@ void expand_threshold(const uint8_t* lo, const uint8_t* hi, int n, int contrast,
   }
 }
 
+// Corners of a smeared fit; `fit.cov` still needs its calibration.
+bool set_smeared_corners(Detection& d, const PatternCorners& fit) {
+  double h[9];
+  if (!homography_from_corners(fit.corners, h)) return false;
+  std::memcpy(d.corners, fit.corners, sizeof d.corners);
+  std::memcpy(d.homography, h, sizeof h);
+  d.center[0] = h[2];
+  d.center[1] = h[5];
+  for (int k = 0; k < 4; ++k) set_pattern_corner_cov(d, k, fit.cov[k], fit.blur[k]);
+  fill_fallback_corner_cov(d, true, true);
+  return true;
+}
+
 }  // namespace
 
 // Dark mask of rows [32 s, 32 s + 32) of the window, its runs, and their regions within the strip. The threshold
-// is midway between the darkest and brightest pixel of the surrounding 3x3 tiles of 4x4 pixels.
-void DarkQuads::label_strip(const Img& im, const Kernels& k, int contrast, int s, Scratch& ws) {
+// is midway between the darkest and brightest pixel of the surrounding 3x3 tiles of 4x4 pixels; higher
+// in a smeared frame, where the black border, one cell wide, turns grey on two sides.
+void DarkQuads::label_strip(const Img& im, const Kernels& k, int s, Scratch& ws) {
   Strip& st = strips_[static_cast<size_t>(s)];
   st = Strip{};
   // Window in tiles, plus one more tile on each side where the image has it for the 3x3 extrema.
@@ -239,7 +254,7 @@ void DarkQuads::label_strip(const Img& im, const Kernels& k, int contrast, int s
       tile_row(t + 1);
       k.dilate3(ws.mn[0].data(), ws.mn[1].data(), ws.mn[2].data(), wide, ws.dmn.data(), false);
       k.dilate3(ws.mx[0].data(), ws.mx[1].data(), ws.mx[2].data(), wide, ws.dmx.data(), true);
-      expand_threshold(ws.dmn.data() + left, ws.dmx.data() + left, n, contrast, ws.thr.data(), ws.valid.data());
+      expand_threshold(ws.dmn.data() + left, ws.dmx.data() + left, n, frame_.contrast, frame_.smeared ? 5 : 4, ws.thr.data(), ws.valid.data());
     }
     k.classify(im.buf + static_cast<ptrdiff_t>(y) * im.stride + win_.x0, ws.thr.data(), ws.valid.data(), width,
                ws.wbits.data(), ws.bbits.data());
@@ -350,6 +365,23 @@ void DarkQuads::stitch(int nstrips) {
     }
 }
 
+// Last try at a quad whose code does not read: motion mixes neighbouring cells. The extra lookups are
+// paid for by requiring the image to match the drawn tag.
+bool DarkQuads::read_smeared(const Img& im, const Quad& q, Detection& d) const {
+  Detection r;
+  Quad quad = q;
+  auto dp = dp_;
+  dp.refine_edges = false;
+  dp.recover = dp.unsmear = true;
+  if (!refine_and_decode(im, *fam_, *table_, dp, quad, r)) return false;
+  to_opencv(r);
+  PatternCorners fit;
+  TagSmear smear;
+  if (!fit_smeared_tag(im, *fam_, r.id, r.homography, fit, smear) || smear.misfit > .05 || smear.agreement < .55) return false;
+  d = r;
+  return set_smeared_corners(d, fit);
+}
+
 // Fit and decode the quad with corner estimates p (clockwise on screen). `area` is its area.
 bool DarkQuads::fit_corners(const Img& im, const Point (&p)[4], double area, double min_side, Slot& slot) const {
   Detection& d = slot.d;
@@ -426,6 +458,7 @@ bool DarkQuads::fit_corners(const Img& im, const Point (&p)[4], double area, dou
   dp.recover = true;
   slot.quad = true;
   if (!refine_and_decode(im, *fam_, *table_, dp, q, d)) {
+    if (frame_.smeared && min_side > 14 && d.decision_margin >= 14 && read_smeared(im, q, d)) return true;
     if (min_side > 19 || area > 600 || d.decision_margin < 14) return false;
     bool ok = false;
     for (double shift : {-.13, .13, -.24}) {
@@ -457,6 +490,8 @@ bool DarkQuads::fit_corners(const Img& im, const Point (&p)[4], double area, dou
   bool fitted = false;
   if (min_side > 14) {
     double h[9];
+    TagSmear smear;
+    if (frame_.smeared && fit_smeared_tag(im, *fam_, d.id, d.homography, fit, smear)) return set_smeared_corners(d, fit);
     if (fit_tag_pattern(im, *fam_, d.id, d.homography, fit) && homography_from_corners(fit.corners, h)) {
       std::memcpy(d.corners, fit.corners, sizeof d.corners);
       std::memcpy(d.homography, h, sizeof h);
@@ -541,17 +576,39 @@ bool DarkQuads::try_region(const Img& im, const Region& b, int16_t* left, int16_
   return area >= 150 && min_side >= 9 && b.area <= 1.5 * area && b.area >= .3 * area && fit_corners(im, p, area, min_side, slot);
 }
 
-int DarkQuads::contrast_floor(const Img& im, int min_contrast) {
+DarkQuads::Frame DarkQuads::inspect(const Img& im, int min_contrast) {
+  Frame f;
   // Sensor noise: mean absolute difference of sparse neighbour pairs.
   int diff = 0, count = 0;
   for (int y = 0; y < im.h; y += 32)
     for (int x = 0; x + 1 < im.w; x += 40, count++) diff += std::min(20, std::abs(im.at(x, y) - im.at(x + 1, y)));
-  if (!count) return std::max(min_contrast, 18);
-  return std::max(min_contrast, std::clamp(static_cast<int>(5.2 * diff / count + 4), 18, 62));
+  f.contrast = std::max(min_contrast, count ? std::clamp(static_cast<int>(5.2 * diff / count + 4), 18, 62) : 18);
+  // Smear: the share of a strong edge's height taken by its steepest one-pixel step is about 1 / L
+  // after L pixels of motion. A sharp frame always has some edges above a half, in both directions.
+  constexpr int kSpan = 20, kBins = 32;
+  for (int axis = 0; axis < 2; axis++) {
+    const int len = axis ? im.h : im.w, lines = axis ? im.w : im.h;
+    const ptrdiff_t step = axis ? im.stride : 1, line = axis ? 1 : im.stride;
+    int strong = 0, sharp = 0;
+    for (int j = 16; j < lines; j += 32)
+      for (int i = (j / 32 & 1) * 16; i + kSpan <= len; i += 32) {
+        const uint8_t* p = im.buf + j * line + i * step;
+        int lo = p[0], hi = p[0], steepest = 0;
+        for (int k = 1; k < kSpan; k++) {
+          const int v = p[k * step];
+          lo = std::min(lo, v), hi = std::max(hi, v), steepest = std::max(steepest, std::abs(v - p[(k - 1) * step]));
+        }
+        if (hi - lo < 50) continue;
+        strong++;
+        sharp += kBins * steepest >= 15 * (hi - lo);
+      }
+    f.smeared |= strong >= 20 && sharp * 10 < strong;
+  }
+  return f;
 }
 
 void DarkQuads::run(const Img& im, const Roi& window, const FamilyInfo& fam, const DecodeTable& table, const DecodeParams& dp,
-                    int contrast, const Kernels& k, ThreadPool& pool, std::vector<Detection>& out,
+                    const Frame& frame, const Kernels& k, ThreadPool& pool, std::vector<Detection>& out,
                     std::vector<Detection>* unprovable, Stats& st) {
   using Clock = std::chrono::steady_clock;
   const auto us = [](Clock::time_point a) {
@@ -562,6 +619,7 @@ void DarkQuads::run(const Img& im, const Roi& window, const FamilyInfo& fam, con
   fam_ = &fam;
   table_ = &table;
   dp_ = dp;
+  frame_ = frame;
   end_x_ = im.w / 4 * 4;  // pixels past the last whole tile are not searched
   end_y_ = im.h / 4 * 4;
   win_ = {window.x0, window.y0, std::min(window.x1, end_x_), std::min(window.y1, end_y_)};
@@ -584,7 +642,7 @@ void DarkQuads::run(const Img& im, const Roi& window, const FamilyInfo& fam, con
     ws.wbits.reserve_discard(n / 64 + 2);
     ws.bbits.reserve_discard(n / 64 + 2);
   }
-  pool.run(nstrips, [&](int s, int worker) { label_strip(im, k, contrast, s, scratch_[static_cast<size_t>(worker)]); });
+  pool.run(nstrips, [&](int s, int worker) { label_strip(im, k, s, scratch_[static_cast<size_t>(worker)]); });
   stitch(nstrips);
   st.num_regions = static_cast<uint32_t>(cand_.size());
   st.segment_us = us(t0);

@@ -573,6 +573,20 @@ unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠
    quadrant disagrees (an occluder holding a corner), the fit is repeated from the other three and
    the better one kept. Tags under 14 px use a small affine fit; above 180 px §4 runs afterwards.
 
+5. **Smeared frames** (`blur_fit.cpp`). Under camera motion neighbouring cells run together; above
+   about one cell of travel the border itself turns grey. A full frame is classified once
+   (`DarkQuads::inspect`): it is smeared when, along either axis, fewer than 10 % of its strong
+   edges make 15/32 of their height within one pixel (sharp frames: 50 % or more). Every other frame
+   takes none of the code below, so its result and cost are unchanged. In a smeared frame:
+   - the dark threshold is at 5/8 of the local contrast instead of 1/2, which keeps grey borders;
+   - a code that does not read is un-mixed along one tag axis (a tridiagonal system per row or
+     column) and read again. The result counts only if the tag drawn from it matches the image;
+   - the decoded tag is drawn with a motion vector and a Gaussian spread, and homography, motion,
+     spread and shading (16 unknowns) are fitted to the pixels together. Used above 0.7 cells of
+     motion. Its covariance includes a term proportional to the motion, because real motion within
+     one exposure is not perfectly uniform.
+   Exact windows (§10) take the verdict from the whole current frame, so they still match a full run.
+
 **Margin.** Candidates have already passed an outline test, so weaker decodes are still reliable:
 `min_decision_margin` is scaled by 1/3 (30 keeps margins ≥ 10). Margins 10 / 15 / 20 / 30 gave
 3515 / 3505 / 3465 / 3348 tags on a 1500-frame set, all without a false positive.
@@ -580,10 +594,13 @@ unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠
 **Exact windows.** Thresholds read the real neighbouring tiles and all fits use full-frame
 coordinates, so a region that does not touch the window border gives the full frame's bits. Tracking
 (§10) works unchanged; `test_tracking --pattern-fit` runs that whole suite on this path.
+The daemon still scans every frame in full while this detector runs, because tracking no longer pays:
+on simulated drives (1280x800, two threads) a full scan averages 0.34-0.82 ms and a tracked frame
+0.39-1.07 ms, and tracking finds 82.7 % of the tags instead of 86.0 % since new ones appear later.
 
 **Covariance.** The propagated covariance of the fit, plus a term along the tag axes for edge spread
 beyond that of a sharp edge; without it defocused and motion-blurred tags were claimed twice too
-precise. Motion blur remains the weakest scenario (heavy tail).
+precise. Smeared tags carry the extra term of step 5.
 
 **Accuracy** (the gate set of §5; 8317 tags, 0 false positives and 0 wrong ids on all paths):
 

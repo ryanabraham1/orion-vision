@@ -101,7 +101,7 @@ class FastBackend final : public Backend {
   void detect(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
               DetectorTimings& t) override {
     if (num_rois == 0) {
-      set_contrast(img);
+      inspect_frame(img);
       run(img, 0, 0, img.width, img.height, out, t, nullptr);
       return;
     }
@@ -145,7 +145,7 @@ class FastBackend final : public Backend {
 
   void detect_exact(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
                     std::vector<Detection>& unprovable, DetectorTimings& t) override {
-    set_contrast(img);
+    inspect_frame(img);
     DetectorTimings acc{};
     for (size_t i = 0; i < num_rois; ++i) {
       // Outwards to the 4-px tile grid so every full tile of the window is a full-frame tile.
@@ -174,8 +174,8 @@ class FastBackend final : public Backend {
 
  private:
   // Pattern fit: from the full frame, so that windows and full frames agree.
-  void set_contrast(const ImageU8& img) {
-    if (pattern_fit_) contrast_ = DarkQuads::contrast_floor({img.data, img.width, img.height, img.stride}, min_wb_diff_);
+  void inspect_frame(const ImageU8& img) {
+    if (pattern_fit_) frame_ = DarkQuads::inspect({img.data, img.width, img.height, img.stride}, min_wb_diff_);
   }
 
   // Exact window mode: is the cluster with this key provably identical to its full-frame
@@ -315,7 +315,7 @@ class FastBackend final : public Backend {
     if (pattern_fit_) {
       const Img G{img.data, img.width, img.height, img.stride};
       DarkQuads::Stats st;
-      dark_.run(G, {ox, oy, ox + width, oy + height}, *fam_, table_, dp_, contrast_,
+      dark_.run(G, {ox, oy, ox + width, oy + height}, *fam_, table_, dp_, frame_,
                 *kernels_, pool_, out, unprov, st);
       t.segment_us = st.segment_us;
       t.decode_us = st.decode_us;
@@ -601,7 +601,7 @@ class FastBackend final : public Backend {
   Buf<uint8_t> dec_, blur_, line_;
   std::vector<Detection> tmp_, unprov_;
   bool pattern_fit_ = false;
-  int contrast_ = 0;
+  DarkQuads::Frame frame_;
   DarkQuads dark_;
   Vec<uint8_t> prov_;
 };

@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "fast/fast_internal.h"
+#include "fast/linear_solve.h"
 
 namespace orion::detail::fast {
 namespace {
@@ -36,26 +37,6 @@ constexpr double kCornerX[4] = {-1, 1, 1, -1}, kCornerY[4] = {1, 1, -1, -1};
 inline void cubic_terms(double x, double y, double* t) {
   t[0] = 1, t[1] = x, t[2] = y, t[3] = x * x, t[4] = x * y, t[5] = y * y;
   t[6] = t[3] * x, t[7] = t[3] * y, t[8] = x * t[5], t[9] = t[5] * y;
-}
-
-// Solve the N x N SPD system in A (upper triangle; column N = right-hand side) into q.
-template <int N>
-bool solve(double (&A)[N][N + 1], double* q) {
-  for (int j = 0; j < N; j++) {
-    const double pivot = A[j][j];
-    if (!(pivot > 1e-9)) return false;
-    const double inv = 1 / pivot;
-    for (int m = j + 1; m < N; m++) {
-      const double f = A[j][m] * inv;
-      for (int k = m; k <= N; k++) A[m][k] -= f * A[j][k];
-    }
-  }
-  for (int j = N - 1; j >= 0; j--) {
-    double s = A[j][N];
-    for (int k = j + 1; k < N; k++) s -= A[j][k] * q[k];
-    q[j] = s / A[j][j];
-  }
-  return true;
 }
 
 // Boundaries crossed by one tag axis. shift is in tag units, px converts it to pixels of
