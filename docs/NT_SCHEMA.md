@@ -182,7 +182,7 @@ redo it with its own geometry. The field position is `robotPose ∘ (rx, ry, rz)
 | `/orion/<cam>/tag_poses` | `struct:Pose3d[]` | field poses of seen tags from the layout, for AdvantageScope |
 | `/orion/<cam>/fps` | `double` | 5 Hz |
 | `/orion/<cam>/latency_ms` | `double` | capture → publish, 5 Hz |
-| `/orion/<cam>/connected` | `boolean` | |
+| `/orion/<cam>/connected` | `boolean` | false when the camera delivers no frames, is disabled or renamed, or oriond stops. It cannot turn false when the coprocessor loses power: also check the age of `observation` (`OrionCamera::IsConnected()` does) |
 | `/orion/<cam>/tracking_mode` | `string` | every processed frame: `"full"`, `"tracked"` or `"fallback_full"` (temporal tag tracking; see `docs/API.md` `TrackingStatus`) |
 | `/orion/<cam>/object_classes` | `string[]` | retained; labels of the active object-detection model, index = `class_id`. Published when the model (or its labels) changes |
 | `/orion/<cam>/object_poses` | `struct:Pose3d[]` | field positions of the detected objects (identity rotation), for AdvantageScope. Only while the robot publishes `/orion/robot/pose` (oriond needs the robot pose at capture time); rate-limited like the other convenience topics |
@@ -192,6 +192,28 @@ redo it with its own geometry. The field position is `robotPose ∘ (rx, ry, rz)
 | `/orion/status/time_sync_rtt_us` | `int` | |
 | `/orion/status/cpu_temp_c` | `double` | |
 | `/orion/status/heartbeat` | `int` | increments at 1 Hz |
+
+### Coprocessor topics: `/orion/devices/<id>/…`
+
+One entry per coprocessor, so that robot code and the other coprocessors see who is on the robot. `<id>` is
+the MAC address of the first Ethernet interface without colons (else another interface's, else the machine id;
+the environment variable `ORION_DEVICE_ID` overrides it). Published at 1 Hz, not retained. An entry whose
+`heartbeat` has not changed for 5 s (3.5 s in `OrionAlerts`) is gone.
+
+| Topic | Type | Notes |
+|---|---|---|
+| `name` | `string` | device name (`Settings.hostname`) |
+| `version` | `string` | oriond version |
+| `protocol` | `int` | version of this schema, currently 1. The robot library has the same number (`OrionVersion.h`) and reports a mismatch. Raised for incompatible changes only |
+| `heartbeat` | `int` | increments at 1 Hz |
+| `cameras` | `string[]` | names of the enabled cameras |
+| `warnings` | `string[]` | what is wrong, as text for the drivers, at most 32: `Status.warnings`, and `<camera>: <warning>` for every camera |
+| `field_layout` | `string` | the field layout poses are computed with |
+| `time_synced` | `boolean` | |
+
+Two coprocessors with the same device name or the same camera name warn about each other: two cameras
+with one name would mix their measurements in the same topics. A camera cannot be named `status`, `robot`,
+`control`, `sim` or `devices`.
 
 ### Bandwidth per topic
 
@@ -225,7 +247,7 @@ carries everything oriond publishes.
 
 While robot code runs the vision simulator, it publishes every topic above that `OrionCamera` reads
 (`observation`, `pose`, `tag_ids`, `fps`, `latency_ms`, `connected`), the same way oriond does. It
-also publishes the following, so a dashboard can render each camera's view. oriond does not publish
+describes itself as the coprocessor `/orion/devices/sim`, and publishes the following, so a dashboard can render each camera's view. oriond does not publish
 these.
 
 | Topic | Type | Notes |
@@ -248,6 +270,9 @@ these.
 | `/orion/control/record` | `boolean` | manual record request |
 | `/orion/<cam>/robot_to_camera` | `double[7]` `{x,y,z,qw,qx,qy,qz}` | optional override of the dashboard-configured transform (lets code be the source of truth) |
 | `/orion/control/allowed_tag_ids` | `int[]` | optional tag filter; empty = all |
+| `/orion/<cam>/fps_limit` | `double` | optional; process at most this many frames per second, 0 = no limit. Limits below 1 count as 1. Skipped frames are not decoded, but count in `frame_seq` |
+| `/orion/<cam>/enabled` | `boolean` | optional; false pauses processing. The camera keeps streaming, so true resumes within a few frames. Both are ignored while a calibration collects frames, and forgotten when the robot disconnects |
+| `/orion/robot/field_layout` | `double[]` | optional; the AprilTag layout robot code uses: `{length_m, width_m}`, then `{id, x, y, z, qw, qx, qy, qz}` per tag. Only compared with the layout selected on the dashboard (more than 5 mm or 0.5° apart gives a warning) |
 
 ## Time sync
 

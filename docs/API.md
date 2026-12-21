@@ -9,7 +9,7 @@ without a file extension); unknown `/api/` paths are a JSON 404.
 Status codes used besides 200/202/204: 400 invalid input (`bad_json`, `invalid`, …), 403
 forbidden (builtin layouts, reboot without permission), 404, 409 conflict (state does not allow
 it: already recording, board not visible, layout in use, duplicate nickname, …), 413 body too
-large (JSON bodies ≤ 1 MB, uploads ≤ 64 MB, a configuration import ≤ 256 MB), 502
+large (JSON bodies ≤ 1 MB, uploads ≤ 64 MB, a configuration import or a software update ≤ 256 MB), 502
 `control_write_failed` (the camera driver rejected a control write), 503 `busy` (too many concurrent streams, max 32), 507 `storage` (the
 change was **applied but could not be saved** — disk full or read-only — or the disk is below the
 recording reserve). Fields marked *additive* below were added by the daemon after the first
@@ -84,6 +84,10 @@ type Status = {
   cameras: CameraStatus[];
   recording: RecordingState;
   network: NetworkStatus;     // additive: bandwidth use and the budget in force (see Settings.network)
+  warnings: string[];         // additive: problems of this coprocessor as a whole, as text (settings file damaged, name
+                              // used twice, field layout differs from robot code's, last update failed)
+  device: { id: string; name: string };   // additive: this coprocessor on NetworkTables (/orion/devices/<id>)
+  otherDevices: { id: string; name: string; version: string; cameras: string[] }[];   // additive: the others on this robot
   npu: NpuStatus;             // additive: neural processing unit (object detection, docs/OBJECT_DETECTION.md)
 };
 
@@ -152,6 +156,7 @@ type CameraStatus = {
   poseValid: boolean;
   calibrated: boolean;        // a calibration exists for the current resolution
   timestampSource: "kernel" | "dequeue";
+  pausedByRobot: boolean; fpsLimit: number | null;   // additive: what robot code asked for (docs/NT_SCHEMA.md)
   latencyMs: { exposure: number; transfer: number; decode: number; detect: number;
                pose: number; publish: number; total: number };   // rolling medians
   latencyP99Ms: number;
@@ -609,6 +614,23 @@ type Calibration = {
   rmsErrorPx: number; perViewErrorsPx: number[]; numViews: number;
   fovDeg: { horizontal: number; vertical: number; diagonal: number };
   board: CalibrationBoard | null; source: "orion" | "import";
+  warnings: string[];          // additive: reasons to calibrate again (under 15 views, below 640x480, error over 1.5 px)
+};
+
+// additive: software update
+type UpdateStatus = {
+  supported: boolean; reason: string | null;   // reason: why this device cannot update itself
+  version: string;                             // running now
+  state: "idle" | "installing" | "succeeded" | "rolled_back" | "failed";   // of the last update, until DELETE
+  from: string | null; to: string | null; message: string;   // message: why it was rolled back / failed
+  finishedAt: string | null;
+};
+
+// additive: IPv4 address of the Ethernet port (SD-card image only)
+type NetworkAddress = {
+  supported: boolean; reason: string | null;
+  mode: "dhcp" | "static" | "custom" | null;   // custom = set up by hand
+  team: number | null; host: number | null;    // static: 10.TE.AM.<host>
 };
 
 type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; fieldWidthM: number;
@@ -621,6 +643,18 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 * `GET /status` → `Status`
 * `GET /settings` → `Settings`; `PUT /settings` (full or partial object, merged) → `Settings`
 * `GET /logs?limit=500` → `{ lines: LogLine[] }` (each line also carries an additive `seq`)
+* additive: `GET /system/logs.zip` → log files of the last runs, system journal, `status.json`, `config.json`
+* additive: `GET /system/update` → `UpdateStatus`; `POST /system/update` (body: the release `.tar.gz`) →
+  202 `UpdateStatus`. The archive is unpacked and the new oriond is run once before anything changes (400
+  `invalid` if it is not a release or is for another processor). 409 `conflict` while the robot is enabled or on
+  a field, while a recording runs or another update is being installed; 501 `unsupported`; 507 `storage` (300 MB
+  needed). The daemon then restarts; follow `GET /system/update`. `DELETE /system/update` → `UpdateStatus`
+  (forget the last result)
+* additive: `GET /system/address` → `NetworkAddress`; `PUT /system/address`
+  `{ mode: "dhcp" } | { mode: "static", host?: 6..19 }` → 202 `{ address: string | null }`, applied a second later.
+  The team number is the one in the settings
+* `POST /system/update` and `PUT /system/address` need the header `X-Orion-Request` (any value; 403 without), which
+  a page from another site cannot send
 * `POST /system/restart` → 202 (restarts the daemon process)
 * `POST /system/reboot` → 202 (reboots the device; 403 if not permitted)
 * `GET /system/export` → `application/zip` of the whole config (settings, cameras, calibrations, layouts,
@@ -630,8 +664,9 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 ### Cameras
 * `GET /cameras` → `Camera[]` (configured cameras + any newly detected, unconfigured devices with `config.enabled = false`)
 * `GET /cameras/{id}` → `Camera`
-* `PUT /cameras/{id}/config` (partial `CameraConfig`, deep-merged; applied live — restarts the stream only if `source`/`mode`/`enabled` changed) → `Camera`. On an unknown id it creates the camera (the body must then contain `source`). 409 if the nickname is used by another camera; 507 if applied but not saved.
+* `PUT /cameras/{id}/config` (partial `CameraConfig`, deep-merged; applied live — restarts the stream only if `source`/`mode`/`enabled` changed) → `Camera`. On an unknown id it creates the camera (the body must then contain `source`). 409 if the nickname is used by another camera, 400 if it is one NetworkTables uses itself (`status`, `robot`, `control`, `sim`, `devices`); 507 if applied but not saved.
 * `PUT /cameras/{id}/controls` `{ [controlId]: number }` → `Control[]` (applied immediately and persisted; 400 unknown control / out of range, 502 if the driver rejects the write)
+* additive: `GET /cameras/{id}/focus` → `{ seq: number, sharpness: number }` of the next frame (waits up to 1.5 s). Higher is sharper; only comparable for the same scene
 * `DELETE /cameras/{id}` → 204 (forget a camera's config)
 * `GET /cameras/{id}/stream.mjpg?overlay=1&scale=2&fps=20&quality=70` → `multipart/x-mixed-replace` JPEG stream (503 `busy` beyond 32 concurrent streams; additive: 503 `bandwidth` when a budget is in force and the previews already open are at the floor of 160x120 @ 2 fps — the message says so). Query values above the camera's `stream` settings are clamped to them while a budget is in force (unlimited: allowed up to full resolution / the camera fps). While a budget is in force the governor lowers each radio stream's fps, then scale, then quality (fair share per stream) and raises them again when there is headroom; the vision pipeline, NT and recording are never affected. (gray preview with optional tag overlay drawn server-side; the dashboard normally draws its own overlay from `frame` events and requests `overlay=0`)
 * `GET /cameras/{id}/snapshot.jpg?full=1` → single JPEG (full resolution when `full=1`)
@@ -696,9 +731,11 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
   `--enable-fault-injection` (404 otherwise). Body: `{ camera?: string, unplugged?, stallMs?,
   fpsDivisor?, corrupt?: "none"|"corrupt"|"truncate"|"zero"|"wrongsize", corruptEvery?,
   corruptCount?, timestamps?: "none"|"zero"|"backwards"|"jump", timestampJumpUs?, failOpen?,
-  failControls?, extraDelayMs?, identity?: { name?, usbPath? }, storage?: { enospc?: boolean,
+  failControls?, extraDelayMs?, identity?: { name?, usbPath?, usbId? }, uvcControls?: boolean, storage?: { enospc?: boolean,
   diskFreeMb?: number | null }, clearAll?: boolean, nt?: { candidates: string[] | null },
   resolver?: { hang?: string[], fail?: string[], map?: { [name: string]: string[] } } | null }`.
+  additive: `uvcControls` gives a synthetic camera the controls of a USB camera; the writes it saw are in `GET /debug/fault`
+  as `controlWrites`.
   additive: `network?: { fmsAttached: boolean | null }` overrides what the daemon believes the robot
   published on /orion/robot/fms_attached (null = back to NT), `network?: { treatLoopbackAsRadio: boolean }`
   counts loopback clients as radio clients (so budgets can be tested on one machine).
