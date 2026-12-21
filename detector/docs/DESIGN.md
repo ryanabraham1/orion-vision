@@ -572,6 +572,10 @@ unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠
    cubic displacement per axis (lens curvature) and one shrink term (tone curve after blur). When one
    quadrant disagrees (an occluder holding a corner), the fit is repeated from the other three and
    the better one kept. Tags under 14 px use a small affine fit; above 180 px §4 runs afterwards.
+   Boundaries are looked for within 0.4 cells. On a steep tag behind a wide lens they can be bowed
+   further than that, which left the corner behind them extrapolated, up to 18 px off. When the
+   curvature moves a corner by more than 0.12 cells, the boundaries are measured again around the
+   bowed positions until the corners stay put (at most 4 times).
 
 5. **Smeared frames** (`blur_fit.cpp`). Under camera motion neighbouring cells run together; above
    about one cell of travel the border itself turns grey. A full frame is classified once
@@ -583,8 +587,9 @@ unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠
    - a code that does not read is un-mixed along one tag axis (a tridiagonal system per row or
      column) and read again. The result counts only if the tag drawn from it matches the image;
    - the decoded tag is drawn with a motion vector and a Gaussian spread, and homography, motion,
-     spread and shading (16 unknowns) are fitted to the pixels together. Used above 0.7 cells of
-     motion. Its covariance includes a term proportional to the motion, because real motion within
+     spread and shading (16 unknowns) are fitted to the pixels together. This fit has no lens
+     curvature. Below 0.75 cells of motion the pattern fit of step 4 has the better corners and is
+     used instead; up to 1 cell it is used when the two are more than 1 px apart. Its covariance includes a term proportional to the motion, because real motion within
      one exposure is not perfectly uniform.
    Exact windows (§10) take the verdict from the whole current frame, so they still match a full run.
 
@@ -609,9 +614,13 @@ precise. Smeared tags carry the extra term of step 5.
 |---|---|---|---|
 | upstream | 48.85 % | | |
 | default path | 48.86 % | 84 of 16256 | 16 |
-| pattern fit | 57.71 % | 21 of 19200 | 4 |
+| pattern fit | 57.71 % | 10 of 19200 | 0 |
 
-The gate passes against upstream in every bucket; RMSE on tags both found is 0.186 px vs 0.591 px.
+The gate passes against upstream in every bucket; RMSE on tags both found is 0.136 px vs 0.591 px.
+On 2000 frames kept out of the tuning of steps 4 and 5 (seed 555001), measuring bowed boundaries again
+and the choice between the two fits took unoccluded tags of 60 degrees and more from 0.74 to 0.43 px RMS
+(worst corner per tag) and tags with a corner more than 2 px off from 27 to 16, with the same 4812 tags
+found. What is left is mostly tilts of 70 degrees and more, and occluded tags.
 
 **Against NAPA 0.6.2** (`min_tag_px=16`, built from source and run through
 `tools/napa_compare`). Two 1000-frame sets kept out of all tuning, 8253 tags; Orion at the daemon's

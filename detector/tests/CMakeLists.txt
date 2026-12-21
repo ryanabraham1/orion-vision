@@ -16,6 +16,7 @@ hd_test(test_alloc)
 hd_test(test_detmath)
 hd_test(test_xarch_consistency)
 hd_test(test_smeared)
+hd_test(test_steep)
 hd_test(test_tracking)
 add_test(NAME test_tracking_pattern_fit COMMAND test_tracking --pattern-fit)
 
