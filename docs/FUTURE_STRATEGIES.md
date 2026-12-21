@@ -5,7 +5,35 @@ corners with a published covariance (2) were built (see `docs/API.md`, `tracking
 `pose.weightedSolve`). The NAPA comparison and the latency profile below were measured on a desktop
 with synthetic frames; nothing here was measured on an Orange Pi 5 or a ThriftyCam.
 
-## Where we stand against NAPA (measured 2026-12-04)
+## Where we stand against NAPA in v0.5.0 (measured 2026-12-20)
+
+New seeds, same harness and machine as below; NAPA v0.6.2 built for x86-64-v3. "Pattern" is the opt-in
+whole-pattern detection (`detector.patternFit`, [`DESIGN.md` §11](../detector/docs/DESIGN.md)). Mean ms on 1 / 2 threads:
+
+| scene | Orion default | Orion pattern | NAPA default (22 px) | NAPA 16 px |
+|---|---|---|---|---|
+| typical, 1600x1304 | 2.70 / 1.58 | 0.77 / 0.52 | 0.46 / 0.40 | 0.84 / 0.64 |
+| clutter | 9.66 / 5.20 | 1.74 / 1.05 | 1.01 / 0.84 | 1.78 / 1.37 |
+| far | 2.32 / 1.34 | 0.77 / 0.52 | 0.44 / 0.38 | 0.90 / 0.68 |
+| noisy | 2.35 / 1.36 | 0.73 / 0.50 | 0.48 / 0.43 | 0.87 / 0.68 |
+| accuracy set (800, all scenarios) | 11.52 / 6.40 | 0.91 / 0.60 | 0.41 / 0.35 | 0.82 / 0.63 |
+| simulated drives, 1280x800 | 3.67 / 2.03 | 0.84 / 0.52 | 0.51 / 0.43 | 0.76 / 0.62 |
+
+| tags found, no false or wrong ids anywhere | Orion default | Orion pattern | NAPA default (22 px) | NAPA 16 px |
+|---|---|---|---|---|
+| accuracy set, unoccluded tags | 49.4 % | 58.5 % | 45.9 % | 56.9 % |
+| 8-12 px | 14.7 % | 47.9 % | 9.1 % | 42.5 % |
+| 12-20 px | 51.0 % | 63.5 % | 38.2 % | 62.4 % |
+| simulated drives, 1-cell white border | 72.8 % | 76.2 % | 77.2 % | 77.5 % |
+| simulated drives, 2-cell white border | 74.5 % | 80.1 % | 77.5 % | 77.8 % |
+
+Corner error on the tags all of them found (RMS): accuracy set 0.19 / 0.13 / 0.32 / 0.32 px, drives with the
+1-cell border 0.27 / 0.08 / 0.20 / 0.19 px. NAPA had no lens calibration, and neither did Orion's detector.
+NAPA is ahead on low-contrast and motion-blurred still images (44.9 % vs 40.9 %, 46.8 % vs 45.8 % of the
+tags), on fast spins with a 1-cell border (53.3 % vs 49.4 %), and in time at its default setting.
+Synthetic frames on a desktop only. The older comparison, before whole-pattern detection:
+
+## Where we stood against NAPA before that (measured 2026-12-04)
 
 Head-to-head on this repo's harness, [`detector/tools/napa_compare/`](../detector/tools/napa_compare/README.md):
 the same PGM frames, the same pinned cores, the same timing code, scored against the synthetic ground

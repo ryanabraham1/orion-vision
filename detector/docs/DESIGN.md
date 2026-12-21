@@ -650,7 +650,19 @@ By smear, over the scenes with fast motion (corner RMS on tags all three found):
 | 1.25-1.5 | 99.5 / 74.7 / 95.1 % | 0.13 / 0.58 / 0.30 |
 | 1.5-2 | 59.0 / 11.5 / 40.3 % | 0.15 / 1.19 / 0.66 |
 
-Above 2 cells none of them reads a tag.
+The tags in these drives have a white border 2 cells wide. That matters: smear eats into the border, and
+the pattern fit gains more from a wide one than NAPA does. FRC targets are printed with 1 cell of white
+(8 1/8 in) on a 10 1/2 in panel, so how a smeared tag looks on a field also depends on what is behind it.
+A rerun with new seeds (800 frames of 1280x800 per row, 60-frame drives, about 4400 clear tags, NAPA at its
+default `max_hamming` 3 and `min_tag_px=16`), with both borders on the same drives:
+
+| border | tags found: pattern / default / NAPA | 1.5-2 cells of smear | corner RMS on tags all found, px | false / wrong id |
+|---|---|---|---|---|
+| 2 cells | 80.1 / 74.5 / 77.8 % | 92.9 / 60.3 / 80.8 % | 0.08 / 0.24 / 0.21 | 0 / 0 |
+| 1 cell | 76.2 / 72.8 / 77.5 % | 65.4 / 43.3 / 77.2 % | 0.08 / 0.27 / 0.19 | 0 / 0 |
+
+With 1 cell NAPA finds slightly more tags, nearly all of the difference on tags smeared by more than 1.25 cells;
+the pattern fit's corners are more accurate either way.
 
 Mean ms per full frame (Ryzen 9 PRO 8945HS, interleaved, median of repeated runs). The first four
 scenes are 1600x1304 with NAPA at `max_hamming` 1, the others drives with NAPA at 3:
