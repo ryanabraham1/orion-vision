@@ -20,3 +20,5 @@
     {42, 0x0d2518d7d199c3c0ull, 0x2eaab4894bc0fc71ull, 0xecaef4f5634d39feull, 0x6fc8a5025fe45976ull, 0xc76df86ec5d32d76ull, 0x1d76ac5eab584d8aull},  // occlusion lens55, 1 GT, fast 1, ref 1, pattern 1
     {32, 0x58caeaf8ea51db5cull, 0x0668748cbd181fdcull, 0xef83214cbd3cb696ull, 0xcd3b5259e1589433ull, 0x8ae5e23a59092300ull, 0x1f574670e218c1a4ull},  // low_contrast lens55, 4 GT, fast 3, ref 3, pattern 4
     {10, 0x8cb26078490f7799ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x47fe0d7eaf8e51e3ull, 0x90042502a124a44aull},  // low_contrast wide100, 6 GT, fast 0, ref 0, pattern 0
+    {1097, 0xbc42a34239032711ull, 0xe170f44045b886f6ull, 0x851a6603532db304ull, 0x664de45b73fbc5efull, 0xb22e420ff9f06f59ull, 0x1f11994649029621ull},  // jpeg wide100, 2 GT, fast 2, ref 2, pattern 2
+    {1581, 0xac94b17b90dafe74ull, 0xb7eacd1175ab33c9ull, 0x075c850e0b75942full, 0xa5d7046e68ad1b77ull, 0x65c4e1e80a3a1ec0ull, 0xdbd2c0f4eaf0602full},  // jpeg wide100, 3 GT, fast 3, ref 3, pattern 3

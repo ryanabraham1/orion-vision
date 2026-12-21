@@ -98,7 +98,7 @@ const SmearedGolden kSmeared[] = {
     {4202, 21, 0x7126b83f1eb623e6ull, 0x048cbc96d340ec25ull},
     {4202, 22, 0x262b77c00bbddeb6ull, 0x158ada8ee7e5c1bdull},
     {4208, 9, 0x83385d91cf89ad78ull, 0x923af98b850e42deull},
-    {4209, 18, 0xd0eb329ba31f2fe3ull, 0xecc640c427682dfbull},
+    {4209, 18, 0xd0eb329ba31f2fe3ull, 0xa756ff18473740b4ull},
 };
 
 std::vector<int> frame_indices() {
@@ -107,6 +107,9 @@ std::vector<int> frame_indices() {
     v.push_back(s + 11 * (s % 4));
     v.push_back(s + 11 * ((s + 2) % 4));
   }
+  // Steep tags with bent sides: pattern_fit measures them a second time.
+  v.push_back(1097);
+  v.push_back(1581);
   return v;
 }
 

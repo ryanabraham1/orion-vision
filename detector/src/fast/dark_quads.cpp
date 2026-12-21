@@ -207,6 +207,18 @@ void expand_threshold(const uint8_t* lo, const uint8_t* hi, int n, int contrast,
   }
 }
 
+// Below this much smear (cells) the pattern fit has the better corners; up to one cell it has them when
+// the two fits are further apart than kSmearDispute (px).
+constexpr double kLightSmear = .75;
+constexpr double kSmearDispute = 1;
+
+double corner_gap(const PatternCorners& a, const PatternCorners& b) {
+  double gap = 0;
+  for (int k = 0; k < 4; ++k)
+    gap = std::max(gap, std::hypot(a.corners[k][0] - b.corners[k][0], a.corners[k][1] - b.corners[k][1]));
+  return gap;
+}
+
 // Corners of a smeared fit; `fit.cov` still needs its calibration.
 bool set_smeared_corners(Detection& d, const PatternCorners& fit) {
   double h[9];
@@ -491,8 +503,15 @@ bool DarkQuads::fit_corners(const Img& im, const Point (&p)[4], double area, dou
   if (min_side > 14) {
     double h[9];
     TagSmear smear;
-    if (frame_.smeared && fit_smeared_tag(im, *fam_, d.id, d.homography, fit, smear)) return set_smeared_corners(d, fit);
-    if (fit_tag_pattern(im, *fam_, d.id, d.homography, fit) && homography_from_corners(fit.corners, h)) {
+    PatternCorners smeared;
+    const bool smear_fitted = frame_.smeared && fit_smeared_tag(im, *fam_, d.id, d.homography, smeared, smear);
+    if (smear_fitted && smear.motion >= 1) return set_smeared_corners(d, smeared);
+    const bool ok = fit_tag_pattern(im, *fam_, d.id, d.homography, fit);
+    // The smear fit has no lens curvature and can settle pixels off on a steep tag. The pattern fit
+    // has it, and still copes with a little smear.
+    if (smear_fitted && !(ok && (smear.motion < kLightSmear || corner_gap(fit, smeared) > kSmearDispute)))
+      return set_smeared_corners(d, smeared);
+    if (ok && homography_from_corners(fit.corners, h)) {
       std::memcpy(d.corners, fit.corners, sizeof d.corners);
       std::memcpy(d.homography, h, sizeof h);
       d.center[0] = h[2];

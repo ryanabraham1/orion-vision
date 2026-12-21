@@ -8,7 +8,8 @@
 // no single steepest step).
 //
 // The second stage adds, per axis, a cubic displacement field for lens curvature (its prior widens
-// with tag size, so small tags stay on the plain homography) and one shrink offset: a tone curve
+// with tag size, so small tags stay on the plain homography; where it moves the corners much, the
+// boundaries are measured again around it) and one shrink offset: a tone curve
 // applied after blur moves every boundary towards black by the same amount, whichever way it faces.
 #include <algorithm>
 #include <cmath>
@@ -32,6 +33,8 @@ constexpr int kFit = kCubic + 1;  // + shrink
 // 72 lines cells per axis: 16 outer ones with up to four samples, 56 inner ones with two.
 constexpr int kMaxObs = 16 * 4 + 56 * 2;
 
+// Corner displacement by lens curvature above which the boundaries are measured again (tag units; a cell is 0.25).
+constexpr double kRemeasure = .03;
 constexpr double kCornerX[4] = {-1, 1, 1, -1}, kCornerY[4] = {1, 1, -1, -1};
 
 inline void cubic_terms(double x, double y, double* t) {
@@ -87,7 +90,30 @@ struct PatternFit {
   double moved = 0;
   double corner_var[2][4];  // per axis, of the corner displacement, in tag units^2
   double sum_sq = 0, sum_w = 0;
+  bool curved = false;  // measure around the bowed positions, not the flat ones
   double blur2[2] = {};  // per axis: squared edge spread beyond that of a sharp edge, px^2
+
+  // Displacement of the tag point (x, y) by the curvature field, tag units.
+  void displace(double x, double y, double (&d)[2]) const {
+    double t[kCubic];
+    cubic_terms(x, y, t);
+    for (int axis = 0; axis < 2; axis++) {
+      d[axis] = 0;
+      for (int j = 0; j < kCubic; j++) d[axis] += bow[axis][j] * t[j];
+    }
+  }
+
+  // Largest difference in corner displacement from `before` (null: from none), tag units.
+  double corner_change(const PatternFit* before) const {
+    double change = 0;
+    for (int i = 0; i < 4; i++) {
+      double d[2], e[2] = {0, 0};
+      displace(kCornerX[i], kCornerY[i], d);
+      if (before) before->displace(kCornerX[i], kCornerY[i], e);
+      change = std::max({change, std::abs(d[0] - e[0]), std::abs(d[1] - e[1])});
+    }
+    return change;
+  }
 
   bool measure(double reach_cells, int outer_samples) {
     int tried = 0;
@@ -105,7 +131,10 @@ struct PatternFit {
           for (int s = 0; s < samples; s++) {
             const double at = samples == 2 ? (s ? .7 : .3) : (s + .5) / samples;
             const double u = line * .25 - 1, v = (along + at) * .25 - 1;
-            const double x = axis ? v : u, y = axis ? u : v;
+            const double tx = axis ? v : u, ty = axis ? u : v;
+            double d[2] = {0, 0};
+            if (curved) displace(tx, ty, d);
+            const double x = tx + d[0], y = ty + d[1];
             tried++;
             const double iw = 1 / (H[6] * x + H[7] * y + 1);
             const double X = (H[0] * x + H[1] * y + H[2]) * iw, Y = (H[3] * x + H[4] * y + H[5]) * iw;
@@ -148,9 +177,9 @@ struct PatternFit {
               width += level * (1 - level);
             }
             spread += width * step * alen;
-            o.x[n] = float(x);
-            o.y[n] = float(y);
-            o.shift[n] = (half + 1 - area) * step;
+            o.x[n] = float(tx);
+            o.y[n] = float(ty);
+            o.shift[n] = (half + 1 - area) * step + float(d[axis]);
             o.weight[n] = std::min(1.f, std::abs(range) / 120);
             o.px[n] = std::abs(ax * by - ay * bx) / blen;
             o.sign[n++] = before ? -1.f : 1.f;
@@ -235,6 +264,7 @@ struct PatternFit {
   }
 
   bool curvature() {
+    sum_sq = sum_w = 0;
     double mean = 0;
     for (const Axis& o : obs)
       for (int i = 0; i < o.n; i++) mean += o.px[i];
@@ -318,12 +348,21 @@ bool fit_tag_pattern(const Img& im, const FamilyInfo& fam, int id, const double 
     if (ok && g.measure(.4, outer) && g.homography(.6) && g.agreement(other, other_low) > score) f = g;
   }
   if (!f.curvature()) return false;
+  // Boundaries bowed further than the reach above were not measured, and the corners behind them
+  // extrapolated (steep tags behind a wide lens): look again around the bowed positions until the
+  // corners stay put.
+  double change = f.corner_change(nullptr);
+  for (int round = 0; round < 4 && change > (round ? .01 : kRemeasure); round++) {
+    PatternFit g = f;
+    g.curved = true;
+    if (!g.measure(.4, outer) || !g.curvature()) break;
+    change = g.corner_change(&f);
+    f = g;
+  }
   const double var = f.sum_sq / std::max(1e-6, f.sum_w);
   for (int i = 0; i < 4; i++) {
-    double t[kCubic], d[2] = {0, 0};
-    cubic_terms(kCornerX[i], kCornerY[i], t);
-    for (int axis = 0; axis < 2; axis++)
-      for (int j = 0; j < kCubic; j++) d[axis] += f.bow[axis][j] * t[j];
+    double d[2];
+    f.displace(kCornerX[i], kCornerY[i], d);
     const double x = kCornerX[i] + d[0], y = kCornerY[i] + d[1], w = f.H[6] * x + f.H[7] * y + 1;
     if (!(w > .05)) return false;
     const double X = (f.H[0] * x + f.H[1] * y + f.H[2]) / w, Y = (f.H[3] * x + f.H[4] * y + f.H[5]) / w;
