@@ -1,15 +1,18 @@
 # Two-core JPEG decode
 
-An optional MJPEG decoder for `oriond` that uses both of a camera's CPU cores. It gives the same
-pixels as libjpeg-turbo. It is **off by default**: it has been measured on the development host
-and on CI's x86-64 and arm64 runners, never on an Orange Pi.
+The MJPEG decoder `oriond` uses: it decodes each frame on both of a camera's CPU cores and gives
+the same pixels as libjpeg-turbo, which stays behind it for any frame it does not accept. It is
+**on by default**. It has been measured on the development host and on CI's x86-64 and arm64
+runners, never on an Orange Pi (see "What was not" for what that leaves open).
 
-## Turning it on
+## Turning it off and on
 
-Per camera: in the dashboard, Cameras, "Mounting & pose" tab, Timing, "JPEG decoder" = "Two cores"; or
-`PUT /api/v1/cameras/{id}/config` with `{"jpegDecoder": "parallel"}`. The capture thread restarts.
-`CameraStatus.decoder` then reads `parallel (2 threads)`, and `latencyMs.decode` shows the effect
-after about 9 seconds (the latency figures are medians over the last 512 frames).
+Per camera: in the dashboard, Cameras, "Speed" tab, "Two-core JPEG decode"; or
+`PUT /api/v1/cameras/{id}/config` with `{"jpegDecoder": "turbo"}` (libjpeg-turbo alone) or
+`{"jpegDecoder": "parallel"}`. The capture thread restarts. `CameraStatus.decoder` reads
+`parallel (2 threads)` or `libjpeg-turbo`, and `latencyMs.decode` shows the effect after about
+9 seconds (the latency figures are medians over the last 512 frames). The Speed tab shows both.
+A config saved before the setting existed gets the default.
 
 - A camera whose CPU plan is a single core gets `parallel (1 thread)`: the same decoder without the
   second thread.
@@ -168,6 +171,16 @@ Independent of this decoder, the same test shows that baseline JPEG has no integ
 - Two cameras decoding at once on a Pi, and decode overlapping a slow detection of the previous
   frame, were not measured.
 
+Why it is the default all the same: what is unmeasured is how much time it saves on the Pi, not
+whether the picture is right. The pixels are checked against libjpeg-turbo, a frame it does not
+accept is decoded by libjpeg-turbo as before, and a camera whose frames it never accepts is
+handed to libjpeg-turbo alone after 30 such frames, until it is reopened. With both of its threads
+forced onto one core (`jpeg_bench --cpus 4`, typical scene, development host) a frame took 1.70 ms,
+against 1.37 ms for its one-thread mode and 4.07 ms for the host's libjpeg-turbo, which has no
+SIMD (the SIMD build took 1.92 ms in the table above, a separate run). In `oriond` on the host,
+switching one 1600x1200 60 fps camera between the two decoders three times each, both held
+60 fps with no dropped frames; decode was 1.5 to 2.0 ms against 5.3 to 5.5 ms (no SIMD).
+
 ## Reproducing
 
 ```
@@ -184,7 +197,8 @@ libjpeg-turbo with `-Dlibjpeg-turbo_DIR=<prefix>/lib/cmake/libjpeg-turbo`.
 
 ## Next steps
 
-1. Measure on the Orange Pi with real camera frames: `latencyMs.decode` with each setting, one and
-   two cameras. That decides whether it becomes the default.
+1. Measure on the Orange Pi with real camera frames: `latencyMs.decode` with the Speed tab's
+   switch on and off, one and two cameras. If it saves less than about 1 ms there, the code is
+   not worth keeping.
 2. Decode only the rows the tracker asks for (`set_rows` already skips the inverse DCT outside a
    window; parsing still covers the whole stream).

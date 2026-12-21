@@ -141,7 +141,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
     sensorLatencyMs: 0.7,
     transferTimeMs: 15,
     cpuAffinity: [],
-    jpegDecoder: 'turbo',
+    jpegDecoder: 'parallel',
     detector: {
       family: 'tag36h11',
       threads: 2,
@@ -485,6 +485,7 @@ export class MockDaemon {
     const tracking = this.trackingSupported && c.config.tracking ? this.trackingStatus(c, live, tags, fps) : undefined;
     // tracked frames detect faster than full ones, and the latency breakdown follows
     const detect = tracking?.mode === 'tracked' ? 0.8 : 2.4;
+    const turboExtra = c.config.jpegDecoder === 'turbo' ? 1.5 : 0; // the standard decoder takes longer than the two-core one
     return {
       id: c.id,
       nickname: c.config.nickname,
@@ -499,11 +500,11 @@ export class MockDaemon {
       poseValid: live && tags > 0 && !!this.currentCal(c),
       calibrated: !!this.currentCal(c),
       timestampSource: 'kernel',
-      latencyMs: live ? { exposure: 0.4, transfer: 15.5 + jitter(2), decode: 2.9 + jitter(3), detect: detect + jitter(4), pose: 0.15, publish: 0.05, total: 21.4 - (2.4 - detect) + jitter(5) } : { exposure: 0, transfer: 0, decode: 0, detect: 0, pose: 0, publish: 0, total: 0 },
+      latencyMs: live ? { exposure: 0.4, transfer: 15.5 + jitter(2), decode: 2.9 + turboExtra + jitter(3), detect: detect + jitter(4), pose: 0.15, publish: 0.05, total: 21.4 + turboExtra - (2.4 - detect) + jitter(5) } : { exposure: 0, transfer: 0, decode: 0, detect: 0, pose: 0, publish: 0, total: 0 },
       latencyP99Ms: live ? 23.8 : 0,
       warnings: [],
       counters: { framesCaptured: Math.floor(this.now / 16), framesProcessed: Math.floor(this.now / 16), corruptFrames: 0, badTimestamps: 0, reconnects: 0, stalls: 0, published: Math.floor(this.now / 16) },
-      decoder: 'libjpeg-turbo',
+      decoder: c.config.jpegDecoder === 'turbo' ? 'libjpeg-turbo' : 'parallel (2 threads)',
       ...(tracking ? { tracking } : {}),
       ...(this.objectsSupported && c.config.objectDetection ? { objectDetection: this.odStatus(c) } : {}),
     };

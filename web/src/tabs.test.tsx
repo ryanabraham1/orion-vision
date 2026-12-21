@@ -51,8 +51,8 @@ describe('tabs', () => {
   });
 
   it('switching camera tabs is not leaving the page: no unsaved-changes prompt', async () => {
-    const { user } = await setup({ hash: `${CAM}?tab=detection` });
-    await user.click(await screen.findByRole('radio', { name: 'Full scan' }));
+    const { user } = await setup({ hash: `${CAM}?tab=speed` });
+    await user.click(await screen.findByRole('switch', { name: 'Tag tracking' }));
     await user.click(screen.getByRole('tab', { name: 'Stats' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument();

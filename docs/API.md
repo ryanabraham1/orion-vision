@@ -306,7 +306,7 @@ type CameraConfig = {
   transferTimeMs: number;                 // additive: readout + USB transfer; used for EOF / dequeue stamps
   lastDevice: { name: string; usbPath: string };   // additive: identity last seen (model / port change warnings)
   cpuAffinity: number[];                  // empty = automatic plan
-  jpegDecoder: "turbo" | "parallel";      // additive: MJPEG decoder. "parallel" uses both of the camera's
+  jpegDecoder: "turbo" | "parallel";      // additive: MJPEG decoder. "parallel" (default) uses both of the camera's
                                           // cores, same pixels (docs/PARALLEL_JPEG.md); changing it restarts capture
   detector: {
     family: "tag36h11" | "tag16h5" | "tag25h9";
