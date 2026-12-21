@@ -12,7 +12,8 @@ else
   W="$ROOT/.deps/wpilib"; MODS="ntcore wpiutil wpimath wpinet"
 fi
 L="$W/linux/x86-64/shared"
-if [ ! -f "$L/libntcore.so" ]; then
+# libwpilibc: orionlib includes the DriverStation header, which older downloads do not have.
+if [ ! -f "$L/libntcore.so" ] || [ ! -f "$L/libwpilibc.so" ]; then
   echo "WPILib $GEN not found in $W — run robotlib/tests/run.sh $GEN once to download it" >&2
   exit 77
 fi
