@@ -214,6 +214,31 @@ class OrionCamera {
     m_robotToCameraPub.Set(v);
   }
 
+  /// Limits how many frames per second the coprocessor processes for this camera, e.g. to give
+  /// the other cameras more of its CPU; 0 = no limit. Limits below 1 fps count as 1.
+  void SetFpsLimit(double fps) {
+    if (!std::isfinite(fps) || fps < 0) fps = 0;
+    if (fps == m_fpsLimit) return;
+    // Published only once robot code uses it: a camera nobody limits needs no topic.
+    if (!m_fpsLimitPub) m_fpsLimitPub = m_table->GetDoubleTopic("fps_limit").Publish();
+    m_fpsLimit = fps;
+    m_rateChangeUs = ntc::Now();
+    m_fpsLimitPub.Set(fps);
+  }
+  double GetFpsLimit() const { return m_fpsLimit; }
+
+  /// Pauses (false) or resumes (true) processing on the coprocessor. The camera itself keeps
+  /// running, so frames are back within a few frame times. Every camera starts enabled, also
+  /// after a restart of the robot code.
+  void SetEnabled(bool enabled) {
+    if (enabled == m_enabled) return;
+    if (!m_enabledPub) m_enabledPub = m_table->GetBooleanTopic("enabled").Publish();
+    m_enabled = enabled;
+    m_rateChangeUs = ntc::Now();
+    m_enabledPub.Set(enabled);
+  }
+  bool IsEnabled() const { return m_enabled; }
+
   /// Replaces the acceptance filter used by ReadObservations().
   void SetFilter(Filter filter) { m_filter = std::move(filter); }
 
@@ -239,7 +264,9 @@ class OrionCamera {
         ++m_malformedPackets;
         continue;
       }
-      if (m_haveSeq && packet->frameSeq > m_lastFrameSeq + 1) {
+      // Frames skipped on request are not lost ones.
+      const bool full = m_enabled && m_fpsLimit == 0 && (m_rateChangeUs == 0 || ntc::Now() - m_rateChangeUs > 500'000);
+      if (m_haveSeq && full && packet->frameSeq > m_lastFrameSeq + 1) {
         m_droppedFrames += packet->frameSeq - m_lastFrameSeq - 1;
       }
       m_lastFrameSeq = packet->frameSeq;
@@ -293,8 +320,18 @@ class OrionCamera {
   /// Object packets that failed to decode (non-zero means a library/daemon version mismatch).
   uint64_t GetMalformedObjectPackets() const { return m_malformedObjectPackets; }
 
-  /// True while the coprocessor reports that the camera is delivering frames.
-  bool IsConnected() const { return m_connectedSub.Get(); }
+  /// True while frames arrive: the coprocessor reports the camera as working and the newest frame
+  /// is at most 0.5 s old (three frame times when SetFpsLimit is lower than that). So it also turns
+  /// false when the coprocessor loses power or its network cable, which NetworkTables does not
+  /// report. False while paused with SetEnabled(false).
+  bool IsConnected() const { return m_enabled && m_connectedSub.Get() && Fresh(); }
+
+  /// True when the newest frame carries a time synchronised with the robot. False: the
+  /// coprocessor cannot reach the time server yet, and ReadObservations() returns nothing.
+  bool IsTimeSynced() const {
+    const auto newest = m_observationSub.GetAtomic();
+    return newest.value.size() >= 2 && (newest.value[1] & ObservationPacket::kFlagTimeSynced);
+  }
   /// Frames per second the coprocessor is processing.
   double GetFps() const { return m_fpsSub.Get(); }
   /// Capture-to-publish latency reported by the coprocessor.
@@ -305,6 +342,20 @@ class OrionCamera {
   uint64_t GetMalformedPackets() const { return m_malformedPackets; }
 
  private:
+  bool Fresh() const {
+    const auto newest = m_observationSub.GetAtomic();
+    if (newest.value.size() < 2) return false;
+    const int64_t now = ntc::Now();
+    const int64_t timeout = m_fpsLimit > 0 ? std::max<int64_t>(500'000, int64_t(3e6 / std::max(1.0, m_fpsLimit))) : 500'000;
+    if (newest.time != m_newestTime) {
+      m_newestTime = newest.time;
+      m_newestSeenUs = now;
+    }
+    // Stamped in robot time: the age is known. Otherwise only that it changed since the last call.
+    if (newest.value[1] & ObservationPacket::kFlagTimeSynced) return now - newest.time <= timeout;
+    return now - m_newestSeenUs <= timeout;
+  }
+
   // The object topics are subscribed on first use, not in the constructor. A subscription with
   // sendAll and a 40-value poll queue makes ntcore copy and keep every published packet (up to
   // 4.7 kB each at 64 objects) until somebody reads the queue; a team that runs object detection
@@ -344,6 +395,13 @@ class OrionCamera {
   ntc::DoubleSubscriber m_fpsSub;
   ntc::DoubleSubscriber m_latencySub;
   ntc::DoubleArrayPublisher m_robotToCameraPub;
+  ntc::DoublePublisher m_fpsLimitPub;
+  ntc::BooleanPublisher m_enabledPub;
+  double m_fpsLimit = 0;
+  bool m_enabled = true;
+  int64_t m_rateChangeUs = 0;            // last SetFpsLimit / SetEnabled
+  mutable int64_t m_newestTime = 0;      // timestamp of the newest packet IsConnected() saw ...
+  mutable int64_t m_newestSeenUs = 0;    // ... and when it first saw it
   Filter m_filter = DefaultFilter;
   std::optional<OrionObservation> m_latest;
   uint32_t m_lastFrameSeq = 0;

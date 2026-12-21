@@ -9,6 +9,7 @@
 //   orion.SetHeading(gyro.GetRotation2d(), yawRate);
 //   orion.SetPose(poseEstimator.GetEstimatedPosition(), fieldRelativeSpeeds);
 //   orion.SetEnabled(geo::DriverStation::IsEnabled());
+//   orion.SetFieldLayout(layout);   // once: the coprocessors warn when theirs is another one
 //   orion.SetFmsAttached(geo::DriverStation::IsFMSAttached());
 #pragma once
 
@@ -16,6 +17,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <vector>
 
 
 #include "orion/OrionTimeServer.h"
@@ -115,6 +117,22 @@ class OrionRobotState {
   /// Restricts detection to these tag ids on every camera; empty allows all tags.
   void SetAllowedTagIds(std::span<const int64_t> ids) { m_allowedIdsPub.Set(ids); }
 
+  /// Publishes the AprilTag layout robot code uses, so that the coprocessors can warn when another
+  /// one is selected on their dashboard. Any type with GetTags() → {ID, pose} and
+  /// GetFieldLength() / GetFieldWidth(), such as AprilTagFieldLayout. Call once at start-up. It is only
+  /// compared: poses are computed with the layout selected on the dashboard.
+  template <typename Layout>
+  void SetFieldLayout(const Layout& layout) {
+    std::vector<double> v = {un::meter_t{layout.GetFieldLength()}.value(), un::meter_t{layout.GetFieldWidth()}.value()};
+    for (const auto& tag : layout.GetTags()) {
+      const auto& q = tag.pose.Rotation().GetQuaternion();
+      v.insert(v.end(), {static_cast<double>(tag.ID), tag.pose.X().value(), tag.pose.Y().value(), tag.pose.Z().value(),
+                         q.W(), q.X(), q.Y(), q.Z()});
+    }
+    if (!m_layoutPub) m_layoutPub = m_inst.GetDoubleArrayTopic("/orion/robot/field_layout").Publish();
+    m_layoutPub.Set(v);
+  }
+
   /// The time server, or nullptr if disabled.
   const OrionTimeServer* GetTimeServer() const { return m_timeServer.get(); }
 
@@ -128,6 +146,7 @@ class OrionRobotState {
   ntc::BooleanPublisher m_recordPub;
   ntc::BooleanPublisher m_fmsPub;
   ntc::IntegerArrayPublisher m_allowedIdsPub;
+  ntc::DoubleArrayPublisher m_layoutPub;
   std::unique_ptr<OrionTimeServer> m_timeServer;
 };
 
