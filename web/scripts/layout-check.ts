@@ -384,9 +384,14 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     }
     await staleRound(p, 'overview');
 
-    // ---- cameras
+    // ---- cameras: every tab
     await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video');
     await A('cameras');
+    for (const t of ['Detection', 'Mounting & pose', 'Stats']) {
+      await page.getByRole('tab', { name: t, exact: true }).click();
+      await sleep(200);
+      await A(`cameras (${t} tab)`);
+    }
     const srcText = await page.locator('.src-text').first().textContent();
     const srcTitle = await page.locator('.src-text').first().getAttribute('title');
     expect(srcText && srcTitle && srcText.includes('…') && srcTitle.length > srcText.length, `cameras @${width}: source is not middle-truncated with the full value in title (${srcText})`);
@@ -404,13 +409,17 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     });
     expect(tile && tile.lines === 1 && tile.right <= tile.tileRight, `cameras @${width}: the fps readout wraps or overflows in a tile with a long name (${tile?.lines} lines, "${tile?.txt}")`);
     await page.evaluate(() => fetch('/api/v1/cameras/usb-0%3A1.3/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nickname: 'rear' }) }));
-    await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video');
+    await go(p, `#/cameras/${enc(CAM)}?tab=detection`, '.cam-edit-video');
     await page.getByRole('button', { name: /Advanced detection/ }).click();
-    await A('cameras (advanced open)');
+    await page.getByRole('button', { name: /Tracking tuning/ }).click();
+    await A('cameras (advanced and tracking tuning open)');
     await page.getByRole('button', { name: /Advanced detection/ }).click();
-    await page.getByRole('button', { name: 'Forget this camera' }).click();
+    await page.getByRole('button', { name: 'More camera actions' }).click();
+    await A('cameras (menu open)');
+    await page.getByRole('menuitem', { name: 'Forget this camera' }).click();
     await dialogOpen('cameras (forget dialog)');
     await page.keyboard.press('Escape');
+    await page.getByRole('tab', { name: 'Mounting & pose' }).click();
     const dist = page.getByLabel('Max tag distance (m)');
     await dist.fill('7.7');
     const bar = page.locator('.dirty-bar');
@@ -537,11 +546,18 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     expect(brandRec.join() === brandIdle.join(), `overview @${width}: the wordmark/status moved when recording stopped (${brandRec} -> ${brandIdle})`);
 
     // ---- settings
-    await go(p, '#/settings', 'text=Field layout');
+    await go(p, '#/settings', 'text=Robot connection');
     await A('settings');
+    for (const t of ['Field', 'Device', 'Diagnostics']) {
+      await page.getByRole('tab', { name: t, exact: true }).click();
+      await sleep(200);
+      await A(`settings (${t} tab)`);
+    }
+    await page.getByRole('tab', { name: 'Device', exact: true }).click();
     await page.getByRole('button', { name: 'Reboot device' }).click();
     await dialogOpen('settings (reboot dialog)');
     await page.keyboard.press('Escape');
+    await page.getByRole('tab', { name: 'Robot', exact: true }).click();
     await page.getByLabel('Team number').fill('254');
     await page.locator('.dirty-bar').waitFor();
     await A('settings (dirty)');
@@ -578,7 +594,7 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     await staleRound(p, 'settings (field mode)');
     await page.getByRole('button', { name: 'Advanced' }).click();
     await A('settings (network advanced)');
-    await page.getByLabel('Competition budget (Mbit/s)').fill('0.1');
+    await page.getByLabel('Field budget (Mbit/s)').fill('0.1');
     await page.getByLabel('Dashboard event rate (per second)').fill('99');
     await page.locator('.dirty-bar').waitFor();
     await A('settings (network invalid)');
@@ -642,6 +658,8 @@ async function checkTabOrder(page: Page, label: string) {
       // A native radio group is one Tab stop (the checked one); its other radios are reached with the arrow keys.
       const r = el as HTMLInputElement;
       if (r.type === 'radio' && !r.checked && r.name && document.querySelector(`input[type="radio"][name="${r.name}"]:checked`)) continue;
+      // A tab list is one Tab stop too (the selected tab, roving tabindex); the other tabs are reached with the arrow keys.
+      if (el.getAttribute('role') === 'tab' && el.getAttribute('aria-selected') !== 'true') continue;
       el.setAttribute('data-kb', String(i++));
     }
   }, FOCUSABLE);
@@ -751,7 +769,7 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
       ['cameras', `#/cameras/${enc(CAM)}`, '.cam-edit-video'],
       ['calibration', `#/calibration/${enc(CAM)}`, 'text=Calibration board'],
       ['recordings', '#/recordings', 'text=Saved recordings'],
-      ['settings', '#/settings', 'text=Field layout'],
+      ['settings', '#/settings', 'text=Robot connection'],
     ] as const) {
       await go(p, hash, ready, 900);
       await checkTabOrder(page, `${at} ${name}`);
@@ -764,27 +782,27 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
     }
 
     // ---- dialogs: focus trap, Esc, focus return. Cancel changes nothing, confirm calls the daemon.
-    const destructive = async (label: string, hash: string, ready: string, trigger: () => ReturnType<Page['locator']>, confirm: string) => {
+    const destructive = async (label: string, hash: string, ready: string, trigger: () => ReturnType<Page['locator']>, confirm: string, open: () => Promise<void> = () => trigger().click()) => {
       await go(p, hash, ready, 700);
-      await checkDialog(page, `${at} ${label} dialog`, () => trigger().click(), trigger);
+      await checkDialog(page, `${at} ${label} dialog`, open, trigger);
       const n0 = nonGet(mock);
-      await trigger().click();
+      await open();
       await page.getByRole('alertdialog').getByRole('button', { name: /^Cancel$|Keep|Cancel/ }).first().click();
       await sleep(300);
       expect(nonGet(mock) === n0, `${at} ${label}: cancelling the confirmation still called the daemon`);
       expect(await page.getByRole('alertdialog').count() === 0, `${at} ${label}: dialog still open after Cancel`);
-      await trigger().click();
+      await open();
       await page.getByRole('alertdialog').getByRole('button', { name: confirm, exact: true }).click();
       await sleep(600);
       expect(nonGet(mock) > n0, `${at} ${label}: confirming did not call the daemon`);
       mock.daemon.downUntil = 0; // restart/reboot take the mock daemon down for a few seconds; the next page needs it
     };
     await destructive('delete recording', '#/recordings', 'text=Saved recordings', () => page.getByRole('button', { name: /^Delete / }).first(), 'Delete recording');
-    await destructive('restart software', '#/settings', 'text=Field layout', () => page.getByRole('button', { name: 'Restart software', exact: true }).first(), 'Restart software');
-    await destructive('reboot device', '#/settings', 'text=Field layout', () => page.getByRole('button', { name: 'Reboot device', exact: true }).first(), 'Reboot device');
+    await destructive('restart software', '#/settings?tab=device', 'text=Restart vision software', () => page.getByRole('button', { name: 'Restart software', exact: true }).first(), 'Restart software');
+    await destructive('reboot device', '#/settings?tab=device', 'text=Restart vision software', () => page.getByRole('button', { name: 'Reboot device', exact: true }).first(), 'Reboot device');
     await destructive('delete calibration', `#/calibration/${enc(CAM)}`, 'text=Calibration board', () => page.getByRole('button', { name: /^Delete the 1280 by 800 calibration/ }), 'Delete calibration');
     // the Import dialog (opened from a file picker) hands focus back to the Import button
-    await go(p, '#/settings', 'text=Field layout', 700);
+    await go(p, '#/settings?tab=device', 'text=Restart vision software', 700);
     {
       const importBtn = page.getByRole('button', { name: 'Import', exact: true });
       await importBtn.focus();
@@ -810,7 +828,11 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
     await sleep(500);
     expect(nonGet(mock) > n1, `${at} cancel calibration: confirming did not call the daemon`);
     // forget camera last (it changes the camera list)
-    await destructive('forget camera', `#/cameras/${enc(CAM)}`, '.cam-edit-video', () => page.getByRole('button', { name: 'Forget this camera' }), 'Forget camera');
+    // the dialog hands focus back to the menu button (the menu item is gone by then)
+    await destructive('forget camera', `#/cameras/${enc(CAM)}`, '.cam-edit-video', () => page.getByRole('button', { name: 'More camera actions' }), 'Forget camera', async () => {
+      await page.getByRole('button', { name: 'More camera actions' }).click();
+      await page.getByRole('menuitem', { name: 'Forget this camera' }).click();
+    });
 
     // ---- leave guard on Cameras, Settings and Recordings
     const nav = async (name: string) => {
@@ -821,8 +843,8 @@ async function behaviourRun(browser: Browser, theme: 'light' | 'dark', width: nu
       }
     };
     for (const [name, hash, ready, makeDirty, input, dest] of [
-      ['cameras', `#/cameras/${enc('usb-0:1.3')}`, '.cam-edit-video', async () => page.getByLabel('Max tag distance (m)').fill('9.5'), () => page.getByLabel('Max tag distance (m)'), 'Overview'],
-      ['settings', '#/settings', 'text=Field layout', async () => page.getByLabel('Team number').fill('254'), () => page.getByLabel('Team number'), 'Overview'],
+      ['cameras', `#/cameras/${enc('usb-0:1.3')}?tab=pose`, '.cam-edit-video', async () => page.getByLabel('Max tag distance (m)').fill('9.5'), () => page.getByLabel('Max tag distance (m)'), 'Overview'],
+      ['settings', '#/settings', 'text=Robot connection', async () => page.getByLabel('Team number').fill('254'), () => page.getByLabel('Team number'), 'Overview'],
       ['recordings', '#/recordings', 'text=Saved recordings', async () => page.getByLabel('Storage limit (GB)').fill('25'), () => page.getByLabel('Storage limit (GB)'), 'Overview'],
     ] as const) {
       await go(p, hash, ready, 700);
@@ -896,7 +918,7 @@ async function motionAndDisabled(browser: Browser, theme: 'light' | 'dark') {
   await page.waitForSelector('.cam-edit-video');
   await checkPlaceholders(page, `${theme} cameras`);
   await page.goto(`${base}/#/settings`);
-  await page.waitForSelector('text=Field layout');
+  await page.waitForSelector('text=Robot connection');
   await checkPlaceholders(page, theme);
   await page.goto(`${base}/#/recordings`);
   await page.waitForSelector('text=Saved recordings');

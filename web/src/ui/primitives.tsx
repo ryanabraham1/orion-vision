@@ -1,4 +1,4 @@
-import { useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { errorMessage } from '../api/client';
 import { useOffline, useStale } from '../state/context';
 import { IconChevron } from './icons';
@@ -128,8 +128,8 @@ export function PageHead({ title, sub, children, primary, together = false }: { 
 }
 
 /** Show/hide block with a real button (aria-expanded). Closed content is not rendered. */
-export function Disclosure({ label, closedLabel, openLabel, children, className = '', forceOpen = false }: { label?: ReactNode; closedLabel?: ReactNode; openLabel?: ReactNode; children: ReactNode; className?: string; /** Stays open while true (a field inside needs attention). */ forceOpen?: boolean }) {
-  const [open, setOpen] = useState(false);
+export function Disclosure({ label, closedLabel, openLabel, children, className = '', forceOpen = false, defaultOpen = false }: { label?: ReactNode; closedLabel?: ReactNode; openLabel?: ReactNode; children: ReactNode; className?: string; /** Stays open while true (a field inside needs attention). */ forceOpen?: boolean; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   // A field inside needs attention: open it and keep it open (a later click cannot hide the problem, and the section does not collapse mid-edit).
   if (forceOpen && !open) setOpen(true);
   const id = useId();
@@ -148,7 +148,25 @@ export function Disclosure({ label, closedLabel, openLabel, children, className 
   );
 }
 
-export function Field({ label, hint, error, children, htmlFor }: { label: ReactNode; hint?: ReactNode; error?: string; children: (ids: { id: string; describedBy?: string; invalid: boolean }) => ReactNode; htmlFor?: string }) {
+/**
+ * A short hint with the full explanation one click away. Keeps every form row to one line of help by default;
+ * the longer text is plain page text once opened (no hover-only tooltip, so it works on touch and with a screen reader).
+ */
+export function MoreHint({ children, more }: { children: ReactNode; more?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!more) return <>{children}</>;
+  return (
+    <>
+      {children}{' '}
+      {open && <>{more} </>}
+      <button type="button" className="more-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? 'Less' : 'More'}
+      </button>
+    </>
+  );
+}
+
+export function Field({ label, hint, more, error, children, htmlFor }: { label: ReactNode; hint?: ReactNode; /** Longer help shown after "More". */ more?: ReactNode; error?: string; children: (ids: { id: string; describedBy?: string; invalid: boolean }) => ReactNode; htmlFor?: string }) {
   const gen = useId();
   const id = htmlFor ?? gen;
   const hid = `${id}-hint`;
@@ -159,8 +177,14 @@ export function Field({ label, hint, error, children, htmlFor }: { label: ReactN
       <label htmlFor={id}>{label}</label>
       {children({ id, describedBy, invalid: !!error })}
       {hint && !error && (
-        <span id={hid} className="hint">
-          {hint}
+        <span className="hint">
+          <span id={hid}>{hint}</span>
+          {more && (
+            <>
+              {' '}
+              <MoreHint more={more}>{null}</MoreHint>
+            </>
+          )}
         </span>
       )}
       {error && (
@@ -172,9 +196,9 @@ export function Field({ label, hint, error, children, htmlFor }: { label: ReactN
   );
 }
 
-export function TextField({ label, hint, error, className = '', ...rest }: { label: ReactNode; hint?: ReactNode; error?: string } & InputHTMLAttributes<HTMLInputElement>) {
+export function TextField({ label, hint, more, error, className = '', ...rest }: { label: ReactNode; hint?: ReactNode; more?: ReactNode; error?: string } & InputHTMLAttributes<HTMLInputElement>) {
   return (
-    <Field label={label} hint={hint} error={error} htmlFor={rest.id}>
+    <Field label={label} hint={hint} more={more} error={error} htmlFor={rest.id}>
       {({ id, describedBy, invalid }) => <input id={id} className={`input ${className}`} aria-describedby={describedBy} aria-invalid={invalid || undefined} {...rest} />}
     </Field>
   );
@@ -240,4 +264,170 @@ export function Loading({ label = 'Loading…' }: { label?: string }) {
 
 export function Skeleton({ h = 20, w = '100%' }: { h?: number; w?: number | string }) {
   return <div aria-hidden="true" className="skeleton" style={{ height: h, width: w }} />;
+}
+
+// ---------- tabs ----------
+
+export type TabSpec<T extends string> = { id: T; label: ReactNode; /** A field on this tab needs attention (shown as a mark and in the accessible name). */ flagged?: boolean };
+
+/**
+ * WAI-ARIA tabs with automatic activation: arrow keys, Home and End move between tabs. Panels stay mounted
+ * (hidden), so typed-but-unsaved text and validity survive a tab switch; a tab holding an invalid field is flagged.
+ */
+export function Tabs<T extends string>({ label, tabs, value, onChange, idBase }: { label: string; tabs: TabSpec<T>[]; value: T; onChange: (t: T) => void; idBase: string }) {
+  const refs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    let j: number | null = null;
+    if (e.key === 'ArrowRight') j = (i + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') j = (i - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') j = 0;
+    else if (e.key === 'End') j = tabs.length - 1;
+    if (j === null) return;
+    e.preventDefault();
+    const t = tabs[j]!;
+    onChange(t.id);
+    refs.current[t.id]?.focus();
+  };
+  return (
+    <div className="tabs" role="tablist" aria-label={label}>
+      {tabs.map((t, i) => (
+        <button
+          key={t.id}
+          ref={(el) => {
+            refs.current[t.id] = el;
+          }}
+          type="button"
+          role="tab"
+          id={`${idBase}-tab-${t.id}`}
+          aria-selected={t.id === value}
+          aria-controls={`${idBase}-panel-${t.id}`}
+          tabIndex={t.id === value ? 0 : -1}
+          className="tab"
+          onClick={() => onChange(t.id)}
+          onKeyDown={(e) => onKey(e, i)}
+        >
+          {t.label}
+          {t.flagged && (
+            <>
+              {' '}
+              <span className="tab-flag">
+                <span aria-hidden="true">!</span>
+                <span className="sr-only">(needs attention)</span>
+              </span>
+            </>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function TabPanel({ idBase, id, active, children, className = '' }: { idBase: string; id: string; active: boolean; children: ReactNode; className?: string }) {
+  return (
+    <div role="tabpanel" id={`${idBase}-panel-${id}`} aria-labelledby={`${idBase}-tab-${id}`} hidden={!active} className={`tab-panel ${className}`}>
+      {children}
+    </div>
+  );
+}
+
+// ---------- segmented choice ----------
+
+/**
+ * One choice out of a few, shown side by side (native radios, so arrow keys and screen readers work as usual).
+ * Only the selected option's description is shown, under the control.
+ */
+export function Segmented<T extends string>({ legend, name, options, value, onChange, describedBy, children }: { legend: ReactNode; name: string; options: { value: T; label: ReactNode; tag?: ReactNode }[]; value: T; onChange: (v: T) => void; describedBy?: string; /** Below the segments: usually the selected option's description. */ children?: ReactNode }) {
+  return (
+    <fieldset className="segmented" aria-describedby={describedBy}>
+      <legend>{legend}</legend>
+      <div className="seg-row">
+        {options.map((o) => (
+          <label key={o.value} className="seg" data-selected={o.value === value || undefined}>
+            <input type="radio" name={name} value={o.value} checked={o.value === value} onChange={() => onChange(o.value)} />
+            <span className="seg-t">{o.label}</span>
+            {o.tag && (
+              <>
+                {' '}
+                <span className="seg-tag">{o.tag}</span>
+              </>
+            )}
+          </label>
+        ))}
+      </div>
+      {children}
+    </fieldset>
+  );
+}
+
+// ---------- overflow menu ----------
+
+export type MenuItem = { label: string; onSelect: () => void; danger?: boolean; needsDaemon?: boolean };
+
+/** A "⋯" button with a short menu of rarely used actions (WAI-ARIA menu button: arrows, Escape, click outside). */
+export function MenuButton({ label, items }: { label: string; items: MenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const offline = useOffline();
+  const btn = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const enabled = () => Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+  useEffect(() => {
+    if (!open) return;
+    enabled()[0]?.focus();
+    const away = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!menu.current?.contains(t) && !btn.current?.contains(t)) setOpen(false);
+    };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [open]);
+  const close = (focus = true) => {
+    setOpen(false);
+    if (focus) btn.current?.focus();
+  };
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const list = enabled();
+    const i = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!list.length) return;
+      const j = e.key === 'ArrowDown' ? (i + 1) % list.length : (i - 1 + list.length) % list.length;
+      list[j]!.focus();
+    } else if (e.key === 'Tab') {
+      close(false);
+    }
+  };
+  return (
+    <div className="menu-wrap">
+      <button ref={btn} type="button" className="btn icon-btn" aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+        <span aria-hidden="true">⋯</span>
+      </button>
+      {open && (
+        <div ref={menu} id={id} role="menu" aria-label={label} className="menu" tabIndex={-1} onKeyDown={onKey}>
+          {items.map((it) => {
+            const off = !!it.needsDaemon && offline;
+            return (
+              <button
+                key={it.label}
+                type="button"
+                role="menuitem"
+                className={`menu-item ${it.danger ? 'danger' : ''}`}
+                disabled={off}
+                title={off ? OFFLINE_HINT : undefined}
+                onClick={() => {
+                  close();
+                  it.onSelect();
+                }}
+              >
+                {it.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }

@@ -103,45 +103,66 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await sleep(3500); // back online
 
     await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1800);
-    await shot(page, 'cameras', theme);
+    await shot(page, 'cameras', theme); // the Image tab
+    for (const [t, name] of [['Detection', 'cameras-detection'], ['Mounting & pose', 'cameras-pose'], ['Stats', 'cameras-stats']] as const) {
+      await page.getByRole('tab', { name: t, exact: true }).click();
+      await shot(page, name, theme);
+    }
+    await page.getByRole('tab', { name: 'Image', exact: true }).click();
     await offline(page, 'cameras-disconnected', true);
     await sleep(3500);
-    // forget-camera confirmation
+    // the overflow menu and the forget-camera confirmation
     await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1000);
-    await page.getByRole('button', { name: 'Forget this camera' }).click();
+    await page.getByRole('button', { name: 'More camera actions' }).click();
+    await shot(page, 'cameras-menu', theme, false);
+    await page.getByRole('menuitem', { name: 'Forget this camera' }).click();
     await page.getByRole('alertdialog').waitFor();
     await shot(page, 'cameras-forget-dialog', theme, false);
     await page.keyboard.press('Escape');
     // unsaved changes: the bar sticks to the bottom of the viewport while the page scrolls
+    await page.getByRole('tab', { name: 'Mounting & pose', exact: true }).click();
     await page.getByLabel('Max tag distance (m)').fill('7.5');
     await page.evaluate(() => window.scrollTo(0, 420));
     await shot(page, 'cameras-dirty', theme, false);
     await page.getByRole('button', { name: 'Discard' }).click();
-    // advanced detection: scroll to the disclosure, open it and shoot that part of the page
+    // advanced detection and tracking tuning, both open, with a value changed from its default
+    await page.getByRole('tab', { name: 'Detection', exact: true }).click();
+    const tune = page.getByRole('button', { name: /Tracking tuning/ });
+    await tune.click();
+    await page.getByLabel(/Most windows/).fill('24');
+    await tune.scrollIntoViewIfNeeded();
+    await shot(page, 'cameras-advanced', theme, false);
     const adv = page.getByRole('button', { name: /Advanced detection/ });
     await adv.scrollIntoViewIfNeeded();
     await adv.click();
-    await page.getByLabel(/Keep a lost tag/).scrollIntoViewIfNeeded();
-    await shot(page, 'cameras-advanced', theme, false);
-    // tag tracking switched off: the readout says so and the advanced values are greyed but readable
-    const trackSwitch = page.getByRole('switch', { name: 'Tag tracking' });
-    await trackSwitch.scrollIntoViewIfNeeded();
-    await trackSwitch.click();
-    await page.getByRole('button', { name: 'Save changes' }).click();
-    await page.waitForSelector('text=Off — scanning the whole frame.');
-    await sleep(500);
-    await page.getByLabel(/Keep a lost tag/).scrollIntoViewIfNeeded();
-    await shot(page, 'cameras-tracking-off-advanced', theme, false);
+    await adv.scrollIntoViewIfNeeded();
+    await shot(page, 'cameras-detection-advanced', theme, false);
+    await page.getByRole('button', { name: 'Discard' }).click();
     await page.evaluate(() => window.scrollTo(0, 0));
-    await shot(page, 'cameras-tracking-off', theme, false);
-    await trackSwitch.click();
+    // the search mode set to map-trusted: the warning in the description
+    await page.getByRole('radio', { name: /^Map-trusted/ }).click({ force: true });
+    await shot(page, 'cameras-map-trusted', theme, false);
+    await page.getByRole('button', { name: 'Discard' }).click();
+    // full scan: no tuning, and the Stats tab says tracking is off
+    await page.getByRole('radio', { name: 'Full scan' }).click({ force: true });
     await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.waitForSelector('.dirty-bar', { state: 'detached' }).catch(() => undefined);
+    await sleep(500);
+    await shot(page, 'cameras-tracking-off', theme, false);
+    await page.getByRole('tab', { name: 'Stats', exact: true }).click();
+    await page.waitForSelector('text=Off — scanning the whole frame.');
+    await shot(page, 'cameras-tracking-off-stats', theme, false);
+    await page.getByRole('tab', { name: 'Detection', exact: true }).click();
+    await page.getByRole('radio', { name: 'Map-guided' }).click({ force: true });
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await page.getByRole('tab', { name: 'Stats', exact: true }).click();
     await page.waitForSelector('text=Frames tracked, last second');
     // a fallback full scan, with its reason in words
     daemon.trackingPin = 'fallback_full';
     await sleep(900);
     await shot(page, 'cameras-tracking-fallback', theme, false);
     daemon.trackingPin = 'tracked';
+    await page.getByRole('tab', { name: 'Image', exact: true }).click();
 
     await visit(page, `#/calibration/${enc}`, 'text=Calibration board', 800);
     await shot(page, 'calibration-setup', theme);
@@ -177,8 +198,13 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await shot(page, 'recordings-delete-dialog', theme, false);
     await page.keyboard.press('Escape');
 
-    await visit(page, '#/settings', 'text=Field layout', 1000);
+    await visit(page, '#/settings', 'text=Robot connection', 1000);
     await shot(page, 'settings', theme);
+    for (const [t, name] of [['Field', 'settings-field'], ['Device', 'settings-device'], ['Diagnostics', 'settings-diagnostics']] as const) {
+      await page.getByRole('tab', { name: t, exact: true }).click();
+      await shot(page, name, theme);
+    }
+    await page.getByRole('tab', { name: 'Robot', exact: true }).click();
     // robot off: every candidate address says why it is not connected
     daemon.robotUp = false;
     await sleep(1500);
@@ -192,10 +218,12 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.getByRole('button', { name: 'Discard' }).click();
     daemon.robotUp = true;
     await sleep(800);
+    await page.getByRole('tab', { name: 'Device', exact: true }).click();
     await page.getByRole('button', { name: 'Reboot device' }).click();
     await page.getByRole('alertdialog').waitFor();
     await shot(page, 'settings-reboot-dialog', theme, false);
     await page.keyboard.press('Escape');
+    await page.getByRole('tab', { name: 'Robot', exact: true }).click();
     await page.getByLabel('Team number').fill('254');
     await page.evaluate(() => window.scrollTo(0, 0));
     await shot(page, 'settings-dirty', theme, false);
@@ -227,11 +255,11 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     homeAgain();
     await sleep(1200);
     // client-side range error, the Advanced section opens by itself; then a daemon 400 under its field
-    await page.getByLabel('Competition budget (Mbit/s)').fill('0.1');
+    await page.getByLabel('Field budget (Mbit/s)').fill('0.1');
     await page.getByRole('button', { name: 'Advanced' }).click();
     await page.getByLabel('Dashboard event rate (per second)').fill('45');
     await shotEl(netCard(page), 'settings-network-invalid', theme);
-    await page.getByLabel('Competition budget (Mbit/s)').fill('6');
+    await page.getByLabel('Field budget (Mbit/s)').fill('6');
     await page.getByLabel('Dashboard event rate (per second)').fill('10');
     daemon.faults.push({ match: '/settings', method: 'PUT', once: true, res: { status: 400, json: { error: { code: 'invalid', message: 'network.competitionBudgetMbps: must be a number in [0.5, 100]' } } } });
     await page.getByRole('button', { name: 'Save changes' }).click();
@@ -309,8 +337,10 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.keyboard.press('Escape');
     await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1500);
     await shot(page, 'phone-cameras', theme);
-    await page.getByRole('switch', { name: 'Tag tracking' }).scrollIntoViewIfNeeded();
+    await page.getByRole('tab', { name: 'Detection', exact: true }).click();
+    await page.getByRole('heading', { name: 'Search mode' }).scrollIntoViewIfNeeded();
     await shot(page, 'phone-cameras-tracking', theme, false);
+    await page.getByRole('tab', { name: 'Mounting & pose', exact: true }).click();
     await page.getByLabel('Max tag distance (m)').fill('7.5');
     await page.evaluate(() => window.scrollTo(0, 700));
     await shot(page, 'phone-cameras-dirty', theme, false);
@@ -318,14 +348,14 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await offline(page, 'phone-cameras-disconnected', false);
     await sleep(3500);
     // the banner above the unsaved-changes bar
-    await visit(page, '#/settings', 'text=Field layout', 800);
+    await visit(page, '#/settings', 'text=Robot connection', 800);
     await page.getByLabel('Team number').fill('254');
     await offline(page, 'phone-settings-dirty-disconnected', false);
     await sleep(3500);
     await page.getByRole('button', { name: 'Discard' }).click();
     await visit(page, '#/recordings', 'text=Saved recordings', 1200);
     await shot(page, 'phone-recordings', theme);
-    await visit(page, '#/settings', 'text=Field layout', 800);
+    await visit(page, '#/settings', 'text=Robot connection', 800);
     await shot(page, 'phone-settings', theme);
     daemon.fmsAttached = true;
     openPreviews();
@@ -381,7 +411,7 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await visit(page, '#/', '.cam-card', 2500);
     await shot(page, 'phone320-overview-recording', theme, false);
     await post(page, '/api/v1/recording/stop');
-    await visit(page, '#/settings', 'text=Field layout', 800);
+    await visit(page, '#/settings', 'text=Robot connection', 800);
     await shot(page, 'phone320-settings', theme);
     daemon.fmsAttached = true;
     openPreviews();
@@ -392,7 +422,7 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await visit(page, '#/', '.cam-card', 3000);
     await shot(page, 'phone320-overview-field', theme, false);
     homeAgain();
-    await visit(page, '#/settings', 'text=Field layout', 800);
+    await visit(page, '#/settings', 'text=Robot connection', 800);
     await offline(page, 'phone320-settings-disconnected', false);
     await sleep(3500);
     // a long camera name beside the fps readout, and a saved camera that is switched off

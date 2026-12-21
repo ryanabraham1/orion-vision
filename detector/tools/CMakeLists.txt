@@ -47,3 +47,9 @@ endif()
 add_executable(orion-bench bench/bench_main.cpp)
 target_link_libraries(orion-bench PRIVATE orion_synth)
 install(TARGETS orion-bench RUNTIME DESTINATION bin)
+
+# Head-to-head runner (napa_compare/README.md). This target is Orion only; the NAPA variant of the same
+# source is built by napa_compare/fetch_napa.sh against a locally fetched NAPA and is never installed.
+add_executable(orion-pgm-runner napa_compare/runner.cpp)
+target_link_libraries(orion-pgm-runner PRIVATE orion::detect)
+target_compile_options(orion-pgm-runner PRIVATE -Wall -Wextra)

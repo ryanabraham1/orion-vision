@@ -56,4 +56,12 @@ struct DeviceNode {
 /// Lists capture devices (video-index0 nodes) under `by_path_dir` (default /dev/v4l/by-path).
 std::vector<DeviceNode> list_devices(const std::string& by_path_dir = "/dev/v4l/by-path");
 
+/// Devices to offer as "new, not configured". udev (v252+) creates two by-path links for one USB
+/// camera, the legacy "...-usb-0:1:1.0" and "...-usbv2-/usbv3-0:1:1.0", both resolving to the
+/// same /dev/videoN, and each yields a different camera id. A node is dropped when any node for
+/// the same device is configured (`configured_ids`), and the remaining aliases are collapsed to
+/// one per device (the "-usbv" link preferred). Order follows `all`.
+std::vector<DeviceNode> unconfigured_devices(const std::vector<DeviceNode>& all,
+                                             const std::vector<std::string>& configured_ids);
+
 }  // namespace orion::v4l2

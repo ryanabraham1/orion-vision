@@ -120,6 +120,7 @@ struct QuadParams {
   float cos_critical_rad = 0.98480775f;
   float max_line_fit_mse = 10.0f;
   int tag_width = 8;          // smallest family width_at_border (scaled by decimation, >= 3)
+  float max_aspect = 0;       // reject clusters with a longer bbox side > max_aspect x the shorter (0 = off)
   bool normal_border = true;
   bool reversed_border = false;
 };

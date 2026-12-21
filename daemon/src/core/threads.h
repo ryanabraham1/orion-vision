@@ -6,8 +6,14 @@
 
 namespace orion {
 
-/// CPUs this process may run on (sched_getaffinity), sorted.
+/// CPUs this process may run on (the main thread's affinity), sorted. Independent of the calling
+/// thread's own pinning, so it is safe to call from a thread pinned to the background cores.
 std::vector<int> available_cpus();
+
+/// CPU-plan slot for a camera pipeline being created: the lowest index no running pipeline uses
+/// (slot 0 -> CPUs 4,5, slot 1 -> 6,7 on an RK3588). Slots must not follow the sorted order of
+/// camera ids: a camera added while others run would otherwise share a running camera's cores.
+int free_pipeline_index(const std::vector<int>& used);
 
 struct CpuPlan {
   std::vector<int> pipeline;     // camera capture/decode/detect/pose/publish threads

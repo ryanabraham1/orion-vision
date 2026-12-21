@@ -485,6 +485,12 @@ bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch&
     ymin = std::min(ymin, pts[i].y);
   }
   if ((xmax - xmin) * (ymax - ymin) < qp.tag_width) return false;
+  if (qp.max_aspect > 0) {
+    // Long thin cluster (blinds, cables, edges): cannot be a tag at any usable tilt. Checked on
+    // the bounding box from the same pass, before polarity, angle sort and corner search.
+    const int bw = xmax - xmin, bh = ymax - ymin;
+    if (static_cast<float>(std::max(bw, bh)) > qp.max_aspect * static_cast<float>(std::max(1, std::min(bw, bh)))) return false;
+  }
 
   const float cx = static_cast<float>((xmin + xmax) * 0.5 + 0.05118);
   const float cy = static_cast<float>((ymin + ymax) * 0.5 + -0.028581);

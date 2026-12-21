@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { urls } from '../api/client';
-import type { CalibrationSession, FrameResult, Rect4 } from '../api/types';
+import type { CalibrationSession, FrameResult, PoseModel, Rect4 } from '../api/types';
 import { useDocumentVisible } from '../lib/hooks';
 import { reducedCaption, refusalText, streamFor, type StreamRefusal } from '../lib/network';
+import { drawObjects, objectsOn, type Placed } from '../lib/objects';
+import { setObjectOverlay, setOverlayMode, useObjectOverlay, useOverlayMode } from '../lib/overlayMode';
+import { isAmbiguous, projectTag, projectionRadius, usableModel, type Pt } from '../lib/pose3d';
 import { isOffline, useLive, useLiveStore } from '../state/context';
+import type { LiveState } from '../state/live';
 import { Button } from './primitives';
 
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -99,6 +103,48 @@ function SearchLegend() {
  * while the element is on screen, the tab is visible and the camera is streaming; otherwise the
  * <img> is pointed at a 1×1 gif, which makes the browser cancel the request.
  */
+type PoseAvail = 'ok' | 'uncalibrated' | 'unsupported' | 'unknown';
+
+/** Whether this camera's per-tag poses can be drawn in 3D (a primitive, so the preview re-renders only when it changes). */
+function poseAvailability(s: LiveState, camera: string): PoseAvail {
+  const c = s.status?.cameras.find((x) => x.id === camera);
+  if (!c) return 'unknown';
+  if (!('poseModel' in c)) return 'unsupported'; // a daemon from before the 3D overlay
+  return c.poseModel ? 'ok' : 'uncalibrated';
+}
+
+/** Whether this camera has object detection switched on: only then is there anything for the "Objects" switch to show. */
+function hasObjectDetection(s: LiveState, camera: string): boolean {
+  return objectsOn(s.status?.cameras.find((x) => x.id === camera)?.objectDetection);
+}
+
+/** Top right of a live preview: the tag overlay as 2D / 3D and, on a camera that detects objects, the object boxes on / off. */
+function OverlayModeSwitch({ avail, objects }: { avail: PoseAvail; objects: boolean }) {
+  const mode = useOverlayMode();
+  const showObjects = useObjectOverlay();
+  const hint = mode !== '3d' ? null : avail === 'uncalibrated' ? '3D needs a calibration for this resolution' : avail === 'unsupported' ? '3D needs a newer coprocessor version' : null;
+  return (
+    <div className="overlay-mode">
+      <div role="group" aria-label="Tag overlay" className="overlay-seg">
+        <button type="button" aria-pressed={mode === '2d'} onClick={() => setOverlayMode('2d')} title="Tag outlines and IDs">
+          <span>2D</span>
+        </button>
+        <button type="button" aria-pressed={mode === '3d'} onClick={() => setOverlayMode('3d')} title="Also each tag's estimated pose: a cube on the tag and its x (red), y (green), z (blue) axes; dashed when ambiguous">
+          <span>3D</span>
+        </button>
+      </div>
+      {objects && (
+        <div role="group" aria-label="Object overlay" className="overlay-seg">
+          <button type="button" aria-pressed={showObjects} onClick={() => setObjectOverlay(!showObjects)} title="Boxes around detected objects, with the label, the confidence and, when known, the distance">
+            <span>Objects</span>
+          </button>
+        </div>
+      )}
+      {hint && <p className="overlay-hint">{hint}</p>}
+    </div>
+  );
+}
+
 /** Unique per connection for the life of the page: the same address would let the browser reuse a cancelled stream's image when a preview is mounted again (Overview, then back). */
 let connectionSeq = 0;
 
@@ -107,6 +153,10 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   const docVisible = useDocumentVisible();
   const store = useLiveStore();
   const offline = useLive(isOffline);
+  const overlayMode = useOverlayMode();
+  const poseAvail = useLive((s) => poseAvailability(s, camera));
+  const detectsObjects = useLive((s) => hasObjectDetection(s, camera));
+  const showObjects = useObjectOverlay();
   const imgRef = useRef<HTMLImageElement>(null);
   // While the daemon is unreachable the stream is closed and the last frame stays on screen, frozen, under a "No connection" overlay.
   const [frozen, setFrozen] = useState<string | null>(null);
@@ -129,6 +179,17 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
   useEffect(() => {
     if (!offline) setFrozen(null);
   }, [offline]);
+  // Close the stream when the preview unmounts (switching tabs). Removing an <img> from the page
+  // does not cancel its multipart request in Chromium until the element is garbage collected, so
+  // each tab switch could leave a stream open. The browser allows 6 connections per host; leaked
+  // streams plus the event stream used them up and every API call of the next tab queued behind
+  // them. Pointing the (captured) element at the blank gif cancels the request at once.
+  useEffect(() => {
+    const img = imgRef.current;
+    return () => {
+      if (img) img.src = BLANK;
+    };
+  }, []);
   const want = inView && docVisible && streaming && !offline;
   const [nonce, setNonce] = useState(0);
   const [phase, setPhase] = useState<'idle' | 'loading' | 'live' | 'error' | 'refused'>('idle');
@@ -254,12 +315,13 @@ export function Preview({ camera, streaming, offlineReason, scale = 2, fps = 15,
     <div ref={box} className={`video ${offline ? 'frozen' : ''} ${className}`}>
       {offline && frozen && <img src={frozen} alt="" aria-hidden="true" draggable={false} className="freeze" />}
       <img ref={imgRef} src={src} alt="" aria-hidden="true" draggable={false} onLoad={want ? onLoad : undefined} onError={want ? failed : undefined} style={{ visibility: phase === 'live' && streaming && !offline ? 'visible' : 'hidden' }} data-testid={`preview-${camera}`} data-streaming={want ? 'true' : 'false'} />
-      {streaming && !offline && overlay === 'tags' && phase !== 'refused' && <TagOverlay camera={camera} showDistance={tagDistance} searchWindows={searchWindows} />}
+      {streaming && !offline && overlay === 'tags' && phase !== 'refused' && <TagOverlay camera={camera} showDistance={tagDistance} searchWindows={searchWindows} pose3d={overlayMode === '3d'} objects={detectsObjects && showObjects} />}
       {streaming && !offline && overlay === 'calibration' && <CalibrationOverlay camera={camera} />}
       {message && <div className="msg" role="status">{message}</div>}
       {label && streaming && !offline && <div className="corner tl">{label}</div>}
       {streaming && !offline && phase !== 'refused' && <StreamNote camera={camera} />}
       {streaming && !offline && overlay === 'tags' && searchWindows && <SearchLegend />}
+      {streaming && !offline && overlay === 'tags' && phase !== 'refused' && <OverlayModeSwitch avail={poseAvail} objects={detectsObjects} />}
       {!offline && children}
     </div>
   );
@@ -369,7 +431,54 @@ export function drawSearch(ctx: CanvasRenderingContext2D, f: FrameResult, r: { x
   ctx.restore();
 }
 
-export function TagOverlay({ camera, showDistance, searchWindows = false }: { camera: string; showDistance: boolean; searchWindows?: boolean }) {
+const AXIS_COLOURS = { x: '#ef4444', y: '#22c55e', z: '#3b82f6' } as const;
+
+/**
+ * Each tag's estimated pose (TagObservation.cameraToTag) as a wireframe cube standing on the tag and
+ * its axes, projected with the daemon's own camera model (status.poseModel). Ambiguous poses (the
+ * daemon would not trust them alone) are dimmed and dashed rather than hidden. Draws nothing for a
+ * tag without a pose, so the 2D outline drawn after it is all that shows then.
+ */
+export function drawPose3d(ctx: CanvasRenderingContext2D, f: FrameResult, model: PoseModel, r: { x: number; y: number; scale: number }, cubeColour: string) {
+  const rMax = projectionRadius(model);
+  const line = (pts: Pt[]) => {
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(r.x + x * r.scale, r.y + y * r.scale) : ctx.lineTo(r.x + x * r.scale, r.y + y * r.scale)));
+  };
+  const stroke = (lines: Pt[][], colour: string, width: number) => {
+    for (const l of lines) {
+      line(l);
+      ctx.lineWidth = width + 2;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+      ctx.stroke();
+      ctx.lineWidth = width;
+      ctx.strokeStyle = colour;
+      ctx.stroke();
+    }
+  };
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (const t of f.tags) {
+    if (!t.cameraToTag) continue;
+    const p = projectTag(model, t.cameraToTag, rMax);
+    const ambiguous = isAmbiguous(t.ambiguity, model);
+    ctx.globalAlpha = ambiguous ? 0.55 : 1;
+    ctx.setLineDash(ambiguous ? [5, 4] : []);
+    stroke(p.cube, cubeColour, 1.5);
+    stroke(p.axes.x, AXIS_COLOURS.x, 2.5);
+    stroke(p.axes.y, AXIS_COLOURS.y, 2.5);
+    stroke(p.axes.z, AXIS_COLOURS.z, 2.5);
+  }
+  ctx.restore();
+}
+
+/**
+ * The canvas over a live preview: tag outlines (2D or 3D), the tracking search windows and, with `objects`, the boxes of the
+ * latest object-detection result. Tags and objects arrive as separate events; each is placed with the size of the image it
+ * refers to, and their captions share one list so they never cover each other.
+ */
+export function TagOverlay({ camera, showDistance, searchWindows = false, pose3d = false, objects = false }: { camera: string; showDistance: boolean; searchWindows?: boolean; pose3d?: boolean; objects?: boolean }) {
   const store = useLiveStore();
   const { ref, size } = useCanvas();
   useEffect(() => {
@@ -386,16 +495,23 @@ export function TagOverlay({ camera, showDistance, searchWindows = false }: { ca
       const { w, h, dpr } = size.current;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const placed: Placed[] = [];
+      // Objects first, so tag outlines and their IDs stay on top. The store drops a result that is stale or whose detector is off.
+      const found = objects ? store.getObjects(camera) : undefined;
+      if (found && found.width > 0 && found.height > 0) drawObjects(ctx, found, containRect(w, h, found.width, found.height), { w, h }, placed);
       if (!latest || performance.now() - lastAt > 1500) return;
       const r = containRect(w, h, latest.width, latest.height);
       if (searchWindows) drawSearch(ctx, latest, r, bandTrail, performance.now());
       const stroke = cssVar(canvas, '--tag', '#b45309');
       const text = cssVar(canvas, '--on-tag', '#ffffff');
+      if (pose3d) {
+        const model = store.getState().status?.cameras.find((c) => c.id === camera)?.poseModel;
+        if (usableModel(model, latest.width, latest.height)) drawPose3d(ctx, latest, model, r, cssVar(canvas, '--tag-3d', '#fbbf24'));
+      }
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       ctx.font = '600 11px "Geist Mono", ui-monospace, monospace';
       ctx.textBaseline = 'middle';
-      const placed: { x: number; y: number; w: number }[] = [];
       for (const t of latest.tags) {
         if (t.corners.length < 4) continue;
         ctx.strokeStyle = stroke;
@@ -438,15 +554,17 @@ export function TagOverlay({ camera, showDistance, searchWindows = false }: { ca
       lastAt = performance.now();
       schedule();
     });
+    const offObjects = objects ? store.onObjects(camera, schedule) : () => {};
     const clear = setInterval(schedule, 1000); // lets stale overlays disappear
     schedule();
     return () => {
       off();
+      offObjects();
       clearInterval(clear);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [store, camera, showDistance, searchWindows, ref, size]);
-  return <canvas ref={ref} aria-hidden="true" />;
+  }, [store, camera, showDistance, searchWindows, pose3d, objects, ref, size]);
+  return <canvas ref={ref} aria-hidden="true" data-overlay={pose3d ? '3d' : '2d'} data-objects={objects ? 'on' : 'off'} />;
 }
 
 export function CalibrationOverlay({ camera }: { camera: string }) {

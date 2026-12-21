@@ -75,6 +75,7 @@ class FastBackend final : public Backend {
     const float crit = static_cast<float>(cfg.critical_angle_deg * M_PI / 180.0);
     qp_.cos_critical_rad = detmath::cos(crit);
     qp_.max_line_fit_mse = cfg.max_line_fit_mse;
+    qp_.max_aspect = cfg.max_cluster_aspect > 0 ? cfg.max_cluster_aspect : 0.0f;
     qp_.normal_border = !fam_->reversed_border;
     qp_.reversed_border = fam_->reversed_border;
     decimate_ = cfg.quad_decimate > 1.0f ? cfg.quad_decimate : 1.0f;

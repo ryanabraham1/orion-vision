@@ -4,6 +4,8 @@
 #include "camera/v4l2_logic.h"
 #include "core/threads.h"
 
+#include <thread>
+
 using namespace orion;
 using namespace orion::v4l2;
 
@@ -88,4 +90,54 @@ TEST_CASE("cpu plan: two cameras on the A76 pairs, background on the A55s, no pi
   CHECK(background_cpus(all) == std::vector<int>{0, 1, 2, 3});
   CHECK(plan_cpus(0, {0, 1, 2, 3}).pipeline.empty());
   CHECK(plan_cpus(0, all, {7}).pipeline == std::vector<int>{7});
+}
+
+TEST_CASE("v4l2: legacy and usbvN by-path aliases of one camera are one device") {
+  auto node = [](const std::string& n, const std::string& dev) {
+    return DeviceNode{"/dev/v4l/by-path/" + n, dev, camera_id_from_by_path(n)};
+  };
+  const auto c0_new = node("platform-fc800000.usb-usbv2-0:1:1.0-video-index0", "/dev/video0");
+  const auto c0_old = node("platform-fc800000.usb-usb-0:1:1.0-video-index0", "/dev/video0");
+  const auto c1_new = node("platform-xhci-hcd.8.auto-usbv3-0:1:1.0-video-index0", "/dev/video2");
+  const auto c1_old = node("platform-xhci-hcd.8.auto-usb-0:1:1.0-video-index0", "/dev/video2");
+  const auto c2_old = node("platform-xhci-hcd.0.auto-usb-0:1:1.0-video-index0", "/dev/video4");
+  const std::vector<DeviceNode> all = {c0_old, c0_new, c1_old, c1_new, c2_old};
+
+  // Both cameras configured (by either alias): only the genuinely new third camera is offered.
+  auto u = unconfigured_devices(all, {c0_new.id, c1_old.id});
+  REQUIRE(u.size() == 1);
+  CHECK(u[0].id == c2_old.id);
+
+  // Nothing configured: one entry per device, the -usbv alias preferred when there is one.
+  u = unconfigured_devices(all, {});
+  REQUIRE(u.size() == 3);
+  CHECK(u[0].id == c0_new.id);
+  CHECK(u[1].id == c1_new.id);
+  CHECK(u[2].id == c2_old.id);
+}
+
+TEST_CASE("cpu plan: available_cpus ignores the calling thread's own pinning") {
+  // Camera pipelines are restarted from HTTP/status threads pinned to the background cores; the
+  // plan must still see every CPU, or the pipelines stay on the cores they inherited.
+  const std::vector<int> before = available_cpus();
+  REQUIRE(!before.empty());
+  std::vector<int> seen;
+  std::thread t([&] {
+    pin_current_thread({before.front()});
+    seen = available_cpus();
+  });
+  t.join();
+  CHECK(seen == before);
+}
+
+TEST_CASE("cpu plan: a camera added while others run takes a free slot, not its sorted position") {
+  CHECK(free_pipeline_index({}) == 0);
+  CHECK(free_pipeline_index({0}) == 1);
+  // Cameras "b" (slot 0) and "c" (slot 1) run; "a" is added and sorts first. By id order it would
+  // get slot 0 and share CPUs 4,5 with "b"; the free slot is 2 (the shared big cores).
+  CHECK(free_pipeline_index({0, 1}) == 2);
+  // "b" (slot 0) was deleted: the next camera reuses slot 0 instead of piling onto slot 2.
+  CHECK(free_pipeline_index({1, 2}) == 0);
+  const std::vector<int> all = {0, 1, 2, 3, 4, 5, 6, 7};
+  CHECK(plan_cpus(free_pipeline_index({0}), all).pipeline == std::vector<int>{6, 7});
 }

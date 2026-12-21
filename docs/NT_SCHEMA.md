@@ -107,6 +107,72 @@ It has not been checked against real camera data yet.
 With `COVARIANCE` clear (pose not valid, `pose.weightedSolve` false, or a degenerate solve), the
 std devs are the distance heuristic used before 0.3 and `corr_*` are 0.
 
+### `/orion/<cam>/objects` — type `raw`, type string `orion.objects.v1`
+
+Neural-network object detections (see `docs/OBJECT_DETECTION.md`). Published only while object
+detection is enabled on the camera: one value per frame the NPU processed, **also when zero objects
+are seen**. Object detection runs beside the AprilTag pipeline at its own rate, so `frame_seq`
+skips the frames the NPU did not take. Values are published in capture order; a result that
+finishes after a newer one was already published is dropped. Same publish options as
+`observation`.
+
+```
+Header (72 bytes)
+  u8   version            = 1
+  u8   flags              bit0 TIME_SYNCED, bit1 CALIBRATED (the camera has a calibration for this
+                          mode: n* fields are valid and positions may be)
+  u16  num_objects        0..64
+  u32  frame_seq          camera frame the detections belong to (same counter as observation)
+  i64  capture_time_us    server time base (same as the NT timestamp)
+  u32  latency_us         capture → publish
+  u32  inference_us       time the NPU spent on this frame
+  u16  image_width
+  u16  image_height
+  f32  fps                measured object-detection result rate
+  f32  focal_px           (fx + fy) / 2 of the calibration; 0 when not CALIBRATED
+  f32  r2c[7]             robot → camera transform used for the positions: x, y, z, qw, qx, qy, qz
+  u32  model_hash         FNV-1a (32 bit) of the model id; changes when another model is selected
+  u32  reserved           = 0
+
+Per object (72 bytes each, num_objects entries, sorted by confidence, highest first)
+  u16  class_id           index into /orion/<cam>/object_classes
+  u8   flags              bit0 BEARING_VALID   n* fields are valid (camera calibrated)
+                          bit1 POSITION_VALID  rx, ry, rz and range_std_m are valid
+                          bit2 CLIPPED         the box touches the image border (object partly out of view)
+                          bit3 GROUND          the ground-plane solve contributed to the position
+                          bit4 SIZE            the known-size solve contributed to the position
+                          bit5 FLOOR_CONTACT   no geometry is known for this class: the position is the
+                                               point on the floor under the bottom edge of the box
+  u8   reserved           = 0
+  u32  track_id           stable while this camera keeps tracking the object; never 0
+  f32  confidence         0..1
+  f32  x1, y1, x2, y2     bounding box, raw (distorted) image pixels, x1 < x2, y1 < y2
+  f32  ncx, ncy           box centre, undistorted normalized image coordinates (see below)
+  f32  nx1, ny1           x of the undistorted left-edge midpoint, y of the top-edge midpoint
+  f32  nx2, ny2           x of the undistorted right-edge midpoint, y of the bottom-edge midpoint
+  f32  rx, ry, rz         robot → object position, robot frame, metres
+  f32  range_std_m        1-sigma uncertainty of the camera → object distance
+  u16  age_frames         results this track has been seen in (saturates at 65535)
+  u16  reserved           = 0
+```
+
+Total = 72 + 72·num_objects bytes; a reader must reject any other length or version. Fields that
+are not valid (`n*` without `BEARING_VALID`; `r*` and `range_std_m` without `POSITION_VALID`) are
+NaN.
+
+**Normalized coordinates** are pinhole coordinates after undoing the lens distortion, in the
+OpenCV optical frame (x right, y down, z = 1 along the optical axis). The ray through `(nx, ny)`
+in the WPILib camera frame (x out of the lens, y left, z up) is `(1, −nx, −ny)`. So the bearing of
+the box centre is `yaw = atan2(−ncx, 1)` (positive = left, counter-clockwise like every WPILib
+angle) and `elevation = atan2(−ncy, sqrt(1 + ncx²))` (positive = up). `orionlib` computes these.
+
+**Position** (`rx, ry, rz`): the object's centre in the robot frame (origin on the floor at the
+robot centre, x forward, y left, z up), solved by oriond from the calibration, the robot → camera
+transform and the class geometry stored with the model. The method and its limits are specified in
+`docs/OBJECT_DETECTION.md` ("3D position"); `orionlib` implements the same solve so robot code can
+redo it with its own geometry. The field position is `robotPose ∘ (rx, ry, rz)` with the robot pose
+**at `capture_time_us`** (`poseEstimator.sampleAt`), which `orionlib` also does.
+
 ### Convenience / debugging topics (also capture-timestamped)
 
 | Topic | Type | Notes |
@@ -118,6 +184,8 @@ std devs are the distance heuristic used before 0.3 and `corr_*` are 0.
 | `/orion/<cam>/latency_ms` | `double` | capture → publish, 5 Hz |
 | `/orion/<cam>/connected` | `boolean` | |
 | `/orion/<cam>/tracking_mode` | `string` | every processed frame: `"full"`, `"tracked"` or `"fallback_full"` (temporal tag tracking; see `docs/API.md` `TrackingStatus`) |
+| `/orion/<cam>/object_classes` | `string[]` | retained; labels of the active object-detection model, index = `class_id`. Published when the model (or its labels) changes |
+| `/orion/<cam>/object_poses` | `struct:Pose3d[]` | field positions of the detected objects (identity rotation), for AdvantageScope. Only while the robot publishes `/orion/robot/pose` (oriond needs the robot pose at capture time); rate-limited like the other convenience topics |
 | `/orion/<cam>/recording/frame_index` | `int` | every recorded frame, capture-timestamped |
 | `/orion/<cam>/recording/file` | `string` | basename of the current recording, `""` when idle |
 | `/orion/status/version` | `string` | |
@@ -153,7 +221,21 @@ published 1.57 Mbit/s to the server. NT4 servers only forward values (and announ
 topics a client subscribes to. The robot-side link (coprocessor to roboRIO, usually wired) always
 carries everything oriond publishes.
 
-## Robot → coprocessor (published by `orionlib`)
+### Simulation-only topics (`orion::OrionVisionSim`, `docs/SIMULATION.md`)
+
+While robot code runs the vision simulator, it publishes every topic above that `OrionCamera` reads
+(`observation`, `pose`, `tag_ids`, `fps`, `latency_ms`, `connected`), the same way oriond does. It
+also publishes the following, so a dashboard can render each camera's view. oriond does not publish
+these.
+
+| Topic | Type | Notes |
+|---|---|---|
+| `/orion/sim/active` | `boolean` | true while a simulator runs |
+| `/orion/<cam>/camera_pose` | `struct:Pose3d` | true field → camera pose at capture time, WPILib camera frame (x out of the lens, y left, z up); every frame, capture-timestamped |
+| `/orion/<cam>/camera_info` | `double[11]` | `{width, height, fx, fy, cx, cy, k1, k2, p1, p2, k3}`: pinhole intrinsics in pixels and OpenCV distortion; once a second |
+| `/orion/<cam>/sim/robot_to_camera` | `double[7]` | `{x, y, z, qw, qx, qy, qz}` the mount the simulator uses; on change and once a second |
+
+
 
 | Topic | Type | Notes |
 |---|---|---|
@@ -161,7 +243,7 @@ carries everything oriond publishes.
 | `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
 | `/orion/robot/pose` | `double[]` `{x_m, y_m, yaw_rad, vx_mps, vy_mps, omega_rad_s}` | optional; the robot's fused pose estimate (WPILib blue-origin field frame) and field-relative velocity, `sendAll`, ≥ 50 Hz, NT timestamp = sample time, flushed like `heading`. A 3-element value means zero velocity. Used only to predict where tags will appear in the image (map-guided detection, `docs/API.md` Tracking); it never enters the pose solve. Kept in a 1 s buffer, interpolated at capture time, extrapolated at most 50 ms with the velocity. Without it oriond falls back to its own last vision pose advanced by the gyro heading. |
 | `/orion/robot/enabled` | `boolean` | drives auto-record |
-| `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown |
+| `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown. When robot code leaves it empty, oriond builds it from what every WPILib robot publishes under `/FMSInfo` (`EventName`, `MatchType`, `MatchNumber`: `<year><event>_<p\|qm\|e><number>`, the year from oriond's clock, left out before 2020), so recordings on a field are named by match with no robot code |
 | `/orion/robot/alliance` | `string` | `red` / `blue` / `` |
 | `/orion/control/record` | `boolean` | manual record request |
 | `/orion/<cam>/robot_to_camera` | `double[7]` `{x,y,z,qw,qx,qy,qz}` | optional override of the dashboard-configured transform (lets code be the source of truth) |

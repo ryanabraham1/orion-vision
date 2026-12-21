@@ -17,6 +17,8 @@ json control(const ControlInfo& c);
 json camera_status(const CameraStatusData& s);
 json transform(const Pose3& p);   // WPILib Transform3d {x,y,z,rollDeg,pitchDeg,yawDeg}
 json frame_result(const FrameResultData& r);
+json object_status(const objdet::ObjectStatusData& s);    // ObjectDetectionStatus
+json objects_result(const objdet::ObjectsResultData& r);  // ObjectsResult
 json recording_state(const RecordingState& s);
 json log_line(const LogLine& l);
 /// Replace NaN / inf by null everywhere (JSON cannot carry them, and they must never leak).

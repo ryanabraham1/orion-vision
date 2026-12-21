@@ -16,8 +16,12 @@ namespace orion {
 class MkvWriter {
  public:
   ~MkvWriter();
-  bool open(const std::string& path, int width, int height, std::string& err);
-  /// `pts_us` relative to the first frame (monotonic, >= previous). `payload_offset` receives the
+  /// `nominal_fps` > 0 is written as the track's DefaultDuration (players and ffprobe then report a
+  /// frame rate instead of 0/0, and every packet has a duration); the per-frame timestamps stay the
+  /// real capture times (variable frame rate).
+  bool open(const std::string& path, int width, int height, std::string& err, double nominal_fps = 0);
+  /// `pts_us` relative to the first frame; the file's timestamps always start at 0 (the first frame's
+  /// pts is subtracted) and never go backwards. `payload_offset` receives the
   /// absolute file offset of the JPEG bytes.
   bool write_frame(const uint8_t* jpeg, size_t n, int64_t pts_us, uint64_t& payload_offset, std::string& err);
   /// fdatasync (bounded loss on power cut); call ~1 Hz from the writer thread.
@@ -37,6 +41,7 @@ class MkvWriter {
   uint64_t info_pos_ = 0, tracks_pos_ = 0;
   uint64_t duration_pos_ = 0;
   int64_t last_pts_ = 0;
+  int64_t frame_us_ = 16667;   // nominal frame period (Duration of the last frame)
   int64_t first_pts_ = -1;
   uint64_t frames_ = 0;
   struct Cue {

@@ -32,6 +32,7 @@ inline bool apply_one_opt(DetectorConfig& c, const std::string& kv) {
   else if (k == "critical_angle") c.critical_angle_deg = static_cast<float>(d);
   else if (k == "max_mse") c.max_line_fit_mse = static_cast<float>(d);
   else if (k == "contrast_floor") c.contrast_floor_from_margin = d != 0;
+  else if (k == "max_aspect") c.max_cluster_aspect = static_cast<float>(d);
   else if (k == "family") c.family = v == "16h5" ? TagFamily::Tag16h5 : v == "25h9" ? TagFamily::Tag25h9 : TagFamily::Tag36h11;
   else return false;
   return true;

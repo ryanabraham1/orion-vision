@@ -115,7 +115,7 @@ at 60 fps, depending on how many tags are visible), but camera previews are not:
 - **On the field** Orion keeps previews under a competition budget (default 4 Mbit/s) by lowering
   their frame rate, size and quality. Detection, pose data and recording are never touched.
 - Field mode switches on automatically when the robot reports it is attached to the field system.
-  Robot code must call `SetFmsAttached(...)` for that (see [`robotlib/README.md`](robotlib/README.md));
+  Robot code must call `UpdateFromDriverStation()` (or `SetFmsAttached(...)`) for that (see [`robotlib/README.md`](robotlib/README.md));
   it can also be forced on or off under Settings.
 
 ## What is in the box
@@ -124,10 +124,18 @@ at 60 fps, depending on how many tags are visible), but camera previews are not:
 |---|---|
 | `oriond` | The daemon: V4L2 capture, JPEG decode, detection, pose estimation, NetworkTables 4, time sync, recording, HTTP API and the embedded dashboard |
 | Dashboard | Camera setup, live preview, calibration, recordings and settings, served by `oriond` on port 5800 |
-| `robotlib/` | Header-only C++ robot library for WPILib 2026 and the 2027 (SystemCore) alpha |
-| `java/` | Java port of the robot library |
+| Object detection | Optional, per camera: runs the same `.rknn` YOLO models PhotonVision takes on the Orange Pi's NPU beside the tag pipeline, and solves each object's position relative to the robot and on the field. [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md) |
+| `orion-npu` | The small worker process that runs those models through Rockchip's runtime |
+| `robotlib/` | Header-only C++ robot library for WPILib 2026 and the 2027 (SystemCore) alpha, with a vision simulator for robot simulation ([`docs/SIMULATION.md`](docs/SIMULATION.md)) |
 | `orion-bench` | Detector benchmark for measuring your own hardware |
 | `tools/orion-sync` | Aligns recorded video with a `.wpilog` for AdvantageScope |
+
+The live preview draws each detected tag's outline and ID. Its **2D / 3D** switch (top right, remembered
+per browser) also draws each tag's estimated pose, once the camera is calibrated for the current
+resolution: a cube standing on the tag and its x (red), y (green) and z (blue) axes, projected with the
+same lens model the pose solver uses. Ambiguous single-tag poses are dashed and dimmed.
+
+![3D tag overlay on a synthetic camera](docs/img/tag-overlay-3d.png)
 
 ## Install on an Orange Pi 5
 
@@ -188,13 +196,19 @@ Architecture and contracts: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 - **Frame rate on the Pi.** The Pi figures above are estimates. Heavily cluttered scenes are
   expected to exceed the 12 ms detection budget on two cores.
 - **The installer.** `install.sh` has not been run on a real Pi.
+- **Object detection on a real NPU.** Tested end to end with a stand-in for Rockchip's runtime
+  only. No model has been run on an RK3588 through Orion, so its speed there is unknown.
 - **Calibration with a physical board.** Tested against rendered boards only.
 
 ## License
 
 Orion's own code is under the [MIT licence](LICENSE). Third-party components keep their own
 licences, listed in [`detector/THIRD_PARTY.md`](detector/THIRD_PARTY.md),
-[`daemon/THIRD_PARTY.md`](daemon/THIRD_PARTY.md) and [`calib/THIRD_PARTY.md`](calib/THIRD_PARTY.md).
+[`daemon/THIRD_PARTY.md`](daemon/THIRD_PARTY.md), [`calib/THIRD_PARTY.md`](calib/THIRD_PARTY.md) and
+[`npu/THIRD_PARTY.md`](npu/THIRD_PARTY.md). Object detection uses Rockchip's closed-source NPU
+runtime library `librknnrt.so`. It is not Orion's and not in this repository, but the release
+package and the SD-card image carry a copy, under Rockchip's own licence, with the licence text
+next to it (see [`docs/OBJECT_DETECTION.md`](docs/OBJECT_DETECTION.md), "Installing the runtime").
 The SD-card images also contain Armbian and Debian software under their own licences.
 
 ## Flashable SD-card image

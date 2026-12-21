@@ -42,6 +42,61 @@ export function sceneTags(i: number, offset = 0): SceneTag[] {
   return out;
 }
 
+export type SceneObject = { classId: number; trackId: number; box: [number, number, number, number]; clipped: boolean; distanceM: number; confidence: number };
+
+// Things for the object detector: a ball (class 0), a short tube (class 1) and a second ball that drifts in and out at the
+// right edge (so it is clipped for part of the loop and gone for the rest). They sit below the tags.
+const OBJECTS = [
+  { classId: 0, track: 3, cx: 0.24, sway: 0.05, cy: 0.8, size: 0.12, aspect: 1, phase: 0.4, dist: 1.9, conf: 0.91 },
+  { classId: 1, track: 5, cx: 0.6, sway: 0.06, cy: 0.85, size: 0.17, aspect: 0.36, phase: 2.1, dist: 2.6, conf: 0.84 },
+  { classId: 0, track: 8, cx: 0.99, sway: 0.09, cy: 0.71, size: 0.08, aspect: 1, phase: 4.0, dist: 3.8, conf: 0.67 },
+];
+
+/** Objects visible in a camera at loop position `i`, boxes in source pixels (clamped to the image). The rear camera (`offset`) has no tube. */
+export function sceneObjects(i: number, offset = 0): SceneObject[] {
+  const t = (i / LOOP_FRAMES) * Math.PI * 2;
+  const out: SceneObject[] = [];
+  OBJECTS.forEach((g, k) => {
+    if (offset && k === 1) return;
+    const cx = (g.cx + g.sway * Math.sin(t + g.phase + offset)) * SRC_W;
+    const cy = (g.cy + 0.015 * Math.cos(t * 2 + g.phase)) * SRC_H;
+    const w = g.size * SRC_W * (1 + 0.04 * Math.sin(t + k));
+    const h = w * g.aspect;
+    const x1 = Math.max(0, cx - w / 2);
+    const y1 = Math.max(0, cy - h / 2);
+    const x2 = Math.min(SRC_W, cx + w / 2);
+    const y2 = Math.min(SRC_H, cy + h / 2);
+    if (x2 - x1 < 0.3 * w || y2 - y1 < 0.3 * h) return; // mostly outside the picture: not detected
+    const clipped = x1 <= 0 || y1 <= 0 || x2 >= SRC_W || y2 >= SRC_H;
+    out.push({ classId: g.classId, trackId: g.track + offset, box: [x1, y1, x2, y2], clipped, distanceM: g.dist + 0.15 * Math.sin(t + k), confidence: Math.max(0.05, g.conf + 0.04 * Math.sin(t * 3 + k) - (clipped ? 0.12 : 0)) });
+  });
+  return out;
+}
+
+/** The unclipped ellipse of a scene object in preview pixels (the picture shows the whole thing sliding past the edge). */
+function drawObjects(buf: Uint8Array, w: number, h: number, i: number, offset: number, k: number) {
+  const t = (i / LOOP_FRAMES) * Math.PI * 2;
+  OBJECTS.forEach((g, n) => {
+    if (offset && n === 1) return;
+    const cx = (g.cx + g.sway * Math.sin(t + g.phase + offset)) * SRC_W * k;
+    const cy = (g.cy + 0.015 * Math.cos(t * 2 + g.phase)) * SRC_H * k;
+    const rx = (g.size * SRC_W * (1 + 0.04 * Math.sin(t + n)) * k) / 2;
+    const ry = rx * g.aspect;
+    fillEllipse(buf, w, h, cx, cy, rx, ry, 40);
+    fillEllipse(buf, w, h, cx, cy, Math.max(1, rx - 2), Math.max(1, ry - 2), g.classId === 0 ? 176 : 226);
+    if (g.classId === 0) fillEllipse(buf, w, h, cx - rx * 0.3, cy - ry * 0.3, rx * 0.28, ry * 0.28, 214); // a highlight: reads as a ball
+  });
+}
+
+function fillEllipse(buf: Uint8Array, w: number, h: number, cx: number, cy: number, rx: number, ry: number, v: number) {
+  for (let y = Math.max(0, Math.floor(cy - ry)); y <= Math.min(h - 1, Math.ceil(cy + ry)); y++) {
+    const dy = (y - cy) / ry;
+    if (dy * dy > 1) continue;
+    const half = rx * Math.sqrt(1 - dy * dy);
+    for (let x = Math.max(0, Math.ceil(cx - half)); x <= Math.min(w - 1, Math.floor(cx + half)); x++) buf[y * w + x] = v;
+  }
+}
+
 function fillQuad(buf: Uint8Array, w: number, h: number, q: Pt[], v: number) {
   let minY = Infinity;
   let maxY = -Infinity;
@@ -95,6 +150,7 @@ export function previewJpeg(i: number, offset = 0): Buffer {
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) gray[y * w + x] = 70 + Math.round(60 * (x / w) * (1 - y / h)) + ((x * 7 + y * 13) % 5);
   }
+  drawObjects(gray, w, h, i % LOOP_FRAMES, offset, w / SRC_W);
   for (const t of sceneTags(i % LOOP_FRAMES, offset)) drawTag(gray, w, h, t, w / SRC_W);
   const rgba = Buffer.alloc(w * h * 4);
   for (let p = 0; p < w * h; p++) {

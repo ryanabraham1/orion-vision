@@ -46,6 +46,7 @@ class NtBatch {
   void add_string(int handle, int64_t ts, const std::string& v);
   void add_int_array(int handle, int64_t ts, const int64_t* v, size_t n);
   void add_double_array(int handle, int64_t ts, const double* v, size_t n);
+  void add_string_array(int handle, int64_t ts, const std::vector<std::string>& v);
   const std::vector<uint8_t>& bytes() const { return buf_; }
 
  private:

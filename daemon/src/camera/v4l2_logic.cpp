@@ -184,4 +184,27 @@ std::vector<DeviceNode> list_devices(const std::string& dir) {
   return out;
 }
 
+std::vector<DeviceNode> unconfigured_devices(const std::vector<DeviceNode>& all,
+                                             const std::vector<std::string>& configured_ids) {
+  auto configured = [&](const std::string& id) {
+    return std::find(configured_ids.begin(), configured_ids.end(), id) != configured_ids.end();
+  };
+  auto key = [](const DeviceNode& d) { return d.dev.empty() ? d.by_path : d.dev; };
+  auto preferred = [](const DeviceNode& d) { return d.by_path.find("-usbv") != std::string::npos; };
+  std::vector<DeviceNode> out;
+  for (const auto& d : all) {
+    if (configured(d.id)) continue;
+    bool skip = false;
+    for (const auto& o : all) {
+      if (&o == &d || key(o) != key(d)) continue;
+      if (configured(o.id)) skip = true;                              // another alias is configured
+      else if (preferred(o) && !preferred(d)) skip = true;            // keep the -usbv alias
+      else if (preferred(o) == preferred(d) && &o < &d) skip = true;  // tie: keep the first
+      if (skip) break;
+    }
+    if (!skip) out.push_back(d);
+  }
+  return out;
+}
+
 }  // namespace orion::v4l2

@@ -51,6 +51,7 @@ DetectorConfig detector_config(const DetectorCfg& d) {
   c.max_hamming = d.max_hamming;
   c.min_decision_margin = float(d.min_decision_margin);
   c.min_tag_side_px = float(d.min_tag_side_px);
+  c.min_white_black_diff = d.min_white_black_diff;
   return c;   // allowed ids are filtered after detection (they may change per frame via NT)
 }
 
@@ -59,7 +60,7 @@ bool same_detector(const DetectorConfig& a, const DetectorConfig& b) {
          a.quad_sigma == b.quad_sigma && a.refine_edges == b.refine_edges && a.subpixel_refine == b.subpixel_refine &&
          a.decode_sharpening == b.decode_sharpening && a.max_hamming == b.max_hamming &&
          a.min_decision_margin == b.min_decision_margin && a.min_tag_side_px == b.min_tag_side_px &&
-         a.cpu_affinity == b.cpu_affinity;
+         a.min_white_black_diff == b.min_white_black_diff && a.cpu_affinity == b.cpu_affinity;
 }
 
 bool same_pose(const Pose3& a, const Pose3& b) {
@@ -69,19 +70,45 @@ bool same_pose(const Pose3& a, const Pose3& b) {
   return std::fabs(a.t.x - b.t.x) < 1e-12 && std::fabs(a.t.y - b.t.y) < 1e-12 && std::fabs(a.t.z - b.t.z) < 1e-12;
 }
 
+// A pool-owned (tightly packed) copy of a gray frame, e.g. of a zero-copy V4L2 / synthetic buffer
+// that must not outlive its source. Empty if the pool is exhausted.
+FrameRef pool_copy(const FrameRef& src) {
+  const FrameMeta& m = src->meta;
+  FrameRef cpy = src->pool ? src->pool->acquire() : FrameRef();
+  if (!cpy || cpy->capacity < size_t(m.width) * size_t(m.height)) return FrameRef();
+  for (int y = 0; y < m.height; ++y)
+    std::memcpy(cpy->data + size_t(y) * size_t(m.width), src->pixels() + size_t(y) * size_t(m.stride), size_t(m.width));
+  cpy->meta = m;
+  cpy->meta.stride = m.width;
+  return cpy;
+}
+
 }  // namespace
 
 CameraPipeline::CameraPipeline(std::string id, int index, Deps deps)
     : id_(std::move(id)), index_(index), deps_(std::move(deps)) {
   calib_ = std::make_unique<CalibrationService>(id_, *deps_.calibrations);
+  if (deps_.models) {
+    objdet::ObjectPipeline::Deps od;
+    od.nt = deps_.nt;
+    od.clock = deps_.clock;
+    od.models = deps_.models;
+    od.runtime = deps_.npu;
+    od.on_result = deps_.on_frame;
+    objdet_ = std::make_unique<objdet::ObjectPipeline>(id_, std::move(od));
+  }
 }
 
 CameraPipeline::~CameraPipeline() {
   stop();
+  objdet_.reset();
   calib_.reset();
 }
 
-void CameraPipeline::stop() { stop_threads(); }
+void CameraPipeline::stop() {
+  stop_threads();
+  if (objdet_) objdet_->stop();
+}
 
 void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const FieldLayout> layout) {
   bool restart;
@@ -248,6 +275,21 @@ void CameraPipeline::rebuild_params() {
                                "disabled until it is calibrated");
   }
   calibrated_ = p->model.has_value();
+  if (objdet_) {
+    objdet::ObjectContext oc;
+    oc.cfg = c.object_detection;
+    oc.cfg.enabled = c.object_detection.enabled && c.enabled;
+    oc.nickname = c.nickname;
+    oc.width = p->width;
+    oc.height = p->height;
+    {
+      std::lock_guard lk(src_mu_);
+      oc.format = open_ ? mode_.format : c.mode.format;
+    }
+    oc.r2c = p->r2c;
+    oc.model = p->model;
+    objdet_->configure(oc);
+  }
   {
     std::lock_guard lk(params_mu_);
     params_ = std::move(p);
@@ -554,8 +596,14 @@ void CameraPipeline::capture_loop() {
     gray->meta.bytes = f.bytes;
 
     PipeFrame pf;
-    // Compressed bytes for the recorder (MJPEG passthrough, no re-encode).
-    if (f.format == PixelFormat::MJPG && deps_.recorder && deps_.recorder->recording_camera(id_)) {
+    // Object detection takes a frame only when one of its workers is waiting for one.
+    const objdet::ObjectPipeline::Want obj_want =
+        objdet_ ? objdet_->wants(t_cap) : objdet::ObjectPipeline::Want::None;
+    const bool obj_color = obj_want == objdet::ObjectPipeline::Want::Color;
+    const bool recording = deps_.recorder && deps_.recorder->recording_camera(id_);
+    FrameRef obj_raw;
+    // Compressed bytes for the recorder (MJPEG passthrough, no re-encode) and for colour models.
+    if (f.format == PixelFormat::MJPG && (recording || obj_color)) {
       if (!jpeg_pool_ || jpeg_pool_->buffer_bytes() < size_t(f.width) * size_t(f.height) * 3 / 2) {
         pools_.push_back(std::make_unique<FramePool>());
         pools_.back()->init(16, size_t(f.width) * size_t(f.height) * 3 / 2);
@@ -568,8 +616,42 @@ void CameraPipeline::capture_loop() {
         j->meta.width = f.width;
         j->meta.height = f.height;
         j->meta.format = PixelFormat::MJPG;
-        pf.jpeg = std::move(j);
+        if (obj_color) obj_raw = j;
+        if (recording) pf.jpeg = std::move(j);
       }
+    } else if (obj_color && (f.format == PixelFormat::YUYV || f.format == PixelFormat::UYVY ||
+                             f.format == PixelFormat::NV12)) {
+      if (!raw_pool_ || raw_pool_->buffer_bytes() < f.bytes) {
+        pools_.push_back(std::make_unique<FramePool>());
+        pools_.back()->init(6, f.bytes);
+        raw_pool_ = pools_.back().get();
+      }
+      FrameRef r = raw_pool_->acquire();
+      if (r) {
+        std::memcpy(r->data, f.data, f.bytes);
+        r->meta.bytes = f.bytes;
+        r->meta.width = f.width;
+        r->meta.height = f.height;
+        r->meta.stride = f.stride;
+        r->meta.format = f.format;
+        obj_raw = std::move(r);
+      }
+    }
+    if (obj_want != objdet::ObjectPipeline::Want::None) {
+      objdet::ObjectFrame of;
+      of.width = gray->meta.width;
+      of.height = gray->meta.height;
+      of.t_cap = t_cap;
+      of.seq = f.seq;
+      if (obj_raw) {
+        of.raw_format = f.format;
+        of.raw_stride = f.stride;
+        of.raw = std::move(obj_raw);
+      } else {
+        // Never hand out a zero-copy frame: its buffer belongs to the source (see process_loop).
+        of.gray = gray->ext_data ? pool_copy(gray) : gray;
+      }
+      if (of.raw || of.gray) objdet_->offer(std::move(of));
     }
     {
       std::lock_guard lk(src_mu_);
@@ -914,15 +996,7 @@ void CameraPipeline::process_loop() {
         rf.jpeg = pf.jpeg;
       } else if (pf.gray->ext_data) {
         // Zero-copy V4L2 buffer: copy so the recorder queue cannot starve the driver.
-        FrameRef cpy = pf.gray->pool ? pf.gray->pool->acquire() : FrameRef();
-        if (cpy) {
-          for (int y = 0; y < m.height; ++y)
-            std::memcpy(cpy->data + size_t(y) * size_t(m.width), pf.gray->pixels() + size_t(y) * size_t(m.stride),
-                        size_t(m.width));
-          cpy->meta = m;
-          cpy->meta.stride = m.width;
-          rf.gray = std::move(cpy);
-        }
+        rf.gray = pool_copy(pf.gray);
       } else {
         rf.gray = pf.gray;
       }
@@ -1021,11 +1095,18 @@ void CameraPipeline::process_loop() {
       r.tinfo = tinfo;
     });
     // Preview / calibration get the gray frame only while someone needs it (a held frame pins a
-    // pool buffer, or a V4L2 buffer when zero-copy).
+    // pool buffer).
     if (watchers_.load(std::memory_order_relaxed) > 0 || calib_->wants_frames()) {
-      gray_.update([&](FrameRef& r) { r = pf.gray; });
-      gray_held = true;
-      calib_->feed(pf.gray, pf.t_cap);
+      // Never hand these consumers a zero-copy frame: they hold it until the next frame, which
+      // does not come while the capture thread reopens the source. The source (owner of the
+      // buffer and of its release callback) is destroyed by that reopen, so the held frame would
+      // release into a dead source and, after close timed out, read unmapped memory.
+      FrameRef held = pf.gray->ext_data ? pool_copy(pf.gray) : pf.gray;
+      if (held) {
+        gray_.update([&](FrameRef& r) { r = held; });
+        gray_held = true;
+        calib_->feed(held, pf.t_cap);
+      }
     } else if (gray_held) {
       gray_.update([](FrameRef& r) { r.reset(); });
       gray_held = false;
@@ -1039,6 +1120,7 @@ void CameraPipeline::process_loop() {
 CameraStatusData CameraPipeline::status() const {
   CameraStatusData s;
   s.id = id_;
+  if (objdet_) s.objects = objdet_->status();
   {
     std::lock_guard lk(cfg_mu_);
     s.nickname = cfg_.nickname;
@@ -1061,6 +1143,26 @@ CameraStatusData CameraPipeline::status() const {
   s.tags_seen = s.streaming ? tags_seen_.load() : 0;
   s.pose_valid = s.streaming && pose_valid_.load();
   s.calibrated = calibrated_.load();
+  {
+    std::shared_ptr<const Params> P;
+    {
+      std::lock_guard lk(params_mu_);
+      P = params_;
+    }
+    if (P && P->model) {
+      PoseModelData pm;
+      pm.width = P->width;
+      pm.height = P->height;
+      pm.fx = P->model->fx;
+      pm.fy = P->model->fy;
+      pm.cx = P->model->cx;
+      pm.cy = P->model->cy;
+      pm.dist = P->model->d;
+      pm.tag_size_m = P->popt.tag_size_m;
+      pm.max_ambiguity = P->popt.max_ambiguity;
+      s.pose_model = pm;
+    }
+  }
   int td = ts_detail_.load();
   s.ts_detail = ts_source_name(TsSource(td));
   s.ts_source = TsSource(td) == TsSource::Dequeue ? "dequeue" : "kernel";

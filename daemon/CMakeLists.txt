@@ -11,6 +11,13 @@ endif()
 
 set(HD_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+# Same policy as detector/: no a*b+c -> FMA contraction, so the pose solver gives bit-identical
+# results on x86-64 and on the Pi (clang contracts within expressions and aarch64 always has FMA;
+# x86-64 without -mfma never fuses). test_pose.cpp "weightedSolve off reproduces the
+# pre-covariance solver exactly" compares against values recorded on x86-64 and failed under
+# qemu-aarch64 by a few ULP without this.
+add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>)
+
 # --- version -----------------------------------------------------------------------------------
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
                 OUTPUT_VARIABLE ORION_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -117,6 +124,14 @@ add_library(oriond_core STATIC
   ${HD_SRC}/nt/orion_nt.cpp
   ${HD_SRC}/record/mkv_writer.cpp
   ${HD_SRC}/record/recorder.cpp
+  ${HD_SRC}/record/exporter.cpp
+  ${HD_SRC}/objdet/npu_client.cpp
+  ${HD_SRC}/objdet/model_store.cpp
+  ${HD_SRC}/objdet/yolo.cpp
+  ${HD_SRC}/objdet/preprocess.cpp
+  ${HD_SRC}/objdet/locate.cpp
+  ${HD_SRC}/objdet/tracker.cpp
+  ${HD_SRC}/objdet/object_pipeline.cpp
   ${HD_SRC}/pipeline/camera_pipeline.cpp
   ${HD_SRC}/pipeline/preview.cpp
   ${HD_SRC}/pipeline/calibration_service.cpp
@@ -143,7 +158,9 @@ if(ORION_TRACKING_FALLBACK)
 else()
   target_compile_definitions(oriond_core PUBLIC ORION_TRACKING_FALLBACK=0)
 endif()
-target_include_directories(oriond_core PUBLIC ${HD_SRC} ${CMAKE_CURRENT_BINARY_DIR}/gen)
+# The wire format shared with the NPU worker process (npu/): one C header, no library.
+target_include_directories(oriond_core PUBLIC ${HD_SRC} ${CMAKE_CURRENT_BINARY_DIR}/gen
+                           ${CMAKE_SOURCE_DIR}/npu/include)
 target_include_directories(oriond_core SYSTEM PUBLIC third_party/httplib third_party/nlohmann)
 target_compile_features(oriond_core PUBLIC cxx_std_20)
 target_compile_options(oriond_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

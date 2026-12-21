@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 
@@ -21,11 +22,57 @@ Recorder::Recorder(std::string dir, SyncInfo sync_info) : dir_(std::move(dir)), 
 
 Recorder::~Recorder() { stop("shutdown"); }
 
-void Recorder::set_limits(double max_mb, double reserve_mb, int q) {
+void Recorder::set_limits(double max_mb, double reserve_mb, int q, double max_fps) {
   std::lock_guard lk(mu_);
   max_mb_ = max_mb;
   reserve_mb_ = reserve_mb;
   quality_ = q;
+  max_fps_ = max_fps;
+}
+
+double RecRateLimiter::target_fps(double max_fps) const {
+  double base = max_fps > 0 ? max_fps : (interval_us_ > 0 ? 1e6 / interval_us_ : 0);
+  if (base <= 0) return 0;
+  if (scale_ <= 1) return max_fps > 0 ? max_fps : 0;
+  return std::max(std::min(kMinFps, base), base / scale_);
+}
+
+double RecRateLimiter::nominal_fps(double camera_fps, double max_fps) {
+  if (camera_fps <= 0) return max_fps > 0 ? max_fps : 0;
+  if (max_fps <= 0) return camera_fps;
+  // accept() keeps a frame once >= 0.85 periods of the cap have passed since the last kept one.
+  const double k = std::max(1.0, std::ceil(kKeepFraction * camera_fps / max_fps - 1e-9));
+  return camera_fps / k;
+}
+
+bool RecRateLimiter::accept(int64_t t, double max_fps, size_t queue_len, size_t queue_cap) {
+  if (prev_t_ >= 0 && t > prev_t_) {
+    const double d = double(t - prev_t_);
+    interval_us_ = interval_us_ <= 0 ? d : 0.9 * interval_us_ + 0.1 * d;
+  }
+  prev_t_ = t;
+  // Adapt to the writer: back off while it is behind, recover slowly once it has caught up.
+  if (queue_cap > 0 && queue_len * 2 >= queue_cap) {
+    if (last_change_ < 0 || t - last_change_ >= kBackoffUs) {
+      ++scale_;
+      last_change_ = t;
+    }
+  } else if (queue_len == 0 && scale_ > 1 && (last_change_ < 0 || t - last_change_ >= kRecoverUs)) {
+    --scale_;
+    last_change_ = t;
+  }
+  const double fps = target_fps(max_fps);
+  if (fps <= 0) {
+    last_keep_ = t;
+    return true;
+  }
+  const double period = 1e6 / fps;
+  // 0.85: keep a frame that arrives a little early (jitter) rather than skipping two in a row.
+  if (last_keep_ < 0 || double(t - last_keep_) >= kKeepFraction * period || t < last_keep_) {
+    last_keep_ = t;
+    return true;
+  }
+  return false;
 }
 
 static std::string sanitize(const std::string& s) {
@@ -52,6 +99,7 @@ std::string Recorder::current_file(const std::string& cam) const {
 
 bool Recorder::start(const std::string& label, const std::string& match, const std::string& trigger,
                      const std::vector<RecCameraInfo>& cams, std::string& err) {
+  std::lock_guard op(op_mu_);
   std::lock_guard lk(mu_);
   if (active_) {
     err = "already recording";
@@ -87,7 +135,8 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
     t->info = c;
     t->base = sanitize(c.nickname.empty() ? c.id : c.nickname);
     std::string e;
-    if (!t->mkv.open(rec_dir_ + "/" + t->base + ".mkv", c.width, c.height, e)) {
+    if (!t->mkv.open(rec_dir_ + "/" + t->base + ".mkv", c.width, c.height, e,
+                     RecRateLimiter::nominal_fps(c.fps, max_fps_.load()))) {
       err = e;
       tracks_.clear();
       fs::remove_tree(rec_dir_);
@@ -104,6 +153,7 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
     tracks_[c.id] = std::move(t);
   }
   st_ = RecordingState{};
+  done_files_.clear();
   st_.active = true;
   st_.label = label;
   st_.trigger = trigger;
@@ -134,8 +184,15 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
           why = "free disk space fell below the reserve";
       }
       if (!why.empty()) {
-        // stop() joins this thread, so hand off to a detached helper.
-        std::thread([this, why] { stop(why); }).detach();
+        // Stop from this thread (stop_locked() detaches it instead of joining itself). try_lock:
+        // a stop() that already holds op_mu_ is joining this thread, so waiting would deadlock;
+        // it is stopping the recording anyway. A busy drop_camera() just means: check again.
+        std::unique_lock op(op_mu_, std::try_to_lock);
+        if (!op.owns_lock()) {
+          if (monitor_stop_) break;
+          continue;
+        }
+        if (!monitor_stop_) stop_locked(why);
         break;
       }
     }
@@ -214,15 +271,17 @@ void Recorder::writer_loop(Track* t) {
 
 int64_t Recorder::submit(const std::string& cam, RecFrame&& f) {
   Track* t = nullptr;
-  {
-    std::lock_guard lk(mu_);
-    if (!active_) return -1;
-    auto it = tracks_.find(cam);
-    if (it == tracks_.end()) return -1;
-    t = it->second.get();
-  }
-  std::lock_guard lk(t->mu);
+  std::lock_guard lk(mu_);   // held while the track is used: stop() destroys tracks once it has swapped them out
+  if (!active_) return -1;
+  auto it = tracks_.find(cam);
+  if (it == tracks_.end()) return -1;
+  t = it->second.get();
+  std::lock_guard tl(t->mu);
   if (t->stop) return -1;
+  if (!t->limiter.accept(f.capture_mono_us, max_fps_.load(), t->q.size(), kQueue)) {
+    t->skipped++;
+    return -1;
+  }
   if (t->q.size() >= kQueue) {
     t->dropped++;
     return -1;
@@ -251,6 +310,8 @@ void Recorder::write_meta(Track* t, bool complete) {
       {"complete", complete},
       {"frames", t->frames.load()},
       {"droppedFrames", t->dropped.load()},
+      {"skippedFrames", t->skipped.load()},
+      {"maxFps", max_fps_.load()},
       {"startMonoUs", t->first_mono >= 0 ? nlohmann::json(t->first_mono) : nlohmann::json(nullptr)},
       {"startServerUs", t->first_mono >= 0 ? nlohmann::json(t->first_server) : nlohmann::json(nullptr)},
       {"startSynced", t->first_synced},
@@ -264,40 +325,77 @@ void Recorder::write_meta(Track* t, bool complete) {
 }
 
 void Recorder::stop(const std::string& why) {
+  std::lock_guard op(op_mu_);
+  stop_locked(why);
+}
+
+RecFileState Recorder::finish_track(Track* t) {
+  {
+    std::lock_guard lk(t->mu);
+    t->stop = true;
+  }
+  t->cv.notify_all();
+  if (t->th.joinable()) t->th.join();
+  std::string err;
+  t->mkv.close(&err);
+  if (t->csv) {
+    std::fflush(t->csv);
+    ::fsync(fileno(t->csv));
+    std::fclose(t->csv);
+    t->csv = nullptr;
+  }
+  t->q.clear();   // frames the writer never took (their pools may be about to go away)
+  write_meta(t, true);
+  return {t->info.id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load(), t->skipped.load()};
+}
+
+void Recorder::drop_camera(const std::string& cam_id) {
+  std::lock_guard op(op_mu_);
+  std::unique_ptr<Track> t;
+  bool none_left = false;
+  {
+    std::lock_guard lk(mu_);
+    if (!active_) return;
+    auto it = tracks_.find(cam_id);
+    if (it == tracks_.end()) return;
+    t = std::move(it->second);
+    tracks_.erase(it);   // submit() for this camera returns -1 from now on
+    none_left = tracks_.empty();
+  }
+  RecFileState fstate = finish_track(t.get());
+  {
+    std::lock_guard lk(mu_);
+    done_files_.push_back(fstate);
+  }
+  log::info("recording: camera {} removed, its files are complete", cam_id);
+  if (none_left) stop_locked("camera removed");
+}
+
+void Recorder::stop_locked(const std::string& why) {
   std::map<std::string, std::unique_ptr<Track>> tracks;
   std::thread mon;
+  std::vector<RecFileState> files;
   {
     std::lock_guard lk(mu_);
     if (!active_) return;
     active_ = false;
     tracks.swap(tracks_);
+    files = done_files_;
+    done_files_.clear();
     mon = std::move(monitor_);
     monitor_stop_ = true;
     if (!why.empty() && why != "shutdown" && why != "manual") st_.error = why;
   }
   if (mon.joinable() && mon.get_id() != std::this_thread::get_id()) mon.join();
   else if (mon.joinable()) mon.detach();
-  for (auto& [id, t] : tracks) {
+  for (auto& [id, t] : tracks) {   // signal every writer first, then join (they finish in parallel)
     {
       std::lock_guard lk(t->mu);
       t->stop = true;
     }
     t->cv.notify_all();
   }
-  std::vector<RecFileState> files;
-  for (auto& [id, t] : tracks) {
-    if (t->th.joinable()) t->th.join();
-    std::string err;
-    t->mkv.close(&err);
-    if (t->csv) {
-      std::fflush(t->csv);
-      ::fsync(fileno(t->csv));
-      std::fclose(t->csv);
-      t->csv = nullptr;
-    }
-    write_meta(t.get(), true);
-    files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load()});
-  }
+  for (auto& [id, t] : tracks) files.push_back(finish_track(t.get()));
   {
     std::lock_guard lk(mu_);
     st_.active = false;
@@ -313,14 +411,15 @@ RecordingState Recorder::state() const {
   RecordingState s = st_;
   if (active_) {
     s.duration_s = double(mono_us() - started_mono_) / 1e6;
-    s.files.clear();
+    s.files = done_files_;
     for (const auto& [id, t] : tracks_)
-      s.files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load()});
+      s.files.push_back({id, t->base + ".mkv", t->frames.load(), t->dropped.load(), t->bytes.load(), t->skipped.load()});
   }
   return s;
 }
 
 void Recorder::enforce_retention() {
+  std::lock_guard op(op_mu_);   // never while a recording is being started or finalized
   std::string current;
   double max_mb, reserve_mb;
   {

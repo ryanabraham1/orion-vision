@@ -28,6 +28,11 @@ struct VideoMode {
 struct DetectorCfg {
   std::string family = "tag36h11";
   int threads = 2;
+  /// 1.0 (full resolution). Tag tracking and map-guided hints need it (their exact window path is
+  /// only defined at 1.0), and 1.5 loses small and steep tags: on the 600-frame accuracy set the
+  /// 12-20 px bucket falls from 50.3 % to 28.1 % recall, on the "far" scene from 97.7 % to 55.9 %.
+  /// With min_white_black_diff 25 the full-resolution detector fits a 60 fps frame comfortably
+  /// (real Orange Pi 5 cams measured 0.50 / 1.7 ms on an M5, ~1.4 / 4.6 ms estimated on two A76).
   double quad_decimate = 1.0;
   double quad_sigma = 0.0;
   bool refine_edges = true;
@@ -36,6 +41,13 @@ struct DetectorCfg {
   int max_hamming = 1;
   double min_decision_margin = 30.0;
   double min_tag_side_px = 6.0;
+  /// Minimum black/white contrast of a tag edge (detector min_white_black_diff). 25 instead of the
+  /// upstream 5 (12 with the derived contrast floor): sensor noise and JPEG artifacts stop reaching
+  /// segmentation and quad fitting. Measured 2026-12-04: real Orange Pi 5 camera frames detect
+  /// 4-6x faster (cam1 3.3 -> 0.50 ms on an M5), and the synthetic accuracy set (600 frames, 2549
+  /// tags incl. low_contrast / lighting / defocus) is identical in recall, false positives and
+  /// corner error; tags only start to be lost at 50.
+  int min_white_black_diff = 25;
   std::vector<int> allowed_ids;
 };
 
@@ -99,6 +111,22 @@ struct TrackingCfg {
   TrackingConfig to_library() const;
 };
 
+/// Object detection on the NPU (docs/API.md CameraConfig.objectDetection).
+struct ObjectDetectionCfg {
+  bool enabled = false;
+  std::string model;                  // Model.id; "" = none
+  double confidence = 0.5;
+  double nms = 0.45;
+  int max_detections = 20;
+  double max_fps = 0;                 // 0 = every frame the NPU can take
+  int parallelism = 0;                // 0 = auto; model instances, one per NPU core
+  std::string color = "auto";         // auto | color | gray
+  std::vector<int> classes;           // class ids to keep; empty = all
+  std::string solve = "auto";         // auto | ground | size | off
+  bool operator==(const ObjectDetectionCfg&) const = default;
+};
+json to_json(const ObjectDetectionCfg& o);
+
 struct CameraConfig {
   std::string nickname = "cam0";
   bool enabled = true;
@@ -116,6 +144,7 @@ struct CameraConfig {
   PoseCfg pose;
   StreamCfg stream;
   TrackingCfg tracking;
+  ObjectDetectionCfg object_detection;
 };
 
 struct RecordingSettings {
@@ -123,6 +152,9 @@ struct RecordingSettings {
   double max_disk_use_mb = 20000;
   double reserve_free_mb = 1000;
   int raw_jpeg_quality = 85;
+  /// Recorded frame rate cap (0 = every frame). Below the camera rate so a typical SD card keeps
+  /// up with two 1600x1304 MJPEG cameras; the recorder also backs off on its own when it falls behind.
+  double max_fps = 30;
   std::vector<std::string> cameras;
 };
 

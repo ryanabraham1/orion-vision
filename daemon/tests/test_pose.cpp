@@ -7,9 +7,11 @@
 #include <map>
 #include <random>
 
+#include "app/json_api.h"
 #include "camera/synthetic_scene.h"
 #include "orion/detector.h"
 #include "nt/obs_packet.h"
+#include "pose/camera_model.h"
 #include "pose/field_layout.h"
 #include "pose/pose_solver.h"
 
@@ -830,4 +832,50 @@ TEST_CASE("pose: weightedSolve off reproduces the pre-covariance solver exactly"
     CHECK(corr == 0u);
   }
   MESSAGE("weightedSolve off vs pre-change solver: max abs difference " << worst);
+}
+
+// The dashboard's 3D tag overlay ports CameraModel::distort_project to TypeScript
+// (web/src/lib/pose3d.ts); web/src/lib/pose3d.test.ts asserts these same values.
+TEST_CASE("camera model: distort_project golden values (shared with the dashboard's 3D overlay)") {
+  CameraModel m = CameraModel::from({910.5, 0, 801.25, 0, 905.75, 652.5, 0, 0, 1},
+                                    {-0.21, 0.09, 0.0012, -0.0007, -0.018, 0.03, -0.01, 0.004, 0.0009, -0.0004, 0.0006, 0.0002},
+                                    1600, 1304);
+  const double cases[][4] = {{0, 0, 801.25, 652.5},
+                             {0.3, -0.2, 1066.127906108, 477.062584082},
+                             {-0.55, 0.41, 345.651691834, 991.167118301},
+                             {0.82, 0.6, 1427.367360008, 1110.266567510}};
+  for (const auto& c : cases) {
+    double u = 0, v = 0;
+    m.distort_project(c[0], c[1], u, v);
+    CHECK(u == doctest::Approx(c[2]).epsilon(1e-11));
+    CHECK(v == doctest::Approx(c[3]).epsilon(1e-11));
+  }
+}
+
+TEST_CASE("status: poseModel carries the solver's camera model and tag size, null when not calibrated") {
+  CameraStatusData s;
+  s.id = "cam0";
+  CHECK(api::camera_status(s)["poseModel"].is_null());
+  PoseModelData pm;
+  pm.width = 1600;
+  pm.height = 1304;
+  pm.fx = 910.5;
+  pm.fy = 905.75;
+  pm.cx = 801.25;
+  pm.cy = 652.5;
+  pm.dist[0] = -0.21;
+  pm.dist[11] = 0.0002;
+  pm.tag_size_m = 0.1651;
+  pm.max_ambiguity = 0.2;
+  s.pose_model = pm;
+  const json j = api::camera_status(s)["poseModel"];
+  CHECK(j["width"] == 1600);
+  CHECK(j["height"] == 1304);
+  CHECK(j["fx"].get<double>() == 910.5);   // not rounded: the overlay projects with it
+  CHECK(j["cy"].get<double>() == 652.5);
+  REQUIRE(j["distCoeffs"].size() == 14);
+  CHECK(j["distCoeffs"][0].get<double>() == -0.21);
+  CHECK(j["distCoeffs"][11].get<double>() == 0.0002);
+  CHECK(j["tagSizeM"].get<double>() == 0.1651);
+  CHECK(j["maxAmbiguity"].get<double>() == 0.2);
 }

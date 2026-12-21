@@ -19,6 +19,16 @@ struct CamTopics {
       tracking_mode = 0;
 };
 
+/// Object-detection topics of a camera (docs/NT_SCHEMA.md), announced only when it is enabled.
+struct ObjTopics {
+  int objects = 0, classes = 0, poses = 0;
+};
+
+/// The match label (e.g. "2027casj_qm42") from what WPILib's DriverStation publishes under /FMSInfo:
+/// event name, match type (0 none, 1 practice, 2 qualification, 3 elimination) and match number.
+/// `year` prefixes the event when > 0. Empty when there is no event or match (no FMS).
+std::string fms_match_label(const std::string& event, int64_t type, int64_t number, int year);
+
 /// 1 s ring of robot headings in local time, interpolated at capture time.
 class HeadingBuffer {
  public:
@@ -69,6 +79,7 @@ class OrionNt {
   OrionNt(Nt4Client& nt, ClockSync& clock);
   void setup(const std::string& version);
   CamTopics camera(const std::string& nickname);
+  ObjTopics object_topics(const std::string& nickname);
 
   HeadingBuffer& heading() { return heading_; }
   PoseBuffer& robot_pose() { return robot_pose_; }
@@ -105,9 +116,14 @@ class OrionNt {
   uint32_t buf_clock_steps_ = 0;   // ClockSync steps seen by the robot-state buffers (NT thread)
   mutable std::mutex mu_;
   std::map<std::string, CamTopics> cams_;
+  std::map<std::string, ObjTopics> obj_cams_;
   std::map<std::string, Pose3> r2c_override_;
   bool enabled_ = false, record_ = false;
   std::string match_, alliance_;
+  // What the robot's DriverStation publishes under /FMSInfo: the match label when robot code sets
+  // none on /orion/robot/match.
+  std::string fms_event_;
+  int64_t fms_type_ = 0, fms_number_ = 0;
   std::vector<int> allowed_ids_;
   int t_version_ = 0, t_rtt_ = 0, t_temp_ = 0, t_heartbeat_ = 0;
   int s_pose3d_ = 0, s_translation3d_ = 0, s_rotation3d_ = 0, s_quaternion_ = 0;

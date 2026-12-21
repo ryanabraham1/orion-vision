@@ -7,7 +7,14 @@ import type {
   CalibrationSession,
   Camera,
   CameraConfig,
+  Model,
+  ModelClass,
+  ModelVersion,
+  NpuStatus,
   NtCandidate,
+  ObjectDetectionConfig,
+  ObjectDetectionStatus,
+  ObjectsResult,
   NetworkSettings,
   NetworkStatus,
   NetworkStream,
@@ -17,6 +24,7 @@ import type {
   FrameResult,
   LogLevel,
   LogLine,
+  ExportState,
   Recording,
   RecordingMeta,
   TrackingMode,
@@ -27,7 +35,8 @@ import type {
   Status,
   VideoMode,
 } from '../src/api/types';
-import { LOOP_FRAMES, SRC_H, SRC_W, boardCorners, sceneTags } from './scene';
+import { parseModelFileName } from '../src/lib/models';
+import { LOOP_FRAMES, SRC_H, SRC_W, boardCorners, sceneObjects, sceneTags } from './scene';
 
 export type MockRequest = { method: string; path: string; query: URLSearchParams; body?: unknown; rawBody?: Uint8Array };
 export type MockResponse = {
@@ -98,6 +107,29 @@ const TRACKING_RANGES: Record<string, [number, number, boolean]> = {
   trustedFullScanInterval: [1, 10000, true],
 };
 
+/** Allowed ranges of CameraConfig.objectDetection (docs/API.md): [min, max, integer]. Out of range -> 400 naming the field. */
+const OBJECT_RANGES: Record<string, [number, number, boolean]> = {
+  confidence: [0.01, 1, false],
+  nms: [0, 1, false],
+  maxDetections: [1, 64, true],
+  maxFps: [0, 1000, false],
+  parallelism: [0, 3, true],
+};
+
+const MODEL_VERSIONS: ModelVersion[] = ['yolov5', 'yolov8', 'yolo11'];
+const MAX_MODEL_BYTES = 64 * 1024 * 1024;
+
+export function defaultObjectDetection(): ObjectDetectionConfig {
+  return { enabled: false, model: '', confidence: 0.5, nms: 0.45, maxDetections: 20, maxFps: 0, parallelism: 0, color: 'auto', classes: [], solve: 'auto' };
+}
+
+/** What the daemon calls a model uploaded as `filename`: the file name without `.rknn`, limited to [A-Za-z0-9._-]{1,64}. */
+export function modelIdFor(filename: string): string {
+  return filename.replace(/^.*[\\/]/, '').replace(/\.rknn$/i, '').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 64) || 'model';
+}
+
+type MockModel = Omit<Model, 'usedBy'>;
+
 function defaultConfig(nick: string, source: string, enabled: boolean): CameraConfig {
   return {
     nickname: nick,
@@ -125,6 +157,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
     pose: { tagSizeM: 0.1651, multiTag: true, headingConstrained: 'auto', maxAmbiguity: 0.2, maxTagDistanceM: 6, weightedSolve: true, modelSigmaPx: 0.25, headingSigmaDeg: 0.5 },
     stream: { maxFps: 30, scale: 2, quality: 70, overlay: false, preset: 'high' as StreamPreset },
     tracking: { enabled: true, fullScanInterval: 0, scanBands: 6, bandOverlapPx: 128, roiMargin: 0.25, velocityMargin: 0.25, minRoiPx: 64, maxRois: 32, maxRoiAreaFraction: 0.5, maxFrameWork: 0.85, strictRerun: false, lostSearchPx: 256, maxFrameGapUs: 100000, maxMissedFrames: 3, mapGuided: true, hintMotionMargin: 0.1, maxHintWork: 0.15, hintedScanBands: 12, hintSuspendFrames: 30, mapPosSigmaM: 0.1, mapYawSigmaDeg: 1.5, mapTrusted: false, trustedFullScanInterval: 30 },
+    objectDetection: defaultObjectDetection(),
   };
 }
 
@@ -170,6 +203,8 @@ type Cam = {
   /** Tracking resets since the stream started and the last reason (the daemon's `resets` / `lastResetReason`). */
   trackResets?: number;
   trackResetReason?: string;
+  /** When the object-detection workers were last (re)loaded: `starting` for a moment after it. */
+  odLoadedAt?: number;
 };
 
 type FieldStore = FieldLayout & { raw?: unknown };
@@ -194,6 +229,10 @@ export class MockDaemon {
   fields: FieldStore[];
   recordings: Recording[];
   recording: RecordingState = { active: false, label: null, startedAtUs: null, durationS: 0, trigger: null, files: [] };
+  /** MP4 export job; `exportAvailable = false` mimics a coprocessor without ffmpeg. */
+  exportAvailable = true;
+  exportJob: ExportState = { state: 'idle', recording: null, video: null, outputs: [], index: 0, count: 0, frame: 0, frames: 0, encoder: null, error: null, available: true, unavailableReason: null };
+  private exportQueue: { rec: Recording; file: Recording['files'][number] }[] = [];
   logs: LogLine[] = [];
   root: boolean;
   /** When set, the "daemon" is down until this time (ms). */
@@ -204,6 +243,22 @@ export class MockDaemon {
   trackingSupported = true;
   /** Mock only: `false` imitates an older daemon with no bandwidth budgets (no Status.network, Settings.network or stream.preset). */
   networkSupported = true;
+  /** Mock only: `false` imitates an older daemon without object detection (no Status.npu, no `objectDetection` anywhere, no /models). */
+  objectsSupported = true;
+  /**
+   * Object-detection scenario (also `GET /mock/npu?mode=…` on the mock HTTP server): `ok` = models load and run; `unavailable` =
+   * the runtime library was not found (Status.npu.available false, cameras `unavailable`); `error` = the NPU is there but the
+   * model fails to load (cameras `error`).
+   */
+  npuMode: 'ok' | 'unavailable' | 'error' = 'ok';
+  /** Status.npu.mock: true = the test runtime of a development machine, which the dashboard must say clearly. */
+  npuMock = false;
+  /** false = the kernel does not report the per-core NPU load (Status.npu.loadPercent null). */
+  npuLoadReadable = true;
+  /** Shown in every running camera's ObjectDetectionStatus.warnings. */
+  objectWarnings: string[] = [];
+  /** Uploaded object-detection models (`usedBy` is derived from the camera configs). */
+  models: MockModel[] = [];
   /** Demo / test hook: what the robot published on /orion/robot/fms_attached (null = never; also settable with POST /debug/fault { network: { fmsAttached } }). */
   fmsAttached: boolean | null = null;
   /** Accepted for compatibility with the real daemon's debug route; the mock counts every client as radio. */
@@ -213,11 +268,12 @@ export class MockDaemon {
   private streamSeq = 1;
   restarts = 0;
   /** Requests received, for assertions. */
-  calls: { method: string; path: string; body?: unknown }[] = [];
+  calls: { method: string; path: string; body?: unknown; /** The query string, without the `?`. */ query?: string }[] = [];
   /** Inject failures: path substring -> response (first match, consumed when `once`). */
   faults: { match: string; method?: string; res: MockResponse; once?: boolean }[] = [];
   private lastStatus = -1e9;
   private lastFrame = -1e9;
+  private lastObjects = -1e9;
   private frameSeq = 0;
   private recMs = 0;
   private cpu = [22, 18, 31, 12, 64, 58, 66, 55];
@@ -282,6 +338,15 @@ export class MockDaemon {
       front.calibrations = [cal(front.id, 1600, 1200, 0.24), cal(front.id, 1280, 800, 0.41)];
       rear.calibrations = opts.seed === 'calibrated' ? [cal(rear.id, 1600, 1200, 0.33)] : [];
     }
+    const size = (widthM: number | null, heightM: number | null, centerHeightM: number | null = null): ModelClass => ({ widthM, heightM, centerHeightM });
+    this.models = empty
+      ? []
+      : [
+          { id: 'gamepieces-RKNN-YOLO11-640x640-algae_coral', name: 'Game pieces 2025', family: 'rknn', version: 'yolo11', width: 640, height: 640, labels: ['algae', 'coral'], classes: [size(0.41, 0.41), size(0.3, 0.11)], sizeBytes: 9_812_480 },
+          { id: 'notes-640-640-yolov8n', name: 'notes-640-640-yolov8n', family: 'rknn', version: 'yolov8', width: 640, height: 640, labels: ['note'], classes: [size(null, null)], sizeBytes: 4_317_184 },
+        ];
+    // The front camera detects objects out of the box, so the overlay, the list and the readout have something to show.
+    if (!empty) front.config.objectDetection = { ...defaultObjectDetection(), enabled: true, model: this.models[0]!.id };
     this.cams = empty ? [fresh] : [front, rear, fresh];
     this.settings = {
       teamNumber: 3256,
@@ -439,12 +504,144 @@ export class MockDaemon {
       counters: { framesCaptured: Math.floor(this.now / 16), framesProcessed: Math.floor(this.now / 16), corruptFrames: 0, badTimestamps: 0, reconnects: 0, stalls: 0, published: Math.floor(this.now / 16) },
       decoder: 'libjpeg-turbo',
       ...(tracking ? { tracking } : {}),
+      ...(this.objectsSupported && c.config.objectDetection ? { objectDetection: this.odStatus(c) } : {}),
     };
+  }
+
+  // ---------- object detection: models, NPU, per-camera status, results ----------
+
+  private modelJson(m: MockModel): Model {
+    return { ...structuredClone(m), usedBy: this.cams.filter((c) => c.config.objectDetection?.model === m.id).map((c) => c.id) };
+  }
+
+  /** Cameras whose detector would be running right now, and how the three NPU cores are shared between them. */
+  private odRunning(): Cam[] {
+    if (this.npuMode !== 'ok') return [];
+    return this.cams.filter((c) => {
+      const od = c.config.objectDetection;
+      return !!od?.enabled && c.streaming && c.config.enabled && this.models.some((m) => m.id === od.model);
+    });
+  }
+
+  private odCores(c: Cam): number[] {
+    const running = this.odRunning();
+    const idx = running.indexOf(c);
+    if (idx < 0) return [];
+    const want = c.config.objectDetection!.parallelism;
+    // auto: all three cores for one camera, shared when two cameras detect
+    const share = running.length === 1 ? 3 : idx === 0 ? 2 : 1;
+    const n = Math.max(1, Math.min(want > 0 ? want : share, share));
+    const first = running.length === 1 || idx === 0 ? 0 : 2;
+    return Array.from({ length: n }, (_, k) => first + k);
+  }
+
+  private odStatus(c: Cam): ObjectDetectionStatus {
+    const od = c.config.objectDetection!;
+    const idle: ObjectDetectionStatus = { state: 'off', error: null, model: null, layout: null, inputWidth: null, inputHeight: null, quantized: null, numClasses: null, input: null, workers: 0, cores: [], fps: 0, objects: 0, preprocessMs: 0, inferenceMs: 0, postprocessMs: 0, latencyMs: 0, latencyP99Ms: 0, counters: { results: 0, stale: 0, errors: 0, restarts: 0 }, warnings: [] };
+    if (!od.enabled) return idle;
+    const model = this.models.find((m) => m.id === od.model);
+    if (this.npuMode === 'unavailable') return { ...idle, state: 'unavailable', model: od.model || null };
+    if (!od.model) return { ...idle, state: 'unavailable' };
+    if (!model) return { ...idle, state: 'error', model: od.model, error: `model "${od.model}" not found` };
+    if (this.npuMode === 'error') {
+      return { ...idle, state: 'error', model: model.id, error: 'rknn_init failed (-6): the model was converted with rknn-toolkit2 2.4.0, newer than the runtime 2.3.2', counters: { results: 0, stale: 0, errors: 0, restarts: 3 + Math.floor(this.now / 5000) } };
+    }
+    const live = c.streaming && c.config.enabled;
+    const facts = { model: model.id, layout: model.version === 'yolov5' ? ('yolov5' as const) : ('yolov8' as const), inputWidth: model.width || 640, inputHeight: model.height || 640, quantized: true, numClasses: model.labels.length, input: od.color === 'auto' ? (c.config.mode.format === 'GREY' ? ('gray' as const) : ('color' as const)) : od.color };
+    if (!live || this.now - (c.odLoadedAt ?? -1e9) < 800) return { ...idle, ...facts, state: 'starting' };
+    const cores = this.odCores(c);
+    const wob = Math.sin(this.now / 800 + c.phase);
+    const fps = Math.min(60, cores.length * 55, od.maxFps > 0 ? od.maxFps : Infinity) - Math.abs(wob) * 0.6;
+    return {
+      ...idle,
+      ...facts,
+      state: 'running',
+      workers: cores.length,
+      cores,
+      fps,
+      objects: this.objectsFor(c, (Math.floor(this.now / 66) + c.phase) % LOOP_FRAMES, false).objects.length,
+      preprocessMs: 1.8 + wob * 0.1,
+      inferenceMs: 17.4 + wob * 0.5,
+      postprocessMs: 0.4,
+      latencyMs: 36.1 + wob * 0.8,
+      latencyP99Ms: 44.9,
+      counters: { results: Math.floor((this.now / 1000) * fps), stale: Math.floor(this.now / 9000), errors: 0, restarts: 0 },
+      warnings: [...this.objectWarnings],
+    };
+  }
+
+  private npuStatus(): NpuStatus {
+    const down = this.npuMode === 'unavailable';
+    const running = this.odRunning();
+    const busy = new Set(running.flatMap((c) => this.odCores(c)));
+    return {
+      available: !down,
+      reason: down ? 'librknnrt.so not found (looked in /opt/orion/lib, /usr/lib)' : null,
+      worker: '/opt/orion/bin/orion-npu',
+      library: down ? null : '/opt/orion/lib/librknnrt.so',
+      runtime: running.length > 0 ? '2.3.2' : null,
+      driver: running.length > 0 ? '0.9.8' : null,
+      cores: 3,
+      loadPercent: down || !this.npuLoadReadable ? null : [0, 1, 2].map((k) => (busy.has(k) ? Math.round(52 + 9 * Math.sin(this.now / 1100 + k * 2)) : 0)),
+      mock: this.npuMock,
+    };
+  }
+
+  /**
+   * The `objects` result of a camera for loop position `loopIndex`: the scene's objects after the confidence threshold, the
+   * class filter and `maxDetections`, with a bearing and a robot-relative position while the camera is calibrated.
+   */
+  objectsFor(c: Cam, loopIndex: number, count = true): ObjectsResult {
+    const od = c.config.objectDetection!;
+    const model = this.models.find((m) => m.id === od.model);
+    const W = c.config.mode.width;
+    const H = c.config.mode.height;
+    const kx = W / SRC_W;
+    const ky = H / SRC_H;
+    const cal = this.currentCal(c);
+    const fx = cal ? cal.cameraMatrix[0]! * (W / cal.width) : 0;
+    const mount = c.config.robotToCamera;
+    const deg = 180 / Math.PI;
+    const n = model?.labels.length ?? 0;
+    const objects = sceneObjects(loopIndex, c.tagOffset)
+      .map((o) => ({ ...o, classId: n > 0 ? o.classId % n : o.classId })) // a one-class model calls everything its one class
+      .filter((o) => o.confidence >= od.confidence && (od.classes.length === 0 || od.classes.includes(o.classId)))
+      .sort((a, b) => b.confidence - a.confidence)
+      .slice(0, od.maxDetections)
+      .map((o): ObjectsResult['objects'][number] => {
+        const box: [number, number, number, number] = [o.box[0] * kx, o.box[1] * ky, o.box[2] * kx, o.box[3] * ky];
+        const yaw = cal ? -Math.atan(((box[0] + box[2]) / 2 - W / 2) / fx) * deg : null;
+        const elevation = cal ? -Math.atan(((box[1] + box[3]) / 2 - H / 2) / fx) * deg : null;
+        const geo = model?.classes[o.classId];
+        const sized = !!geo && (geo.widthM != null || geo.heightM != null);
+        const solved = cal && od.solve !== 'off' && yaw != null;
+        const heading = solved ? (mount.yawDeg + yaw) / deg : 0;
+        const robot: [number, number, number] | null = solved ? [mount.x + o.distanceM * Math.cos(heading), mount.y + o.distanceM * Math.sin(heading), sized ? (geo.centerHeightM ?? (geo.heightM ?? geo.widthM ?? 0) / 2) : 0] : null;
+        const method = !solved ? null : !sized ? 'floor' : od.solve === 'auto' ? 'fused' : od.solve;
+        return {
+          classId: o.classId,
+          label: model?.labels[o.classId] ?? `class ${o.classId}`,
+          confidence: o.confidence,
+          trackId: o.trackId,
+          ageFrames: Math.floor(this.now / 33) % 6000,
+          box,
+          clipped: o.clipped,
+          yawDeg: yaw,
+          elevationDeg: elevation,
+          robot,
+          distanceM: solved ? o.distanceM : null,
+          rangeStdM: solved ? o.distanceM * (method === 'fused' ? 0.035 : 0.06) : null,
+          method,
+          field: robot ? [5.214 + robot[0] * 0.91 - robot[1] * 0.41, 3.087 + robot[0] * -0.41 + robot[1] * 0.91, robot[2]] : null,
+        };
+      });
+    return { camera: c.id, seq: count ? this.frameSeq : 0, captureUs: Math.round(this.now * 1000), captureServerUs: Math.round(this.now * 1000) + 1_284_019_337, timeSynced: true, width: W, height: H, inferenceMs: 17.4, latencyMs: 36.1, calibrated: !!cal, objects };
   }
 
   private cameraJson(c: Cam): Camera {
     const config = structuredClone(c.config);
     if (!this.trackingSupported) delete config.tracking;
+    if (!this.objectsSupported) delete config.objectDetection;
     if (!this.networkSupported) delete config.stream.preset;
     return { id: c.id, status: this.camStatus(c), config, configured: c.configured, modes: c.streaming || c.config.enabled ? MODES : [], controls: c.controls, device: c.device };
   }
@@ -480,6 +677,7 @@ export class MockDaemon {
       cameras: this.cams.map((c) => this.camStatus(c)),
       recording: this.recordingState(),
       ...(this.networkSupported ? { network: this.networkStatus() } : {}),
+      ...(this.objectsSupported ? { npu: this.npuStatus() } : {}),
     };
   }
 
@@ -775,6 +973,7 @@ export class MockDaemon {
     this.now = nowMs;
     const out: ServerEvent[] = this.events.splice(0);
     if (this.recording.active) this.recMs += dt;
+    this.tickExport(dt);
     for (const c of this.cams) {
       if (c.session) this.tickSession(c, dt, out);
     }
@@ -787,6 +986,14 @@ export class MockDaemon {
       for (const c of this.cams) {
         if (!c.streaming || !c.config.enabled) continue;
         out.push({ event: 'frame', data: this.frameFor(c, (Math.floor(nowMs / 66) + c.phase) % LOOP_FRAMES) });
+      }
+    }
+    // `objects`: latest result per camera with a running detector, at most Settings.network.sseFrameHz a second
+    if (this.objectsSupported && nowMs - this.lastObjects >= 1000 / Math.min(30, Math.max(1, this.settings.network?.sseFrameHz ?? 10))) {
+      this.lastObjects = nowMs;
+      for (const c of this.odRunning()) {
+        if (nowMs - (c.odLoadedAt ?? -1e9) < 800) continue; // still loading the model
+        out.push({ event: 'objects', data: this.objectsFor(c, (Math.floor(nowMs / 66) + c.phase) % LOOP_FRAMES) });
       }
     }
     return out;
@@ -850,7 +1057,7 @@ export class MockDaemon {
   // ---------- HTTP ----------
 
   handle(req: MockRequest): MockResponse {
-    this.calls.push({ method: req.method, path: req.path, body: req.body });
+    this.calls.push({ method: req.method, path: req.path, body: req.body, query: req.query.toString() });
     if (this.down) return err(503, 'down', 'the daemon is restarting');
     const fi = this.faults.findIndex((f) => req.path.includes(f.match) && (!f.method || f.method === req.method));
     if (fi >= 0) {
@@ -979,6 +1186,11 @@ export class MockDaemon {
       }
     }
 
+    if (p === '/models' || p.startsWith('/models/')) {
+      if (!this.objectsSupported) return err(404, 'not_found', 'no such API endpoint');
+      return this.modelsRoute(m, p, q, body, req.rawBody);
+    }
+
     if (m === 'GET' && p === '/recording') return ok(this.recordingState());
     if (m === 'POST' && p === '/recording/start') {
       if (this.recording.active) return err(409, 'already_recording', 'a recording is already running');
@@ -1014,6 +1226,27 @@ export class MockDaemon {
       return ok(this.recording);
     }
     if (m === 'GET' && p === '/recordings') return ok(this.recordings);
+    if (m === 'GET' && p === '/export') return ok(this.exportJson());
+    if (m === 'POST' && p === '/export/cancel') {
+      if (this.exportJob.state === 'running' || this.exportJob.state === 'paused') {
+        this.exportQueue = [];
+        this.exportJob = { ...this.exportJob, state: 'canceled' };
+      }
+      return ok(this.exportJson());
+    }
+    if ((r = p.match(/^\/recordings\/([^/]+)\/export$/)) && m === 'POST') {
+      const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
+      if (!rec) return err(404, 'not_found', 'unknown recording');
+      if (!this.exportAvailable) return err(503, 'unavailable', this.exportJson().unavailableReason ?? '');
+      if (this.exportJob.state === 'running' || this.exportJob.state === 'paused') return err(409, 'busy', 'an export is already running');
+      const camera = (body as { camera?: string } | undefined)?.camera;
+      const files = rec.files.filter((f) => (camera ? f.camera === camera : !f.mp4));
+      if (!files.length) return err(404, 'not_found', 'nothing to export');
+      this.exportQueue = files.map((file) => ({ rec, file }));
+      const first = files[0]!;
+      this.exportJob = { ...this.exportJob, state: 'running', recording: rec.id, video: first.video, outputs: [], index: 0, count: files.length, frame: 0, frames: first.frames, encoder: 'libx264', error: null };
+      return ok(this.exportJson());
+    }
     if ((r = p.match(/^\/recordings\/([^/]+)$/))) {
       const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
       if (m === 'GET') return rec ? ok(rec) : err(404, 'not_found', 'unknown recording');
@@ -1026,17 +1259,121 @@ export class MockDaemon {
     if ((r = p.match(/^\/recordings\/([^/]+)\/files\/([^/]+)$/)) && m === 'GET') {
       const rec = this.recordings.find((x) => x.id === decodeURIComponent(r![1]!));
       const file = decodeURIComponent(r[2]!);
-      const f = rec?.files.find((x) => x.meta === file || x.video === file || x.index === file);
+      const f = rec?.files.find((x) => x.meta === file || x.video === file || x.index === file || (!!x.mp4 && x.mp4 === file));
       if (!rec || !f) return err(404, 'not_found', 'no such file');
       if (file === f.meta) {
         const meta: RecordingMeta = { camera: f.camera, frames: f.frames, droppedFrames: 0, startServerUs: 31_184_000 + rec.files.indexOf(f) * 1200, startSynced: rec.timeSynced, trigger: 'auto', complete: true };
         return ok(meta);
       }
-      return { status: 200, raw: { type: file.endsWith('.mkv') ? 'video/x-matroska' : 'text/csv', data: 'mock' } };
+      return { status: 200, raw: { type: file.endsWith('.mkv') ? 'video/x-matroska' : file.endsWith('.mp4') ? 'video/mp4' : 'text/csv', data: 'mock' } };
     }
     if ((r = p.match(/^\/recordings\/([^/]+)\/download$/)) && m === 'GET') return { status: 200, raw: { type: 'application/zip', data: new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), filename: `${r[1]}.zip` } };
 
     return err(404, 'not_found', 'no such API endpoint');
+  }
+
+  private modelsRoute(m: string, p: string, q: URLSearchParams, body: Record<string, unknown>, raw: Uint8Array | undefined): MockResponse {
+    if (p === '/models' && m === 'GET') return ok(this.models.map((x) => this.modelJson(x)));
+    if (p === '/models' && m === 'POST') {
+      const filename = q.get('filename');
+      if (!filename || !/\.rknn$/i.test(filename)) return err(400, 'invalid', 'filename: required, and must end in .rknn');
+      if (!raw || raw.length < 4 || String.fromCharCode(...raw.slice(0, 4)) !== 'RKNN') return err(400, 'invalid', 'the file is not an RKNN model (no RKNN header)');
+      if (raw.length > MAX_MODEL_BYTES) return err(400, 'invalid', 'the model is larger than 64 MB');
+      const parsed = parseModelFileName(filename);
+      const version = q.get('version') ?? parsed.version;
+      if (!version) return err(400, 'invalid', 'version: cannot be told from the file name; pass version=yolov5, yolov8 or yolo11');
+      if (!MODEL_VERSIONS.includes(version as ModelVersion)) return err(400, 'invalid', 'version: must be yolov5, yolov8 or yolo11');
+      const num = (k: 'width' | 'height') => {
+        const v = q.get(k);
+        return v === null ? parsed[k] : Number(v);
+      };
+      const width = num('width');
+      const height = num('height');
+      if (![width, height].every((v) => Number.isInteger(v) && v >= 0 && v <= 4096)) return err(400, 'invalid', 'width / height: must be whole numbers from 0 to 4096');
+      const labels = q.get('labels') !== null ? q.get('labels')!.split(',').map((l) => l.trim()).filter(Boolean) : (parsed.labels ?? []);
+      const id = modelIdFor(filename);
+      const old = this.models.find((x) => x.id === id);
+      if (old && q.get('replace') !== '1') return err(409, 'conflict', `a model with the id "${id}" already exists (replace=1 overwrites it)`);
+      const model: MockModel = { id, name: q.get('name')?.trim() || id, family: 'rknn', version: version as ModelVersion, width, height, labels, classes: labels.map(() => ({ widthM: null, heightM: null, centerHeightM: null })), sizeBytes: raw.length };
+      this.models = old ? this.models.map((x) => (x === old ? model : x)) : [...this.models, model];
+      for (const c of this.cams) if (c.config.objectDetection?.model === id) c.odLoadedAt = this.now;
+      this.log('info', `model ${id} ${old ? 'replaced' : 'uploaded'} (${version}, ${labels.length} labels)`);
+      return ok(this.modelJson(model), 201);
+    }
+    const r = p.match(/^\/models\/([^/]+)(\/file)?$/);
+    if (!r) return err(404, 'not_found', 'no such API endpoint');
+    const model = this.models.find((x) => x.id === decodeURIComponent(r[1]!));
+    if (!model) return err(404, 'not_found', 'unknown model');
+    if (r[2]) return m === 'GET' ? { status: 200, raw: { type: 'application/octet-stream', data: new Uint8Array([0x52, 0x4b, 0x4e, 0x4e, 0, 0, 0, 0]), filename: `${model.id}.rknn` } } : err(405, 'method_not_allowed', 'GET only');
+    if (m === 'PUT') {
+      for (const k of Object.keys(body)) if (!['name', 'version', 'labels', 'classes'].includes(k)) return err(400, 'invalid', `${k}: unknown field`);
+      const next = structuredClone(model);
+      if ('name' in body) {
+        if (typeof body.name !== 'string' || body.name.trim() === '' || body.name.length > 64) return err(400, 'invalid', 'name: must be 1 to 64 characters');
+        next.name = body.name;
+      }
+      if ('version' in body) {
+        if (!MODEL_VERSIONS.includes(body.version as ModelVersion)) return err(400, 'invalid', 'version: must be yolov5, yolov8 or yolo11');
+        next.version = body.version as ModelVersion;
+      }
+      if ('labels' in body) {
+        if (!Array.isArray(body.labels) || !body.labels.every((l) => typeof l === 'string' && l !== '')) return err(400, 'invalid', 'labels: must be a list of non-empty strings');
+        next.labels = body.labels as string[];
+      }
+      if ('classes' in body) {
+        if (!Array.isArray(body.classes)) return err(400, 'invalid', 'classes: must be a list');
+        const list = body.classes as Record<string, unknown>[];
+        for (let i = 0; i < list.length; i++) {
+          for (const k of ['widthM', 'heightM', 'centerHeightM']) {
+            const v = list[i]?.[k] ?? null;
+            if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 10)) return err(400, 'invalid', `classes[${i}].${k}: must be null or a number in [0, 10]`);
+          }
+        }
+        next.classes = list.map((c) => ({ widthM: (c.widthM as number | null) ?? null, heightM: (c.heightM as number | null) ?? null, centerHeightM: (c.centerHeightM as number | null) ?? null }));
+      }
+      // one class entry per label, whatever was sent
+      next.classes = next.labels.map((_, i) => next.classes[i] ?? { widthM: null, heightM: null, centerHeightM: null });
+      this.models = this.models.map((x) => (x === model ? next : x));
+      for (const c of this.cams) if (c.config.objectDetection?.model === next.id) c.odLoadedAt = this.now; // cameras using the model reload it
+      this.log('info', `model ${next.id} updated`);
+      return ok(this.modelJson(next));
+    }
+    if (m === 'DELETE') {
+      const users = this.cams.filter((c) => c.config.objectDetection?.model === model.id);
+      if (users.length) return err(409, 'in_use', `model is selected on camera ${users.map((c) => c.config.nickname).join(', ')}`);
+      this.models = this.models.filter((x) => x !== model);
+      this.log('info', `model ${model.id} deleted`);
+      return { status: 204 };
+    }
+    return err(404, 'not_found', 'no such API endpoint');
+  }
+
+  private exportJson(): ExportState {
+    return { ...this.exportJob, available: this.exportAvailable, unavailableReason: this.exportAvailable ? null : 'ffmpeg is not installed on the coprocessor (sudo apt install ffmpeg)' };
+  }
+
+  /** Converts 600 frames a second; held while a recording runs, like the real one. */
+  private tickExport(dt: number) {
+    const j = this.exportJob;
+    if (j.state !== 'running' && j.state !== 'paused') return;
+    if (this.recording.active) {
+      this.exportJob = { ...j, state: 'paused' };
+      return;
+    }
+    const cur = this.exportQueue[0];
+    if (!cur) return;
+    const frame = Math.min(j.frames, j.frame + Math.round(dt * 0.6));
+    if (frame < j.frames) {
+      this.exportJob = { ...j, state: 'running', frame };
+      return;
+    }
+    cur.file.mp4 = cur.file.video.replace(/\.mkv$/, '') + '.mp4';
+    this.exportQueue.shift();
+    const outputs = [...j.outputs, cur.file.mp4];
+    const next = this.exportQueue[0];
+    this.exportJob = next
+      ? { ...j, state: 'running', outputs, index: j.index + 1, video: next.file.video, frame: 0, frames: next.file.frames }
+      : { ...j, state: 'done', outputs, frame: j.frames };
   }
 
   private settingsJson(): Settings {
@@ -1151,6 +1488,35 @@ export class MockDaemon {
           return err(400, 'invalid', `tracking.${k}: unknown field`);
         }
       }
+    }
+    if ('objectDetection' in patch) {
+      if (!this.objectsSupported) return err(400, 'invalid', 'objectDetection: unknown field');
+      const op = patch.objectDetection;
+      if (!op || typeof op !== 'object' || Array.isArray(op)) return err(400, 'invalid', 'objectDetection: must be an object');
+      const raw = op as Record<string, unknown>;
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === 'enabled') {
+          if (typeof v !== 'boolean') return err(400, 'invalid', 'objectDetection.enabled: must be a boolean');
+        } else if (k === 'model') {
+          if (typeof v !== 'string') return err(400, 'invalid', 'objectDetection.model: must be a string');
+          if (v !== '' && !this.models.some((x) => x.id === v)) return err(400, 'invalid', `objectDetection.model: unknown model "${v}"`);
+        } else if (k === 'color') {
+          if (v !== 'auto' && v !== 'color' && v !== 'gray') return err(400, 'invalid', 'objectDetection.color: must be "auto", "color" or "gray"');
+        } else if (k === 'solve') {
+          if (v !== 'auto' && v !== 'ground' && v !== 'size' && v !== 'off') return err(400, 'invalid', 'objectDetection.solve: must be "auto", "ground", "size" or "off"');
+        } else if (k === 'classes') {
+          if (!Array.isArray(v) || !v.every((n) => Number.isInteger(n) && n >= 0)) return err(400, 'invalid', 'objectDetection.classes: must be a list of class ids');
+        } else if (OBJECT_RANGES[k]) {
+          const [lo, hi, int] = OBJECT_RANGES[k]!;
+          if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi || (int && !Number.isInteger(v))) return err(400, 'invalid', `objectDetection.${k}: must be ${int ? 'an integer ' : ''}in [${lo}, ${hi}]`);
+        } else {
+          return err(400, 'invalid', `objectDetection.${k}: unknown field`);
+        }
+      }
+      const before = c.config.objectDetection;
+      const after = next.objectDetection!;
+      // changing the model, the parallelism or the input colour (or switching it on) reloads the workers
+      if (!before || before.model !== after.model || before.parallelism !== after.parallelism || before.color !== after.color || (after.enabled && !before.enabled)) c.odLoadedAt = this.now;
     }
     if ('stream' in patch) {
       const sp = patch.stream;

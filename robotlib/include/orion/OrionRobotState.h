@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "orion/OrionTimeServer.h"
 #include "orion/WpilibCompat.h"
@@ -113,8 +114,11 @@ class OrionRobotState {
     const ds::MatchType type = ds::GetMatchType();
     const int number = ds::GetMatchNumber();
     std::string event = ds::GetEventName();
-    if (type != m_dsType || number != m_dsNumber || event != m_dsEvent) {
-      m_dsLabel = MatchLabel(CurrentYear(), event, type, number);
+    // The year is part of the key: the Driver Station may set the clock after the match arrives.
+    const int year = CurrentYear();
+    if (year != m_dsYear || type != m_dsType || number != m_dsNumber || event != m_dsEvent) {
+      m_dsLabel = MatchLabel(year, event, type, number);
+      m_dsYear = year;
       m_dsType = type;
       m_dsNumber = number;
       m_dsEvent = std::move(event);
@@ -194,6 +198,7 @@ class OrionRobotState {
   std::string m_alliance;
   ds::MatchType m_dsType = ds::MatchType::kNone;
   int m_dsNumber = 0;
+  int m_dsYear = 0;
   std::string m_dsEvent;
   std::string m_dsLabel;
 };

@@ -130,7 +130,8 @@ config, so read it first).
   `orion-performance.service` (CPU governor `performance`), USB rules for cameras (no autosuspend,
   readable without root). Exactly what `install.sh` from the release does.
 - **Extra packages:** `v4l-utils` (`v4l2-ctl` for camera debugging), `avahi-daemon` + `libnss-mdns`
-  (for `orion.local`). Everything else is what the base image already had.
+  (for `orion.local`), `ffmpeg` (Debian's, run as a separate program for *Convert to MP4* on the
+  Recordings page). Everything else is what the base image already had.
 - **Hostname** `orion`, DHCP + link-local on Ethernet, mDNS via avahi (also announces an `_http._tcp`
   service on port 5800).
 - **Wi-Fi and Bluetooth off** (FRC rules and radio interference): the common Wi-Fi/Bluetooth kernel
@@ -182,6 +183,12 @@ not been run at all, so do not rely on them without testing.
   verify step). Make sure you chose the image for your board (5 vs 5B vs others).
 - **Can reach it but the dashboard does not load.** `ssh orion@orion.local`, then
   `systemctl status orion` and `journalctl -u orion -b`. Logs are only kept in RAM, so they are gone after a reboot.
+- **Dashboard works but SSH says "connection refused".** Images built before the SSH host-key fix
+  could boot without host keys, and sshd will not start without them. Newer images generate missing
+  keys every time sshd starts. To fix a card in place without a monitor, plug a USB keyboard into
+  the Pi and type blind at the console: `orion`, Enter, `orion` (or your password), Enter, then
+  `sudo ssh-keygen -A && sudo systemctl restart ssh`, Enter, and the password again when sudo asks.
+  Or re-flash with a current image.
 - **Flashed, but the card seems too small.** Use 8 GB or larger. On cards of 8 GiB or less the base image's expansion script leaves
   a small part of the card unused on purpose (2-5 %).
 - **Locked out.** Re-flash. The `root` account is locked and there is no recovery key. If you set a static IP

@@ -433,6 +433,21 @@ bool generate_bench_frame(const std::string& scene, uint64_t seed, int index, in
   } else if (scene == "empty") {
     m.scenario = Scenario::Clean;
     { const int nc = uint_(r, 15, 30); add_clutter(f, cam, r, nc, false); }
+  } else if (scene == "noisy") {
+    // Modelled on the real Orange Pi 5 cam1 frames (SPCA2630, dim room, MJPEG): under-exposed,
+    // gamma-lifted shadows, strong sensor grain, then MJPEG compression. Most clusters reaching
+    // quad fitting on such frames are noise, not tags. Own degradation (not degrade_and_quantize)
+    // so the accuracy dataset's scenarios stay unchanged.
+    m.scenario = Scenario::Noise;
+    m.jpeg_quality = uint_(r, 70, 85);
+    { const int nc = uint_(r, 15, 30); add_clutter(f, cam, r, nc, false); }
+    const int nt = uint_(r, 3, 5);
+    place_tags(f, cam, r, nt, 20, 200, 60, false, out.gt);
+    if (coin(r, 0.5)) gaussian_blur(f, uni(r, 0.3, 0.6));  // optics MTF
+    const double gain = uni(r, 0.2, 0.35), gamma = uni(r, 1.8, 2.2), read = uni(r, 1.5, 3.0), shot = uni(r, 0.008, 0.015);
+    to_gray8(f, out.img, gain, gamma, read, shot, r);
+    jpeg_roundtrip(out.img, m.jpeg_quality);
+    return true;
   } else {
     return false;
   }

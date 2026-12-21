@@ -3,6 +3,7 @@
 #include <linux/videodev2.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <climits>
 #include <cmath>
@@ -270,7 +271,15 @@ class V4l2Source final : public FrameSource {
     for (const auto& c : controls_) {
       if (c.id == "exposure_time_absolute") {
         int64_t v;
-        if (dev_.get_control(c.v4l2_id, v)) exposure_us_.store(int32_t(double(v) * c.scale));
+        if (dev_.get_control(c.v4l2_id, v)) {
+          double us = double(v) * c.scale;
+          // In an automatic mode many UVC cameras flag exposure_time_absolute inactive and leave
+          // it at a stale manual value (the SPCA2630 reports 50000 us while streaming 60 fps).
+          // A frame's exposure can never exceed its frame period, so clamp: otherwise the
+          // capture time is shifted by half the stale value (25 ms early on that camera).
+          if (auto_exposure_ && mode_.fps > 0) us = std::min(us, 1e6 / mode_.fps);
+          exposure_us_.store(int32_t(us));
+        }
       }
     }
   }
