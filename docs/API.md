@@ -222,7 +222,7 @@ type PoseModel = {
 type TrackingStatus = {
   available: boolean;                     // false = this build's detector library has no tracking
                                           // implementation yet: every frame is full (reason "unsupported")
-  enabled: boolean;                       // = config.tracking.enabled
+  enabled: boolean;                       // = config.tracking.enabled, but false while detector.patternFit runs
   mode: "full" | "tracked" | "fallback_full" | null;   // how the latest frame was processed
   lastFallbackReason: "disabled" | "unsupported" | "first_frame" | "size_changed" | "time_gap" |
       "time_backwards" | "no_tracks" | "interval" | "too_many_rois" | "roi_area" | "tag_lost" |
@@ -260,7 +260,7 @@ type TrackingStatus = {
   // additive: map-guided detection (CameraConfig.tracking.mapGuided). Latest-frame values; null /
   // 0 / "none" while not streaming or when no hints were sent.
   mapGuided: {
-    enabled: boolean;                     // tracking.enabled && tracking.mapGuided
+    enabled: boolean;                     // tracking.enabled (as above) && tracking.mapGuided
     source: "robot_pose" | "vision_gyro" | "none";   // where the camera pose for the hints came from:
                                           // robot_pose = /orion/robot/pose at capture time;
                                           // vision_gyro = this camera's last valid pose (≤ 1 s old)
@@ -323,6 +323,7 @@ type CameraConfig = {
                                          // more tags and refits the whole tag pattern for the corners. Replaces
                                          // fastQuads, refineEdges and subpixelRefine; minDecisionMargin counts a
                                          // third (30 keeps margins >= 10). Ignored if quadDecimate > 1, quadSigma != 0 or another family.
+                                         // While it runs, every frame is scanned in full and `tracking` has no effect.
     maxHamming: number; minDecisionMargin: number; minTagSidePx: number;
     minWhiteBlackDiff: number;            // additive, default 25: minimum tag-edge contrast (0-255); higher skips
                                           // noise (faster), 50+ starts to miss faint tags

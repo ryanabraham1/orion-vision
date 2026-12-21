@@ -247,6 +247,7 @@ void CameraPipeline::rebuild_params() {
   {
     std::lock_guard lk(cfg_mu_);
     p->cfg = cfg_;
+    p->cfg.tracking.enabled &= !cfg_.detector.pattern_fit_runs();
     p->layout = layout_;
   }
   {
@@ -1335,11 +1336,8 @@ CameraStatusData CameraPipeline::status() const {
     t.available = !ORION_TRACKING_FALLBACK;
     {
       std::lock_guard lk(cfg_mu_);
-      t.enabled = cfg_.tracking.enabled;
-    }
-    {
-      std::lock_guard lk(cfg_mu_);
-      t.map.enabled = cfg_.tracking.enabled && cfg_.tracking.map_guided;
+      t.enabled = cfg_.tracking.enabled && !cfg_.detector.pattern_fit_runs();
+      t.map.enabled = t.enabled && cfg_.tracking.map_guided;
       t.map.trusted = t.map.enabled && cfg_.tracking.map_trusted;
     }
     std::vector<uint32_t> full, tracked, fallback;

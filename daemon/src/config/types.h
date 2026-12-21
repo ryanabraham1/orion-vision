@@ -39,6 +39,11 @@ struct DetectorCfg {
   bool subpixel_refine = true;
   bool fast_quads = false;
   bool pattern_fit = false;
+  /// pattern_fit is on and these settings let the detector use it. The camera then scans every
+  /// frame in full: that costs no more than tracking does, and new tags appear at once.
+  bool pattern_fit_runs() const {
+    return pattern_fit && family == "tag36h11" && quad_decimate <= 1.0 && quad_sigma == 0.0;
+  }
   double decode_sharpening = 0.25;
   int max_hamming = 1;
   double min_decision_margin = 30.0;

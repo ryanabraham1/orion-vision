@@ -115,6 +115,17 @@ describe('experimental camera speed settings', () => {
     }
   });
 
+  it('shows tag tracking as unused while whole-pattern detection is on, and keeps its setting', async () => {
+    const { user } = await setup({ hash: `${CAM}?tab=speed` });
+    const tracking = () => screen.findByRole('switch', { name: /^Tag tracking/ });
+    expect(await tracking()).toBeEnabled();
+    const before = (await tracking() as HTMLInputElement).checked;
+    await user.click(await screen.findByRole('switch', { name: /^Whole-pattern detection/ }));
+    expect(await tracking()).toBeDisabled();
+    expect((await tracking() as HTMLInputElement).checked).toBe(before);
+    expect(screen.getAllByText('Not used while whole-pattern detection is on.').length).toBeGreaterThan(0);
+  });
+
   it('hides whole-pattern detection on daemons without it', async () => {
     await setup({ hash: `${CAM}?tab=speed`, before: (d) => {
       delete d.cams.find((c) => c.id === FRONT)!.config.detector.patternFit;
