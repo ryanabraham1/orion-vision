@@ -174,4 +174,35 @@ bool FieldLayoutStore::remove(const std::string& name, std::string& err) {
   return true;
 }
 
+std::string field_layout_difference(const FieldLayout& active, const std::vector<double>& robot) {
+  if (robot.size() < 2 || (robot.size() - 2) % 8 != 0) return "the layout sent by robot code is malformed";
+  std::map<int, const double*> theirs;
+  for (size_t i = 2; i < robot.size(); i += 8) theirs[int(robot[i])] = &robot[i];
+  std::vector<std::string> diffs;
+  for (const auto& t : active.tags) {
+    auto it = theirs.find(t.id);
+    if (it == theirs.end()) {
+      diffs.push_back("tag " + std::to_string(t.id) + " is missing in robot code");
+      continue;
+    }
+    const double* v = it->second;
+    const double d = std::hypot(v[1] - t.pose.t.x, v[2] - t.pose.t.y, v[3] - t.pose.t.z);
+    const double n = std::sqrt((v[4] * v[4] + v[5] * v[5] + v[6] * v[6] + v[7] * v[7]) *
+                               (t.q.w * t.q.w + t.q.x * t.q.x + t.q.y * t.q.y + t.q.z * t.q.z));
+    const double dot = n > 0 ? std::fabs(v[4] * t.q.w + v[5] * t.q.x + v[6] * t.q.y + v[7] * t.q.z) / n : 0;
+    const double angle = rad2deg(2 * std::acos(std::min(1.0, dot)));
+    // Written so that NaN counts as different.
+    if (!(d <= 0.005)) diffs.push_back("tag " + std::to_string(t.id) + " is " + std::to_string(std::lround(d * 1000)) + " mm apart");
+    else if (!(angle <= 0.5)) diffs.push_back("tag " + std::to_string(t.id) + " is turned by " + std::to_string(std::lround(angle)) + " degrees");
+    theirs.erase(it);
+  }
+  for (const auto& [id, v] : theirs)
+    if (!active.find(id)) diffs.push_back("tag " + std::to_string(id) + " is only in robot code");
+  if (diffs.empty()) return "";
+  std::string out = diffs[0];
+  if (diffs.size() > 1) out += ", " + diffs[1];
+  if (diffs.size() > 2) out += " and " + std::to_string(diffs.size() - 2) + " more";
+  return out;
+}
+
 }  // namespace orion

@@ -49,6 +49,8 @@ json camera_status(const CameraStatusData& s) {
               {"total", r3(s.lat_total)}}},
             {"latencyP99Ms", r3(s.lat_p99)},
             {"warnings", s.warnings},
+            {"pausedByRobot", s.paused},
+            {"fpsLimit", s.fps_limit > 0 ? json(r3(s.fps_limit)) : json(nullptr)},
             {"counters",
              {{"framesCaptured", s.frames_captured},
               {"framesProcessed", s.frames_processed},

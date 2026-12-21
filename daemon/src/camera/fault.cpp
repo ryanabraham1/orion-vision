@@ -33,10 +33,13 @@ void FaultRegistry::clear_all() {
     s->ts_mode = 0;
     s->fail_open = false;
     s->fail_controls = false;
+    s->uvc_controls = false;
     s->extra_delay_us = 0;
     std::lock_guard lk2(s->mu);
     s->device_name.clear();
     s->usb_path.clear();
+    s->usb_id.clear();
+    s->control_writes.clear();
   }
 }
 
@@ -77,6 +80,11 @@ void FaultRegistry::apply(const std::string& id, const nlohmann::json& j) {
   if (auto v = num("timestampJumpUs", -1e9, 1e9)) s->ts_jump_us = int64_t(*v);
   if (auto v = boolean("failOpen")) s->fail_open = *v;
   if (auto v = boolean("failControls")) s->fail_controls = *v;
+  if (auto v = boolean("uvcControls")) {
+    s->uvc_controls = *v;
+    std::lock_guard lk(s->mu);
+    s->control_writes.clear();
+  }
   if (auto v = num("extraDelayMs", 0, 10000)) s->extra_delay_us = int64_t(*v * 1000);
   if (j.contains("identity")) {
     const auto& idj = j["identity"];
@@ -84,6 +92,7 @@ void FaultRegistry::apply(const std::string& id, const nlohmann::json& j) {
     std::lock_guard lk(s->mu);
     if (idj.contains("name") && idj["name"].is_string()) s->device_name = idj["name"];
     if (idj.contains("usbPath") && idj["usbPath"].is_string()) s->usb_path = idj["usbPath"];
+    if (idj.contains("usbId") && idj["usbId"].is_string()) s->usb_id = idj["usbId"];
   }
 }
 
@@ -97,7 +106,8 @@ nlohmann::json FaultRegistry::describe(const std::string& id) {
           {"timestampMode", s->ts_mode.load()},
           {"failOpen", s->fail_open.load()},
           {"failControls", s->fail_controls.load()},
-          {"identity", {{"name", s->device_name}, {"usbPath", s->usb_path}}}};
+          {"controlWrites", s->control_writes},
+          {"identity", {{"name", s->device_name}, {"usbPath", s->usb_path}, {"usbId", s->usb_id}}}};
 }
 
 namespace {
@@ -123,12 +133,46 @@ class FaultSource final : public FrameSource {
   bool is_open() const override { return in_->is_open(); }
   VideoMode mode() const override { return in_->mode(); }
   std::vector<VideoMode> modes() override { return in_->modes(); }
-  std::vector<ControlInfo> controls() override { return in_->controls(); }
+  std::vector<ControlInfo> controls() override {
+    auto out = in_->controls();
+    if (!st_->uvc_controls) return out;
+    auto add = [&](const char* id, const char* type, double max, double value) {
+      ControlInfo c;
+      c.id = c.name = id;
+      c.type = type;
+      c.max = max;
+      c.value = value;
+      out.push_back(c);
+    };
+    add("auto_exposure", "menu", 3, auto_exposure_);
+    out.back().menu = {{1, "Manual Mode"}, {3, "Aperture Priority Mode"}};
+    add("exposure_dynamic_framerate", "bool", 1, dynamic_fps_);
+    add("focus_automatic_continuous", "bool", 1, autofocus_);
+    add("focus_absolute", "int", 250, focus_);
+    for (auto& c : out)
+      if (c.id == "exposure_time_absolute") c.inactive = auto_exposure_ != 1;
+    return out;
+  }
   bool set_control(const std::string& id, double v, std::string& err) override {
     if (st_->fail_controls) {
       err = "VIDIOC_S_CTRL: Input/output error (fault)";
       return false;
     }
+    if (!st_->uvc_controls) return in_->set_control(id, v, err);
+    {
+      std::lock_guard lk(st_->mu);
+      if (st_->control_writes.size() < 1000) st_->control_writes.push_back(id + "=" + std::to_string(int64_t(v)));
+    }
+    if (id == "exposure_time_absolute" && auto_exposure_ != 1) {
+      err = "VIDIOC_S_CTRL: Permission denied";
+      return false;
+    }
+    for (auto [name, value] : {std::pair{"auto_exposure", &auto_exposure_}, {"exposure_dynamic_framerate", &dynamic_fps_},
+                               {"focus_automatic_continuous", &autofocus_}, {"focus_absolute", &focus_}})
+      if (id == name) {
+        *value = v;
+        return true;
+      }
     return in_->set_control(id, v, err);
   }
   DeviceInfo device() override {
@@ -136,6 +180,7 @@ class FaultSource final : public FrameSource {
     std::lock_guard lk(st_->mu);
     if (!st_->device_name.empty()) d.name = st_->device_name;
     if (!st_->usb_path.empty()) d.usb_path = st_->usb_path;
+    if (!st_->usb_id.empty()) d.usb_id = st_->usb_id;
     return d;
   }
   uint64_t skipped() const override { return in_->skipped() + skipped_; }
@@ -227,6 +272,7 @@ class FaultSource final : public FrameSource {
   std::shared_ptr<FaultState> st_;
   std::vector<uint8_t> buf_;
   SourceFrame held_;
+  double auto_exposure_ = 3, dynamic_fps_ = 1, autofocus_ = 1, focus_ = 40;   // uvc_controls, power-up values
   uint64_t count_ = 0, corrupt_counter_ = 0, skipped_ = 0;
   int64_t last_stamp_ = 0;
 };

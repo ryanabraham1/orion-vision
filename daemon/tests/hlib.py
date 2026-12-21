@@ -313,6 +313,7 @@ class NtServer:
     def generic_sub(self, topic, typestr):
         opts = self.ntcore.PubSubOptions(sendAll=True, keepDuplicates=True, pollStorage=2000)
         typed = {"int": lambda: self.inst.getIntegerTopic(topic).subscribe(0, opts),
+                 "string[]": lambda: self.inst.getStringArrayTopic(topic).subscribe([], opts),
                  "int[]": lambda: self.inst.getIntegerArrayTopic(topic).subscribe([], opts),
                  "double": lambda: self.inst.getDoubleTopic(topic).subscribe(0.0, opts),
                  "boolean": lambda: self.inst.getBooleanTopic(topic).subscribe(False, opts),

@@ -1,15 +1,24 @@
-// config.json: schema-versioned, written atomically, survives corruption (backs up the bad file and
-// starts from defaults).
+// config.json: schema-versioned, written atomically, survives corruption: a bad value costs only
+// itself, a file that is not JSON at all is replaced by the newest backup that still loads.
 #pragma once
 
 #include <functional>
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "config/types.h"
 
 namespace orion {
+
+/// Removes from `j` every value `validate` (which throws ConfigError) rejects, as deep as possible:
+/// a bad "recording.maxFps" costs only that key, not "recording". Returns the dropped paths with
+/// the reason. `j` validates afterwards (an object that cannot be saved becomes {}).
+std::vector<std::string> drop_invalid(json& j, const std::function<void(const json&)>& validate);
+
+/// Brings a config.json of schema `from` (>= 0) up to ConfigStore::kSchemaVersion in place.
+void migrate_config(json& j, int from);
 
 class ConfigStore {
  public:
@@ -17,10 +26,19 @@ class ConfigStore {
 
   explicit ConfigStore(std::string path);
 
-  /// Load from disk. Never fails: a missing file gives defaults, a corrupt or unreadable one is
-  /// renamed to `config.json.corrupt-<n>` and defaults are used (load_warning() says so).
+  /// Backups of good configurations: config.json.bak-1 (newest) .. bak-<kBackups>. Rotated when a
+  /// file that loaded cleanly differs from bak-1, so there is at most one per start.
+  static constexpr int kBackups = 3;
+
+  /// Load from disk. Never fails; load_warning() says what was lost, if anything:
+  ///  - a value that does not validate is dropped (its default applies) and everything else is
+  ///    kept; the original file is copied to `config.json.corrupt-<n>`;
+  ///  - a file that is not a JSON object is moved to `config.json.corrupt-<n>` and the newest
+  ///    backup that loads is used, else defaults;
+  ///  - a file of another schema version is migrated (older) or read as far as it is understood
+  ///    (newer, after a downgrade; the original is copied to `config.json.v<version>`).
   void load();
-  const std::string& load_warning() const { return load_warning_; }
+  std::string load_warning() const;
 
   Settings settings() const;
   std::map<std::string, CameraConfig> cameras() const;
@@ -46,6 +64,9 @@ class ConfigStore {
  private:
   json serialize() const;
   bool save_locked(std::string* err);
+  /// Reads `j` into settings_ / cameras_, dropping what does not validate; one line per loss.
+  std::vector<std::string> load_lenient(json j);
+  void rotate_backups(const std::string& text);
 
   std::string path_;
   mutable std::mutex mu_;

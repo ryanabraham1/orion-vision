@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "nt/devices.h"
 #include "nt/nt4_client.h"
 #include "pose/geometry.h"
 
@@ -74,10 +75,29 @@ class PoseBuffer {
   size_t n_ = 0, head_ = 0;
 };
 
+/// What robot code asked of a camera (OrionCamera::SetFpsLimit / SetEnabled).
+struct CameraRequest {
+  double fps_limit = 0;   // 0 = no limit
+  bool enabled = true;
+};
+
+/// What this device announces under /orion/devices/<id>/ once per second.
+struct DeviceReport {
+  std::string name;
+  std::vector<std::string> cameras;    // nicknames of the enabled cameras
+  std::vector<std::string> warnings;   // everything the dashboard warns about
+  std::string field_layout;            // name of the active layout
+};
+
 class OrionNt {
  public:
+  /// Version of what robot code and oriond agree on beyond the packet formats: the
+  /// /orion/devices tree and the per-camera control topics. Published as `protocol`; the same
+  /// number is kProtocolVersion in robotlib/include/orion/OrionVersion.h.
+  static constexpr int kProtocolVersion = 1;
+
   OrionNt(Nt4Client& nt, ClockSync& clock);
-  void setup(const std::string& version);
+  void setup(const std::string& version, const std::string& device_id);
   CamTopics camera(const std::string& nickname);
   ObjTopics object_topics(const std::string& nickname);
 
@@ -95,12 +115,24 @@ class OrionNt {
   void set_convenience_period_us(int64_t p) { conv_period_us_ = p; }
   int64_t convenience_period_us() const { return conv_period_us_.load(); }
   std::optional<Pose3> robot_to_camera_override(const std::string& nickname) const;
+  /// Limits set by robot code; the defaults while it is not connected, so that a robot program
+  /// that stops never leaves a camera off.
+  CameraRequest camera_request(const std::string& nickname) const;
+  /// /orion/robot/field_layout, empty when robot code does not publish it.
+  std::vector<double> robot_field_layout() const;
+  /// Other coprocessors on this robot that are alive now.
+  std::vector<DeviceEntry> other_devices() const;
+  const std::string& device_id() const { return device_id_; }
 
   /// Send a batch of values on the underlying client (false if not connected).
   bool send(const NtBatch& b) { return nt_.send(b); }
   bool connected() const { return nt_.connected(); }
   /// Called at 1 Hz from the status thread.
   void publish_status(double cpu_temp_c);
+  /// Called at 1 Hz from the status thread.
+  void publish_device(const DeviceReport& r);
+  /// Announce that a camera stopped delivering frames (disabled, removed, shutdown).
+  void publish_disconnected(const CamTopics& t);
   uint64_t heading_samples() const { return heading_samples_.load(); }
   uint64_t pose_samples() const { return pose_samples_.load(); }
 
@@ -126,8 +158,13 @@ class OrionNt {
   int64_t fms_type_ = 0, fms_number_ = 0;
   std::vector<int> allowed_ids_;
   int t_version_ = 0, t_rtt_ = 0, t_temp_ = 0, t_heartbeat_ = 0;
+  int d_name_ = 0, d_version_ = 0, d_protocol_ = 0, d_heartbeat_ = 0, d_cameras_ = 0, d_warnings_ = 0, d_layout_ = 0,
+      d_synced_ = 0;
   int s_pose3d_ = 0, s_translation3d_ = 0, s_rotation3d_ = 0, s_quaternion_ = 0;
-  std::string version_;
+  std::string version_, device_id_;
+  DeviceTable devices_;
+  std::map<std::string, CameraRequest> requests_;   // by nickname, guarded by mu_
+  std::vector<double> robot_layout_;                // guarded by mu_
   int64_t heartbeat_ = 0;
   std::atomic<uint64_t> heading_samples_{0}, pose_samples_{0};
   std::optional<bool> fms_;   // guarded by mu_

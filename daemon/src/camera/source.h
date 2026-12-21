@@ -62,6 +62,7 @@ struct DeviceInfo {
   std::string usb_path;      // stable by-path name (identity)
   std::string driver;        // "uvcvideo", "synthetic", "file"
   std::string bus_info;
+  std::string usb_id;        // "046d:0825", "" when not a USB camera
 };
 
 enum class GrabStatus { Ok, Timeout, Error, Disconnected };

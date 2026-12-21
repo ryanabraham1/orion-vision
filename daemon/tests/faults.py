@@ -1319,16 +1319,27 @@ def storage_corrupt_files(srig):
     check(r.status_code == 200, "recordings list survives a corrupt sidecar")
     check(d.get(f"/recordings/{rid}").status_code in (200, 404), "corrupt recording sidecar handled")
     out.append("corrupt calibration / layout / sidecar: daemon up, file moved aside or ignored, warnings")
-    # config.json: garbage, empty, valid JSON with an invalid value
-    for name, content in (("garbage", os.urandom(500)), ("empty", b""), ("bad value", json.dumps(
-            {"schemaVersion": 1, "settings": {"teamNumber": "abc"}}).encode())):
+    # config.json: garbage, empty (the backup is used), then valid JSON with one invalid value
+    # (only that value is lost)
+    path = os.path.join(data, "config.json")
+    for name, content in (("garbage", os.urandom(500)), ("empty", b"")):
         d.stop()
-        with open(os.path.join(data, "config.json"), "wb") as f:
+        with open(path, "wb") as f:
             f.write(content)
         d.start()
-        check(d.status()["cameras"] == [] or True, "up")
-        check("was invalid" in d.log_text(), f"config {name}: logged")
-        out.append(f"config.json {name}: started from defaults, original kept as config.json.corrupt-N")
+        check(d.cam_status("cam0") is not None, f"config {name}: camera restored from the backup")
+        check(any("backup" in w for w in d.status()["warnings"]), f"config {name}: warned")
+        out.append(f"config.json {name}: backup loaded, original kept as config.json.corrupt-N")
+    d.stop()
+    with open(path) as f:
+        cfg = json.load(f)
+    cfg["settings"]["teamNumber"] = "abc"
+    with open(path, "w") as f:
+        json.dump(cfg, f)
+    d.start()
+    check(d.cam_status("cam0") is not None, "config bad value: camera kept")
+    check(any("teamNumber" in w for w in d.status()["warnings"]), "config bad value: warned")
+    out.append("config.json bad value: only that value reset")
     backups = [n for n in os.listdir(data) if n.startswith("config.json.corrupt-")]
     check(len(backups) == 3, backups)
     return "; ".join(out)
@@ -1336,7 +1347,6 @@ def storage_corrupt_files(srig):
 
 def storage_retention(srig):
     d = srig.d
-    # re-create the camera (the corrupt-config test reset the config to defaults)
     if d.cam_status("cam0") is None:
         srig.add_cam("cam0", "front")
     d.wait_streaming("cam0", 60)
@@ -1451,7 +1461,8 @@ def kill_during_config_save(binary, work, iterations=12):
     d.start()
     check(not [n for n in os.listdir(data) if "corrupt" in n], "never needed the corrupt-config fallback")
     check(not [n for n in os.listdir(data) if ".tmp" in n], "temp files cleaned on start")
-    check("was invalid" not in d.log_text(), "no invalid config on any restart")
+    check("config.json was not readable" not in d.log_text() and "invalid values" not in d.log_text(),
+          "no invalid config on any restart")
     d.stop()
     return f"{iterations} kills mid-save: config.json always complete and valid"
 

@@ -1,4 +1,5 @@
-// Structured logging: stderr + an in-memory ring served by GET /logs and the SSE `log` event.
+// Structured logging: stderr + an in-memory ring served by GET /logs and the SSE `log` event +
+// size-capped files that survive a reboot (start_files).
 #pragma once
 
 #include <cstdint>
@@ -31,6 +32,16 @@ std::vector<LogLine> recent(size_t limit);
 /// Lines with seq > after_seq (for SSE), at most `limit`.
 std::vector<LogLine> since(int64_t after_seq, size_t limit);
 int64_t last_seq();
+
+/// Also keep the log in files: `<dir>/oriond.log`, rotated to oriond.1.log .. at `max_bytes` each,
+/// `files` in total. A background thread writes once per second and syncs to disk every 10 s (at
+/// once after an error), so the threads that log never wait for the SD card. A power cut loses at
+/// most the last 10 s.
+void start_files(const std::string& dir, size_t max_bytes = 2u << 20, int files = 5);
+/// Writes what is pending and stops.
+void stop_files();
+/// The files that exist, oldest first (full paths).
+std::vector<std::string> files();
 
 template <class... A>
 void debug(std::format_string<A...> f, A&&... a) {

@@ -37,6 +37,10 @@ json field_layout_to_wpilib_json(const FieldLayout& f);
 /// API FieldLayout object (docs/API.md).
 json field_layout_to_api_json(const FieldLayout& f, bool with_tags);
 
+/// How a layout sent by robot code (/orion/robot/field_layout: length, width, then per tag id, x, y,
+/// z, qw, qx, qy, qz) differs from `active`; "" when every tag agrees within 5 mm and 0.5 degrees.
+std::string field_layout_difference(const FieldLayout& active, const std::vector<double>& robot);
+
 /// Builtin + custom layouts. Custom layouts are stored in <data>/fields/<name>.json.
 class FieldLayoutStore {
  public:

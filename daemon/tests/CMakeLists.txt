@@ -10,6 +10,8 @@ add_executable(test_daemon
   test_v4l2_logic.cpp
   test_record.cpp
   test_misc.cpp
+  test_quirks.cpp
+  test_reliability.cpp
   test_discovery.cpp
   test_governor.cpp
   test_objdet.cpp
@@ -52,6 +54,9 @@ if(NOT CMAKE_CROSSCOMPILING)
   if(EXISTS ${_py})
     add_test(NAME daemon.e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/e2e.py --binary $<TARGET_FILE:oriond>)
     set_tests_properties(daemon.e2e PROPERTIES LABELS "e2e;slow" TIMEOUT 1200 RUN_SERIAL TRUE)
+    # Two oriond on one "robot", robot code's limits, camera quirks, logs, update and address API.
+    add_test(NAME daemon.reliability-e2e COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/reliability_e2e.py --binary $<TARGET_FILE:oriond>)
+    set_tests_properties(daemon.reliability-e2e PROPERTIES LABELS "e2e;slow" TIMEOUT 300 RUN_SERIAL TRUE)
     add_test(NAME tools.orion-sync COMMAND ${_py} ${CMAKE_SOURCE_DIR}/tools/tests/test_orion_sync.py)
     set_tests_properties(tools.orion-sync PROPERTIES LABELS "unit;tools" TIMEOUT 300)
     add_test(NAME daemon.faults COMMAND ${_py} ${CMAKE_CURRENT_SOURCE_DIR}/faults.py --binary $<TARGET_FILE:oriond>)

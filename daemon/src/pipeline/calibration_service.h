@@ -32,6 +32,9 @@ struct Calibration {
   std::string source = "orion";   // orion | import
 };
 
+/// Why a calibration may be less accurate than it could be: few views, low resolution, high error.
+/// Empty for a good one. Imported calibrations without a view count are not judged on it.
+std::vector<std::string> calibration_warnings(const Calibration& c);
 json calibration_to_json(const Calibration& c);
 /// Native (API `Calibration`) JSON. Throws ConfigError on invalid content.
 Calibration calibration_from_native(const json& j, const std::string& camera);

@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "camera/quirks.h"
 #include "camera/source.h"
 #include "config/types.h"
 #include "core/frame_pool.h"
@@ -132,6 +133,8 @@ struct CameraStatusData {
   double lat_exposure = 0, lat_transfer = 0, lat_decode = 0, lat_detect = 0, lat_pose = 0, lat_publish = 0,
          lat_total = 0, lat_p99 = 0;
   std::vector<std::string> warnings;
+  bool paused = false;       // robot code switched the camera off (OrionCamera::SetEnabled)
+  double fps_limit = 0;      // set by robot code, 0 = none
   // counters (additive API fields, also used by the fault suite)
   uint64_t frames_captured = 0, frames_processed = 0, corrupt_frames = 0, bad_timestamps = 0, reconnects = 0,
            stalls = 0, published = 0;
@@ -218,6 +221,10 @@ class CameraPipeline {
   bool open_source(std::string& err);
   void close_source();
   void apply_controls_locked(std::vector<std::string>& errs);
+  void read_controls_locked();
+  bool write_control_locked(const std::string& id, double value, std::vector<std::string>& errs);
+  void step_exposure_kick();
+  void publish_disconnected();
   void rebuild_params();
   void set_error(const std::string& e);
   void add_warning(const std::string& key, const std::string& msg);
@@ -241,6 +248,11 @@ class CameraPipeline {
   DeviceInfo device_;
   std::vector<VideoMode> modes_cache_;
   std::vector<ControlInfo> controls_cache_;
+  const v4l2::Quirk* quirk_ = nullptr;
+  // Quirk::auto_exposure_kick: 1 = waiting to switch automatic exposure on, 2 = waiting to switch
+  // back to the saved manual exposure, 0 = done. Under src_mu_.
+  int kick_step_ = 0;
+  int64_t kick_at_ = 0;
 
   mutable std::mutex params_mu_;   // libc++ has no std::atomic<std::shared_ptr>
   std::shared_ptr<const Params> params_;
@@ -264,6 +276,7 @@ class CameraPipeline {
 
   std::thread cap_th_, proc_th_;
   std::atomic<bool> stop_{true};
+  bool started_ = false;   // threads run (configure / stop caller only)
   std::atomic<bool> restart_{false};
 
   // stats
@@ -272,6 +285,8 @@ class CameraPipeline {
   std::atomic<uint64_t> frames_captured_{0}, frames_processed_{0}, corrupt_{0}, bad_ts_{0}, reconnects_{0},
       stalls_{0}, published_{0}, decode_drops_{0};
   std::atomic<int> tags_seen_{0};
+  std::atomic<bool> paused_{false};
+  std::atomic<double> fps_limit_{0};
   std::atomic<bool> pose_valid_{false}, calibrated_{false}, connected_{false}, streaming_{false};
   std::atomic<int> ts_detail_{0};   // TsSource actually used for the last frame
   std::atomic<uint64_t> drop_base_{0};
