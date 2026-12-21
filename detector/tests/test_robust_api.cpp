@@ -79,13 +79,16 @@ synth::Gray8 scene(uint64_t seed, int w, int h) {
 }  // namespace
 
 int main() {
+  for (bool pattern_fit : {false, true}) {
   DetectorConfig base;
   base.backend = DetectorBackend::Fast;
+  base.pattern_fit = pattern_fit;
 
   // 1. Odd sizes, unaligned pointers, stride > width, guard pages (both backends).
   const int sizes[][2] = {{1600, 1200}, {1601, 1201}, {1599, 1304}, {723, 491}, {640, 480}, {97, 61}, {33, 1000}, {1000, 33}};
   int nvar = 0;
   for (auto be : {DetectorBackend::Fast, DetectorBackend::Reference}) {
+    if (pattern_fit && be == DetectorBackend::Reference) continue;
     DetectorConfig cfg = base;
     cfg.backend = be;
     for (int t : {1, 3}) {
@@ -143,6 +146,7 @@ int main() {
     for (int i = 0; i < 12; ++i) {
       DetectorConfig c = base;
       c.threads = 1 + i % 4;
+      if (pattern_fit) c.pattern_fit = i % 3 != 2;
       c.quad_decimate = (i % 5 == 3) ? 2.0f : 1.0f;
       c.refine_edges = i % 3 != 1;
       c.subpixel_refine = i % 2 == 0;
@@ -179,6 +183,7 @@ int main() {
     Roi bad[3] = {{-100, -100, 5000, 5000}, {50, 50, 10, 10}, {0, 0, 0, 0}};
     det.detect(ImageU8{buf.data(), 64, 64, 64}, bad, 3, out);
     CHECK(out.empty());
+  }
   }
   TEST_MAIN_END();
 }

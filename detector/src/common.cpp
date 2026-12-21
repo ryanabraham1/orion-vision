@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "backend.h"
 #include "detmath.h"
@@ -125,6 +126,10 @@ double shortest_side(const double c[4][2]) {
 //    0.002 * side, mean m2 2.03, 95.2 % inside on the gate set (unchanged).
 //  * refine_edges off (reference backend, refine=0): x1.0 gives 94.3 % inside, mean m2 2.37;
 //    x1.1 is used.
+//  * Pattern-fit corners (DetectorConfig::pattern_fit): propagated fit covariance plus a term along
+//    the tag axes for the edge spread beyond a sharp edge's 0.45 px. Same sets; k and the blur
+//    factor minimise the log cell means as above (1.36 / 0.27, rounded up). Without the blur term
+//    defocused and motion-blurred tags were claimed 2 x too precise (66 % inside instead of 80-86).
 CornerCovModel& corner_cov_model() {
   static CornerCovModel m{
       1.17,     // fit_scale
@@ -142,6 +147,11 @@ CornerCovModel& corner_cov_model() {
       1.1,      // fb_unrefined
       0.02,     // min_sd
       5.0,      // max_sd
+      1.45,     // pat_scale
+      0.02,     // pat_floor
+      0.3,      // pat_floor_blur
+      0.8,      // pat_small
+      1.1,      // pat_large
   };
   return m;
 }
@@ -191,6 +201,16 @@ void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur
   d.corner_cov_fitted = static_cast<uint8_t>(d.corner_cov_fitted | (1u << k));
 }
 
+void set_pattern_corner_cov(Detection& d, int k, const double cov[3], const double blur[3]) {
+  const CornerCovModel& m = corner_cov_model();
+  const double k2 = m.pat_scale * m.pat_scale, b2 = m.pat_floor_blur * m.pat_floor_blur, f2 = m.pat_floor * m.pat_floor;
+  double c[3] = {k2 * cov[0] + b2 * blur[0] + f2, k2 * cov[1] + b2 * blur[1], k2 * cov[2] + b2 * blur[2] + f2};
+  if (!(std::isfinite(c[0]) && std::isfinite(c[1]) && std::isfinite(c[2]))) return;
+  clamp_cov(c, m.min_sd * m.min_sd, m.max_sd * m.max_sd);
+  std::memcpy(d.corner_cov[k], c, sizeof c);
+  d.corner_cov_fitted = static_cast<uint8_t>(d.corner_cov_fitted | (1u << k));
+}
+
 void fill_fallback_corner_cov(Detection& d, bool refine_edges, bool subpixel_tried) {
   const CornerCovModel& m = corner_cov_model();
   double side = shortest_side(d.corners);
@@ -215,9 +235,10 @@ void fill_fallback_corner_cov(Detection& d, bool refine_edges, bool subpixel_tri
   }
 }
 
-void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets) {
+void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets, float margin_scale) {
+  const float min_margin = margin_scale * cfg.min_decision_margin;
   auto bad = [&](const Detection& d) {
-    if (d.decision_margin < cfg.min_decision_margin) return true;
+    if (d.decision_margin < min_margin) return true;
     if (d.hamming > cfg.max_hamming) return true;
     if (cfg.min_tag_side_px > 0 && shortest_side(d.corners) < cfg.min_tag_side_px) return true;
     if (!cfg.allowed_ids.empty() &&

@@ -30,8 +30,10 @@ int main() {
   std::vector<synth::Frame> frames(8);
   const char* scenes[] = {"typical", "clutter", "far", "empty"};
   for (int i = 0; i < 8; ++i) synth::generate_bench_frame(scenes[i % 4], 7, i, 1600, 1200, frames[i]);
-  for (int threads : {1, 2}) {
+  for (int mode = 0; mode < 4; ++mode) {
+    const int threads = 1 + mode % 2;
     DetectorConfig cfg;
+    cfg.pattern_fit = mode >= 2;
     cfg.backend = DetectorBackend::Fast;
     cfg.threads = threads;
     Detector det(cfg);
@@ -44,7 +46,7 @@ int main() {
     for (int rep = 0; rep < 5; ++rep)
       for (auto& f : frames) det.detect(f.img.view(), out);
     g_count = false;
-    std::printf("threads=%d: %ld allocations in %d detect() calls after warm-up\n", threads, g_allocs.load(), 5 * 8);
+    std::printf("pattern_fit=%d threads=%d: %ld allocations in %d detect() calls after warm-up\n", cfg.pattern_fit, threads, g_allocs.load(), 5 * 8);
     CHECK(g_allocs.load() == 0);
   }
   TEST_MAIN_END();

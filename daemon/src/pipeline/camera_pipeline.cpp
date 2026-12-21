@@ -47,6 +47,7 @@ DetectorConfig detector_config(const DetectorCfg& d) {
   c.quad_sigma = float(d.quad_sigma);
   c.refine_edges = d.refine_edges;
   c.fast_quads = d.fast_quads;
+  c.pattern_fit = d.pattern_fit;
   c.subpixel_refine = d.subpixel_refine;
   c.decode_sharpening = float(d.decode_sharpening);
   c.max_hamming = d.max_hamming;
@@ -58,7 +59,7 @@ DetectorConfig detector_config(const DetectorCfg& d) {
 
 bool same_detector(const DetectorConfig& a, const DetectorConfig& b) {
   return a.family == b.family && a.threads == b.threads && a.quad_decimate == b.quad_decimate &&
-         a.fast_quads == b.fast_quads &&
+         a.fast_quads == b.fast_quads && a.pattern_fit == b.pattern_fit &&
          a.quad_sigma == b.quad_sigma && a.refine_edges == b.refine_edges && a.subpixel_refine == b.subpixel_refine &&
          a.decode_sharpening == b.decode_sharpening && a.max_hamming == b.max_hamming &&
          a.min_decision_margin == b.min_decision_margin && a.min_tag_side_px == b.min_tag_side_px &&
@@ -246,6 +247,7 @@ void CameraPipeline::rebuild_params() {
   {
     std::lock_guard lk(cfg_mu_);
     p->cfg = cfg_;
+    p->cfg.tracking.enabled &= !cfg_.detector.pattern_fit_runs();
     p->layout = layout_;
   }
   {
@@ -1334,11 +1336,8 @@ CameraStatusData CameraPipeline::status() const {
     t.available = !ORION_TRACKING_FALLBACK;
     {
       std::lock_guard lk(cfg_mu_);
-      t.enabled = cfg_.tracking.enabled;
-    }
-    {
-      std::lock_guard lk(cfg_mu_);
-      t.map.enabled = cfg_.tracking.enabled && cfg_.tracking.map_guided;
+      t.enabled = cfg_.tracking.enabled && !cfg_.detector.pattern_fit_runs();
+      t.map.enabled = t.enabled && cfg_.tracking.map_guided;
       t.map.trusted = t.map.enabled && cfg_.tracking.map_trusted;
     }
     std::vector<uint32_t> full, tracked, fallback;

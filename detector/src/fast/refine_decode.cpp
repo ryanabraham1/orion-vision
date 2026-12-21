@@ -336,7 +336,8 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad, bool fast_quad
 
 // Upstream quad_decode. Returns the decision margin (< 0: reject).
 float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& table, double decode_sharpening,
-                  const H33& H, int& id, int& hamming, int& rotation, bool& found, bool loose = false) {
+                  const H33& H, int& id, int& hamming, int& rotation, bool& found, bool loose = false,
+                  bool recover = false, bool third_bit = false, bool unsmear = false) {
   const float wb = static_cast<float>(family.width_at_border);
   const float patterns[] = {
       -0.5f, 0.5f, 0, 1, 1,  //
@@ -379,7 +380,7 @@ float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& ta
   if ((whitemodel.interpolate(0, 0) - blackmodel.interpolate(0, 0) < 0) != family.reversed_border) return -1;
 
   float black_score = 0, white_score = 0, black_score_count = 1, white_score_count = 1;
-  double values[16 * 16];
+  double values[16 * 16], raw[8][8] = {};
   const int tw = family.total_width;
   if (tw > 16) return -1;
   std::fill(values, values + tw * tw, 0.0);
@@ -396,6 +397,7 @@ float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& ta
     if (v == -1) continue;
     const double thresh = (blackmodel.interpolate(tagx, tagy) + whitemodel.interpolate(tagx, tagy)) / 2.0;
     values[tw * (bity - min_coord) + bitx - min_coord] = v - thresh;
+    if (unsmear) raw[bity][bitx] = v - thresh;
   }
   // sharpen (upstream kernel 0 -1 0 / -1 4 -1 / 0 -1 0)
   {
@@ -429,6 +431,61 @@ float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& ta
   }
   if (loose) found = table.any_within(rcode, table.max_hamming() + 2);
   else found = table.lookup(rcode, id, hamming, rotation);
+  if (recover && third_bit && !found && family.nbits == 36 && table.max_hamming() == 2 &&
+      white_score > 24 * white_score_count && black_score > 24 * black_score_count) {
+    for (int bit = 0; bit < 36; bit++) {
+      if (table.lookup(rcode ^ (1ULL << bit), id, hamming, rotation)) {
+        ++hamming;
+        found = true;
+        break;
+      }
+    }
+  }
+  if (unsmear && family.nbits == 36) {
+    // Motion of L cells along a tag axis mixes each cell with its two neighbours. The border is
+    // known to be black, so every line of cells is a small tridiagonal system.
+    found = false;
+    const double half = .5 * (whitemodel.interpolate(0, 0) - blackmodel.interpolate(0, 0));
+    for (int k = 0; k < 6 && !found; k++) {
+      const bool column = k & 1;
+      const double L = 1.3 + .3 * (k / 2), side = (L - 1) / (2 * L), mid = 1 - 2 * side;
+      double sharp[8][8] = {};
+      for (int line = 1; line < 7; line++) {
+        double c[8] = {}, r[8] = {}, x = 0;
+        for (int i = 1; i < 7; i++) {
+          const double v = (column ? raw[i][line] : raw[line][i]) + (i == 1 || i == 6 ? side * half : 0);
+          const double m = 1 / (mid - side * c[i - 1]);
+          c[i] = side * m;
+          r[i] = (v - side * r[i - 1]) * m;
+        }
+        for (int i = 6; i > 0; i--) {
+          x = r[i] - c[i] * x;
+          (column ? sharp[i][line] : sharp[line][i]) = x;
+        }
+      }
+      uint64_t code = 0;
+      for (int i = 0; i < 36; i++) code = code << 1 | (sharp[family.bit_y[i]][family.bit_x[i]] > 0);
+      found = table.lookup(code, id, hamming, rotation);
+    }
+    return std::fmin(white_score / white_score_count, black_score / black_score_count);
+  }
+  // In a blurred patch, the payload and the border can have different midpoints.
+  // Retry two offset thresholds while keeping the same error-correction budget.
+  if (recover && !found && family.nbits == 36 &&
+      white_score > 13 * white_score_count && black_score > 13 * black_score_count) {
+    double step = .33 * (white_score + black_score) / 36;
+    for (double bias : {-step, step, -2 * step, 2 * step}) {
+      uint64_t retry = 0;
+      for (int i = 0; i < 36; i++) {
+        int idx = (family.bit_y[i] - min_coord) * tw + family.bit_x[i] - min_coord;
+        retry = (retry << 1) | (values[idx] > bias);
+      }
+      if (retry != rcode && table.lookup(retry, id, hamming, rotation)) {
+        found = true;
+        break;
+      }
+    }
+  }
   return std::fmin(white_score / white_score_count, black_score / black_score_count);
 }
 
@@ -462,7 +519,9 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
   if (fam.reversed_border != quad.reversed_border) return false;
   int id = 0, hamming = 255, rotation = 0;
   bool found = false;
-  const float margin = quad_decode(full, fam, table, dp.decode_sharpening, H, id, hamming, rotation, found);
+  const float margin = quad_decode(full, fam, table, dp.decode_sharpening, H, id, hamming, rotation, found, false,
+                                   dp.recover, dp.third_bit, dp.unsmear);
+  if (dp.recover) det.decision_margin = margin;
   if (!(margin >= 0) || !found) return false;
   det.id = id;
   det.hamming = hamming;

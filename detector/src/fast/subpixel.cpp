@@ -35,6 +35,40 @@
 
 namespace orion::detail::fast {
 
+// Homography from tag corners (-1,1),(1,1),(1,-1),(-1,-1) to pixel corners c[0..3] (exact DLT).
+bool homography_from_corners(const double c[4][2], double H[9]) {
+  const double tx[4] = {-1, 1, 1, -1}, ty[4] = {1, 1, -1, -1};
+  double A[8 * 9];
+  for (int i = 0; i < 4; ++i) {
+    const double x = tx[i], y = ty[i], u = c[i][0], v = c[i][1];
+    const double a0[9] = {x, y, 1, 0, 0, 0, -x * u, -y * u, u};
+    const double a1[9] = {0, 0, 0, x, y, 1, -x * v, -y * v, v};
+    std::memcpy(A + (2 * i) * 9, a0, sizeof a0);
+    std::memcpy(A + (2 * i + 1) * 9, a1, sizeof a1);
+  }
+  for (int col = 0; col < 8; col++) {
+    int best = -1;
+    double bv = 0;
+    for (int row = col; row < 8; row++)
+      if (std::fabs(A[row * 9 + col]) > bv) bv = std::fabs(A[row * 9 + col]), best = row;
+    if (best < 0 || bv < 1e-12) return false;
+    if (best != col)
+      for (int i = col; i < 9; i++) std::swap(A[col * 9 + i], A[best * 9 + i]);
+    for (int i = col + 1; i < 8; i++) {
+      const double f = A[i * 9 + col] / A[col * 9 + col];
+      for (int j = col; j < 9; j++) A[i * 9 + j] -= f * A[col * 9 + j];
+    }
+  }
+  for (int col = 7; col >= 0; col--) {
+    double sum = 0;
+    for (int i = col + 1; i < 8; i++) sum += A[col * 9 + i] * A[i * 9 + 8];
+    A[col * 9 + 8] = (A[col * 9 + 8] - sum) / A[col * 9 + col];
+  }
+  for (int i = 0; i < 8; ++i) H[i] = A[i * 9 + 8];
+  H[8] = 1;
+  return true;
+}
+
 namespace {
 
 // Sample budgets (accuracy/speed trade-off measured on the synthetic set: halving them costs
@@ -426,40 +460,6 @@ bool intersect(const EdgeFit& A, const EdgeFit& B, double& x, double& y) {
     if (!(std::isfinite(x) && std::isfinite(y))) return false;
     if (std::fabs(dx) + std::fabs(dy) < 1e-9) break;
   }
-  return true;
-}
-
-// Homography from tag corners (-1,1),(1,1),(1,-1),(-1,-1) to pixel corners c[0..3] (exact DLT).
-bool homography_from_corners(const double c[4][2], double H[9]) {
-  const double tx[4] = {-1, 1, 1, -1}, ty[4] = {1, 1, -1, -1};
-  double A[8 * 9];
-  for (int i = 0; i < 4; ++i) {
-    const double x = tx[i], y = ty[i], u = c[i][0], v = c[i][1];
-    const double a0[9] = {x, y, 1, 0, 0, 0, -x * u, -y * u, u};
-    const double a1[9] = {0, 0, 0, x, y, 1, -x * v, -y * v, v};
-    std::memcpy(A + (2 * i) * 9, a0, sizeof a0);
-    std::memcpy(A + (2 * i + 1) * 9, a1, sizeof a1);
-  }
-  for (int col = 0; col < 8; col++) {
-    int best = -1;
-    double bv = 0;
-    for (int row = col; row < 8; row++)
-      if (std::fabs(A[row * 9 + col]) > bv) bv = std::fabs(A[row * 9 + col]), best = row;
-    if (best < 0 || bv < 1e-12) return false;
-    if (best != col)
-      for (int i = col; i < 9; i++) std::swap(A[col * 9 + i], A[best * 9 + i]);
-    for (int i = col + 1; i < 8; i++) {
-      const double f = A[i * 9 + col] / A[col * 9 + col];
-      for (int j = col; j < 9; j++) A[i * 9 + j] -= f * A[col * 9 + j];
-    }
-  }
-  for (int col = 7; col >= 0; col--) {
-    double sum = 0;
-    for (int i = col + 1; i < 8; i++) sum += A[col * 9 + i] * A[i * 9 + 8];
-    A[col * 9 + 8] = (A[col * 9 + 8] - sum) / A[col * 9 + col];
-  }
-  for (int i = 0; i < 8; ++i) H[i] = A[i * 9 + 8];
-  H[8] = 1;
   return true;
 }
 

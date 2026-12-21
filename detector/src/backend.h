@@ -19,6 +19,9 @@ class Backend {
   virtual void detect(const ImageU8& img, const Roi* rois, size_t num_rois,
                       std::vector<Detection>& out, DetectorTimings& t) = 0;
 
+  /// Factor applied to min_decision_margin for this backend's detections.
+  virtual float margin_scale() const { return 1.0f; }
+
   /// Exact window mode (temporal tracking). True if supported for the current configuration
   /// (fast backend, no decimation, no blur).
   virtual bool exact_supported() const { return false; }
@@ -51,7 +54,7 @@ bool prefer_detection(const Detection& a, const Detection& b);
 void dedup_detections(std::vector<Detection>& dets);
 
 /// Apply config filters (min margin, hamming, allowed ids, min side) and sort (id, margin desc).
-void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets);
+void filter_and_sort(const DetectorConfig& cfg, std::vector<Detection>& dets, float margin_scale = 1.0f);
 
 /// Shortest side length of a quad.
 double shortest_side(const double c[4][2]);
@@ -78,6 +81,11 @@ struct CornerCovModel {
   double fb_side[5], fb_whole[5], fb_mixed[5];
   double fb_unrefined;  // fallback sigma multiplier when refine_edges is off
   double min_sd, max_sd;  // eigenvalue clamp (1-sigma, px)
+  // Pattern-fit corners: pat_scale^2 * propagated + pat_floor_blur^2 * (squared edge spread along
+  // the tag axes) + pat_floor^2 * I. pat_small, pat_large: sigma factors for the
+  // corners the pattern fit leaves to other stages (tags too small for it; outer-edge fit of very
+  // large tags).
+  double pat_scale, pat_floor, pat_floor_blur, pat_small, pat_large;
 };
 CornerCovModel& corner_cov_model();
 
@@ -88,6 +96,9 @@ CornerCovModel& corner_cov_model();
 /// side (px); `mixed`: another corner of this tag keeps its refine_edges position.
 void set_fitted_corner_cov(Detection& d, int k, const double cov[3], double blur, double saturation, double side,
                            bool mixed);
+/// The same for a corner of the pattern fit; `blur` = squared edge spread along the tag axes as a
+/// covariance (px^2).
+void set_pattern_corner_cov(Detection& d, int k, const double cov[3], const double blur[3]);
 /// Fill the isotropic fallback covariance for every corner whose fitted bit is clear.
 /// `subpixel_tried`: the sub-pixel stage ran on this detection (its unfitted corners are the
 /// harder ones it rejected).

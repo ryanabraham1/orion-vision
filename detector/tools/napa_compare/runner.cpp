@@ -230,7 +230,7 @@ class Backend {
 
 int main(int argc, char** argv) {
   std::string dir, dets_path, times_path;
-  int count = 0, threads = 1, warmup = 1, passes = 3;
+  int count = 0, threads = 1, warmup = 1, passes = 3, chunk = 0;
   double rois_gt = -1;
   std::vector<int> cpus;
   std::vector<std::string> sets;
@@ -249,6 +249,7 @@ int main(int argc, char** argv) {
     else if (a == "--cpus") cpus = parse_ints(next());
     else if (a == "--warmup") warmup = std::atoi(next().c_str());
     else if (a == "--passes") passes = std::max(1, std::atoi(next().c_str()));
+    else if (a == "--chunk") chunk = std::atoi(next().c_str());
     else if (a == "--dets") dets_path = next();
     else if (a == "--times") times_path = next();
     else if (a == "--set" || a == "--napa") sets.push_back(next());
@@ -270,20 +271,26 @@ int main(int argc, char** argv) {
     for (int c : cpus) CPU_SET(c, &set);
     if (sched_setaffinity(0, sizeof set, &set) != 0) std::perror("sched_setaffinity");
   }
-  std::vector<Img> frames(static_cast<size_t>(count));
-  for (int i = 0; i < count; ++i) {
-    char p[4096];
-    std::snprintf(p, sizeof p, "%s/%05d.pgm", dir.c_str(), i);
-    if (!read_pgm(p, frames[size_t(i)])) {
-      std::fprintf(stderr, "cannot read %s\n", p);
-      return 2;
+  // --chunk N holds N frames at a time (default: all). Each chunk gets its own warm-up and passes.
+  if (chunk <= 0 || chunk > count) chunk = count;
+  std::vector<Img> frames;
+  auto load = [&](int first) {
+    frames.resize(size_t(std::min(chunk, count - first)));
+    for (size_t k = 0; k < frames.size(); ++k) {
+      char p[4096];
+      std::snprintf(p, sizeof p, "%s/%05d.pgm", dir.c_str(), first + int(k));
+      if (!read_pgm(p, frames[k])) {
+        std::fprintf(stderr, "cannot read %s\n", p);
+        return false;
+      }
+      std::snprintf(p, sizeof p, "%s/%05d.txt", dir.c_str(), first + int(k));
+      if (rois_gt >= 0 && !read_gt_rois(p, rois_gt, frames[k])) {
+        std::fprintf(stderr, "cannot read %s\n", p);
+        return false;
+      }
     }
-    std::snprintf(p, sizeof p, "%s/%05d.txt", dir.c_str(), i);
-    if (rois_gt >= 0 && !read_gt_rois(p, rois_gt, frames[size_t(i)])) {
-      std::fprintf(stderr, "cannot read %s\n", p);
-      return 2;
-    }
-  }
+    return true;
+  };
   Backend be;
   std::string err;
 #if defined(ORION_RUNNER_NAPA)
@@ -298,16 +305,19 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 2;
   }
-  for (int w = 0; w < warmup; ++w)
-    for (const auto& f : frames) be.detect(f);
   std::vector<double> all;
-  std::vector<std::vector<double>> per(frames.size());
+  std::vector<std::vector<double>> per(static_cast<size_t>(count));
   FILE* df = dets_path.empty() ? nullptr : std::fopen(dets_path.c_str(), "w");
   std::vector<Det> res;
+  for (int first = 0; first < count; first += chunk) {
+  if (!load(first)) return 2;
+  for (int w = 0; w < warmup; ++w)
+    for (const auto& f : frames) be.detect(f);
   for (int pass = 0; pass < passes; ++pass) {
-    for (size_t i = 0; i < frames.size(); ++i) {
+    for (size_t k = 0; k < frames.size(); ++k) {
+      const size_t i = size_t(first) + k;
       const auto t0 = std::chrono::steady_clock::now();
-      const int n = be.detect(frames[i]);
+      const int n = be.detect(frames[k]);
       const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
       if (n < 0) {
         std::fprintf(stderr, "detect failed on frame %zu (%d)\n", i, n);
@@ -324,6 +334,7 @@ int main(int argc, char** argv) {
         }
       }
     }
+  }
   }
   if (df) std::fclose(df);
   if (!times_path.empty())

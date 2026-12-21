@@ -19,13 +19,16 @@ Design, measurements and the A76 estimate: [`docs/DESIGN.md`](docs/DESIGN.md).
 What we took (and did not take) from NAPA, MLTag and PhotonVision:
 [`docs/PRIOR_ART.md`](docs/PRIOR_ART.md).
 
+* Experimental `DetectorConfig::pattern_fit` (default off): a second fast path that finds more tags,
+  places corners more accurately and takes about a quarter of the time; `docs/DESIGN.md` §11.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `include/orion/` | public headers |
 | `src/detector.cpp`, `src/reference_backend.cpp` | API front end, upstream wrapper |
-| `src/fast/` | fast backend: threshold/CCL (`threshold.cpp`), boundary points (`segment.cpp`), quad fit, refine+decode, sub-pixel (`subpixel.cpp`), SIMD kernels, thread pool |
+| `src/fast/` | fast backend: threshold/CCL (`threshold.cpp`), boundary points (`segment.cpp`), quad fit, refine+decode, sub-pixel (`subpixel.cpp`), pattern-fit path (`dark_quads.cpp`, `pattern_fit.cpp`), SIMD kernels, thread pool |
 | `third_party/apriltag/` | upstream AprilTag 3.4.5 subset, unmodified (BSD-2) |
 | `tools/synth/` | synthetic renderer with exact ground truth (tags, clutter, blur, noise, gamma, JPEG, lens distortion) |
 | `tools/eval/` | `orion-dataset`, `orion-eval` (accuracy gate) |

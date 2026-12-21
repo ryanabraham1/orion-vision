@@ -808,6 +808,16 @@ def tracking_toggle(d, nt):
         raise NotTestable("tracking implementation not linked yet (status tracking.available=false): config, "
                           "validation, live toggle without restart, status / NT / SSE fields verified "
                           f"({'; '.join(out)}); tracked frames could not be observed")
+    # The whole-pattern detector scans every frame in full; the tracking setting is kept for when it is off.
+    for on in (True, False):
+        r = d.put("/cameras/cam0/config", {"detector": {"patternFit": on}})
+        check(r.status_code == 200, f"patternFit={on}: {r.text}")
+        wait_for(lambda: (lambda t: t["enabled"] != on and (t["mode"] == "full") >= on)(tracking_status(d, "cam0")), 3, 0.02,
+                 what=f"patternFit={on}: tracking {'off' if on else 'back on'}")
+        time.sleep(1.2)
+        s = tracking_status(d, "cam0")
+        check(s["trackedFraction"] == 0 if on else s["trackedFraction"] > 0.3, f"patternFit={on}: {s}")
+    check(d.get("/cameras/cam0").json()["config"]["tracking"]["enabled"], "patternFit must not change the tracking setting")
     return f"{'; '.join(out)}; NT modes {sorted(modes)}; {st['resets'] - resets0} resets (tracking_config)"
 
 

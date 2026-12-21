@@ -2,7 +2,7 @@
 // every mode / fallback / reset string the daemon can send, and the one-line summaries shown in the UI.
 // Unknown strings (a newer daemon) are shown as they arrive.
 
-import type { TrackingConfig, TrackingMode, TrackingStatus } from '../api/types';
+import type { DetectorConfig, TrackingConfig, TrackingMode, TrackingStatus } from '../api/types';
 import { fmtNum } from './format';
 
 export const TRACKING_DEFAULTS: TrackingConfig = {
@@ -114,7 +114,7 @@ export function trackingSwitchPatch(key: TrackingSwitch, on: boolean, has: { map
 }
 
 /** One line of help per switch, and the longer text behind "More". */
-export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads', { label: string; hint: string; more: string }> = {
+export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads' | 'patternFit', { label: string; hint: string; more: string }> = {
   enabled: {
     label: 'Tag tracking',
     hint: 'Searches around tags it already sees instead of the whole frame, and sweeps the rest in the background.',
@@ -130,6 +130,11 @@ export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads', 
     hint: "Test mode. Skips the background sweep while the map's predictions hold. Leave off for competition.",
     more: 'Looks only where tags are predicted or followed, with a full safety scan every few frames. A tag the field layout does not predict can go unseen until the next safety scan.',
   },
+  patternFit: {
+    label: 'Whole-pattern detection',
+    hint: 'A new detector: finds more distant tags, places corners more accurately and takes less time.',
+    more: 'Works on tag36h11 at full resolution (decimate 1, no blur); otherwise the normal detector runs. It scans every whole frame, so tag tracking and fast quad detection do nothing while it is on, and the minimum decision margin counts a third: 30 keeps tags at 10 and up. It has not been checked on a real camera yet, so compare the tag count and the robot pose with it on and off.',
+  },
   fastQuads: {
     label: 'Fast quad detection',
     hint: 'Skips outlines that are unlikely to be tags and reuses edge samples. Partly hidden tags may be missed.',
@@ -141,6 +146,11 @@ export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads', 
     more: 'A frame it cannot handle goes to the standard decoder, so no frame is lost. Saving a change restarts this camera for a moment.',
   },
 };
+
+/** Whole-pattern detection is on and the detector settings let it run: every frame is then scanned in full. */
+export function patternFitRuns(d: DetectorConfig): boolean {
+  return d.patternFit === true && d.family === 'tag36h11' && d.quadDecimate <= 1 && d.quadSigma === 0;
+}
 
 /** The tracking config with defaults for anything an older daemon did not send. */
 export function trackingOf(cfg: { tracking?: Partial<TrackingConfig> } | undefined): TrackingConfig {

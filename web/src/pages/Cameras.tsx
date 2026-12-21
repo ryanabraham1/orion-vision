@@ -19,7 +19,7 @@ import { CopyButton } from '../ui/CopyButton';
 import { FocusCard } from '../ui/FocusCard';
 import { TrackingReadout } from '../ui/TrackingReadout';
 import { ObjectDetectionCard, ObjectListCard, ObjectStatusCard, ObjectsUnsupported } from '../ui/ObjectDetection';
-import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SPEEDUP_TEXT, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, searchModeOf, trackingOf, trackingSwitchPatch, type MapGuidedField, type MapGuidedKey, type TrackingField, type TrackingSwitch, type TrackingTuningKey } from '../lib/tracking';
+import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SPEEDUP_TEXT, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, patternFitRuns, searchModeOf, trackingOf, trackingSwitchPatch, type MapGuidedField, type MapGuidedKey, type TrackingField, type TrackingSwitch, type TrackingTuningKey } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -567,6 +567,7 @@ function SpeedupsCard({ draft, set }: { draft: CameraConfig; set: SetField }) {
   };
   const T = SPEEDUP_TEXT;
   const guided = mode === 'mapGuided' || mode === 'mapTrusted';
+  const unused = patternFitRuns(draft.detector) ? 'Not used while whole-pattern detection is on.' : undefined;
   return (
     <Card title="Speedups" className="speedups-card">
       <div className="small muted speedups-intro">Each switch is one way of saving time on every frame. Turn one off to compare, or to rule it out when something looks wrong.</div>
@@ -574,9 +575,9 @@ function SpeedupsCard({ draft, set }: { draft: CameraConfig; set: SetField }) {
         <div className="small muted speedups-intro">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
       ) : (
         <>
-          <RowSwitch label={T.enabled.label} checked={tr.enabled} onChange={(v) => flip('enabled', v)} hint={T.enabled.hint} more={T.enabled.more} />
+          <RowSwitch label={T.enabled.label} checked={tr.enabled} disabled={!!unused} onChange={(v) => flip('enabled', v)} hint={unused ?? T.enabled.hint} more={T.enabled.more} />
           {has.mapGuided && (
-            <RowSwitch label={T.mapGuided.label} checked={guided} disabled={!tr.enabled} onChange={(v) => flip('mapGuided', v)} hint={tr.enabled ? T.mapGuided.hint : 'Needs tag tracking.'} more={tr.enabled ? T.mapGuided.more : undefined} />
+            <RowSwitch label={T.mapGuided.label} checked={guided} disabled={!!unused || !tr.enabled} onChange={(v) => flip('mapGuided', v)} hint={unused ?? (tr.enabled ? T.mapGuided.hint : 'Needs tag tracking.')} more={tr.enabled ? T.mapGuided.more : undefined} />
           )}
           {has.mapTrusted && (
             <RowSwitch
@@ -586,13 +587,26 @@ function SpeedupsCard({ draft, set }: { draft: CameraConfig; set: SetField }) {
                 </>
               }
               checked={mode === 'mapTrusted'}
-              disabled={!guided}
+              disabled={!!unused || !guided}
               onChange={(v) => flip('mapTrusted', v)}
-              hint={guided ? T.mapTrusted.hint : 'Needs map-guided search.'}
+              hint={unused ?? (guided ? T.mapTrusted.hint : 'Needs map-guided search.')}
               more={guided ? T.mapTrusted.more : undefined}
             />
           )}
         </>
+      )}
+      {draft.detector.patternFit !== undefined && (
+        <RowSwitch
+          label={
+            <>
+              {T.patternFit.label} <span className="row-tag">Experimental</span>
+            </>
+          }
+          checked={draft.detector.patternFit}
+          onChange={(v) => set(['detector', 'patternFit'], v)}
+          hint={T.patternFit.hint}
+          more={T.patternFit.more}
+        />
       )}
       {draft.detector.fastQuads !== undefined && (
         <RowSwitch

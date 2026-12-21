@@ -152,9 +152,12 @@ int main(int argc, char** argv) {
   // worst case we know (~60-90 ms on one core). Sanitizer / qemu builds scale it.
   const double bound_ms = 400.0 * time_factor();
   const long long heap_budget = 512ll << 20;  // live heap during detect(), all buffers included
-  for (int threads : {1, 2}) {
+  for (int mode = 0; mode < 4; ++mode) {
+    const int threads = 1 + mode % 2;
     DetectorConfig cfg;
     cfg.backend = DetectorBackend::Fast;
+    cfg.pattern_fit = mode >= 2;
+    std::printf("pattern_fit=%d\n", cfg.pattern_fit);
     cfg.threads = threads;
     Detector det(cfg);
     std::vector<Detection> out;

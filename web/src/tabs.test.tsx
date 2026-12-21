@@ -103,6 +103,37 @@ describe('experimental camera speed settings', () => {
     }
   });
 
+  it('saves whole-pattern detection independently in both directions', async () => {
+    const { daemon, user } = await setup({ hash: `${CAM}?tab=speed` });
+    const toggle = () => screen.findByRole('switch', { name: /^Whole-pattern detection/ });
+    expect(await toggle()).not.toBeChecked();
+    for (const enabled of [true, false]) {
+      await user.click(await toggle());
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(putsTo(daemon, '/config').at(-1)?.body).toEqual({ detector: { patternFit: enabled } }));
+      await waitFor(() => expect(daemon.cams.find((c) => c.id === FRONT)!.config.detector.patternFit).toBe(enabled));
+    }
+  });
+
+  it('shows tag tracking as unused while whole-pattern detection is on, and keeps its setting', async () => {
+    const { user } = await setup({ hash: `${CAM}?tab=speed` });
+    const tracking = () => screen.findByRole('switch', { name: /^Tag tracking/ });
+    expect(await tracking()).toBeEnabled();
+    const before = (await tracking() as HTMLInputElement).checked;
+    await user.click(await screen.findByRole('switch', { name: /^Whole-pattern detection/ }));
+    expect(await tracking()).toBeDisabled();
+    expect((await tracking() as HTMLInputElement).checked).toBe(before);
+    expect(screen.getAllByText('Not used while whole-pattern detection is on.').length).toBeGreaterThan(0);
+  });
+
+  it('hides whole-pattern detection on daemons without it', async () => {
+    await setup({ hash: `${CAM}?tab=speed`, before: (d) => {
+      delete d.cams.find((c) => c.id === FRONT)!.config.detector.patternFit;
+    } });
+    expect(await screen.findByRole('switch', { name: /^Fast quad detection/ })).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /^Whole-pattern detection/ })).not.toBeInTheDocument();
+  });
+
   it('does not offer the switch on older daemons', async () => {
     await setup({ hash: `${CAM}?tab=speed`, before: (d) => {
       delete d.cams.find((c) => c.id === FRONT)!.config.detector.fastQuads;

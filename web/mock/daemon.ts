@@ -152,6 +152,7 @@ function defaultConfig(nick: string, source: string, enabled: boolean): CameraCo
       refineEdges: true,
       subpixelRefine: true,
       fastQuads: false,
+      patternFit: false,
       decodeSharpening: 0.25,
       maxHamming: 1,
       minDecisionMargin: 30,

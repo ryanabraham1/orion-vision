@@ -550,3 +550,116 @@ ratio 0.60-0.70 including the band), i.e. clutter tracked frames 8.8-15.3 ms. Fu
 (first frame, nothing tracked, fast spin over the work bound) still cost a full frame, so
 tracking lowers the median and keeps the tail at the full-frame cost; it does not make the
 clutter worst case meet 12 ms by itself.
+
+## 11. Pattern-fit detector (experimental, `DetectorConfig::pattern_fit`, default off)
+
+A second full-resolution path for tag36h11 (`dark_quads.cpp`, `pattern_fit.cpp`). It replaces
+phases 1-10 of §1; the default path is bit-identical with the option off (`test_xarch_consistency`,
+unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠ 0 the default path runs.
+
+1. **Dark regions.** Threshold at the midpoint of the 3x3-tile minimum and maximum (same SIMD
+   kernels as §3; the contrast floor follows the sampled sensor noise), runs of dark pixels, and
+   union-find in fixed 32-row strips joined serially. No boundary points and no clusters: a tag's
+   black border is one dark region, and region extents alone reject most candidates.
+2. **Quad.** Corners from the region's row extents, then a line fit per side on native pixels, with a
+   search range that grows with side length (lens curvature). If the shape is not a quad because
+   something dark touches the tag, the four best-supported straight sides are tried.
+3. **Decode** as in §1, plus retries with offset thresholds for blurred codes. The correction limit
+   (`max_hamming`) is not relaxed.
+4. **Pattern fit.** The id gives the colour of every cell, so every black/white cell boundary is a
+   measurement (up to 176 instead of the 4 outer edges). Boundaries are located by the area under
+   the normalised profile, which symmetric and motion blur do not bias. Robust homography, then a
+   cubic displacement per axis (lens curvature) and one shrink term (tone curve after blur). When one
+   quadrant disagrees (an occluder holding a corner), the fit is repeated from the other three and
+   the better one kept. Tags under 14 px use a small affine fit; above 180 px §4 runs afterwards.
+
+5. **Smeared frames** (`blur_fit.cpp`). Under camera motion neighbouring cells run together; above
+   about one cell of travel the border itself turns grey. A full frame is classified once
+   (`DarkQuads::inspect`): it is smeared when, along either axis, fewer than 20 % of its strong
+   edges make 15/32 of their height within one pixel (sharp frames: 50 % or more). Every other frame
+   takes none of the code below, so its result and cost are unchanged. In a smeared frame:
+   - the dark threshold is at 5/8 of the local contrast instead of 1/2, which keeps grey borders.
+     This asks for 20 strong edges instead of 12: applied to a sharp, noisy frame it loses tags;
+   - a code that does not read is un-mixed along one tag axis (a tridiagonal system per row or
+     column) and read again. The result counts only if the tag drawn from it matches the image;
+   - the decoded tag is drawn with a motion vector and a Gaussian spread, and homography, motion,
+     spread and shading (16 unknowns) are fitted to the pixels together. Used above 0.7 cells of
+     motion. Its covariance includes a term proportional to the motion, because real motion within
+     one exposure is not perfectly uniform.
+   Exact windows (§10) take the verdict from the whole current frame, so they still match a full run.
+
+**Margin.** Candidates have already passed an outline test, so weaker decodes are still reliable:
+`min_decision_margin` is scaled by 1/3 (30 keeps margins ≥ 10). Margins 10 / 15 / 20 / 30 gave
+3515 / 3505 / 3465 / 3348 tags on a 1500-frame set, all without a false positive.
+
+**Exact windows.** Thresholds read the real neighbouring tiles and all fits use full-frame
+coordinates, so a region that does not touch the window border gives the full frame's bits. Tracking
+(§10) works unchanged; `test_tracking --pattern-fit` runs that whole suite on this path.
+The daemon still scans every frame in full while this detector runs, because tracking no longer pays:
+on simulated drives (1280x800, two threads) a full scan averages 0.34-0.82 ms and a tracked frame
+0.39-1.07 ms, and tracking finds 82.7 % of the tags instead of 86.0 % since new ones appear later.
+
+**Covariance.** The propagated covariance of the fit, plus a term along the tag axes for edge spread
+beyond that of a sharp edge; without it defocused and motion-blurred tags were claimed twice too
+precise. Smeared tags carry the extra term of step 5.
+
+**Accuracy** (the gate set of §5; 8317 tags, 0 false positives and 0 wrong ids on all paths):
+
+| | recall | corners > 2 px | corners > 5 px |
+|---|---|---|---|
+| upstream | 48.85 % | | |
+| default path | 48.86 % | 84 of 16256 | 16 |
+| pattern fit | 57.71 % | 21 of 19200 | 4 |
+
+The gate passes against upstream in every bucket; RMSE on tags both found is 0.186 px vs 0.591 px.
+
+**Against NAPA 0.6.2** (`min_tag_px=16`, built from source and run through
+`tools/napa_compare`). Two 1000-frame sets kept out of all tuning, 8253 tags; Orion at the daemon's
+defaults (`max_hamming` 1, margin 30, contrast 25):
+
+| | tags found | RMSE on tags both found (NAPA / pattern fit, per set) | false / wrong id |
+|---|---|---|---|
+| pattern fit | 4776 | | 0 / 0 |
+| NAPA, `max_hamming` 1 | 4591 | 0.44, 0.38 / 0.14, 0.15 px | 0 / 0 |
+| NAPA, its default 3 | 4669 | 0.53, 0.44 / 0.14, 0.15 px | 0 / 0 |
+
+Simulated robot drives (`SequenceRenderer` scenes with motion, 3600 frames of 1280x800, 16772 clear
+tags of 8 px and up; seeds not used for tuning). Positions come from the daemon's pose solver:
+
+| | tags found | frames with a pose | pose jumps > 10 cm / > 30 cm | false / wrong id |
+|---|---|---|---|---|
+| pattern fit | 86.0 % | 3131 | 13 / 0 | 0 / 0 |
+| default path | 72.7 % | 2773 | 30 / 5 | 0 / 0 |
+| NAPA, its default 3 | 83.2 % | 3118 | 35 / 2 | 0 / 0 |
+
+By smear, over the scenes with fast motion (corner RMS on tags all three found):
+
+| smear, cells | found: pattern / default / NAPA | corner RMS, px |
+|---|---|---|
+| 0.5-1 | 100 / 100 / 100 % | 0.10 / 0.22 / 0.25 |
+| 1-1.25 | 99.6 / 96.9 / 99.8 % | 0.13 / 0.41 / 0.30 |
+| 1.25-1.5 | 99.5 / 74.7 / 95.1 % | 0.13 / 0.58 / 0.30 |
+| 1.5-2 | 59.0 / 11.5 / 40.3 % | 0.15 / 1.19 / 0.66 |
+
+Above 2 cells none of them reads a tag.
+
+Mean ms per full frame (Ryzen 9 PRO 8945HS, interleaved, median of repeated runs). The first four
+scenes are 1600x1304 with NAPA at `max_hamming` 1, the others drives with NAPA at 3:
+
+| scene | pattern 1T | NAPA 1T | default 1T | pattern 2T | NAPA 2T | default 2T |
+|---|---|---|---|---|---|---|
+| typical | 0.80 | 0.86 | 2.76 | 0.54 | 0.66 | 1.61 |
+| clutter | 1.77 | 1.79 | 9.89 | 1.05 | 1.40 | 5.33 |
+| far | 0.76 | 0.90 | 2.37 | 0.51 | 0.70 | 1.36 |
+| noisy | 0.75 | 0.86 | 2.47 | 0.51 | 0.67 | 1.43 |
+| drive: still | 0.55 | 0.60 | | 0.34 | 0.47 | |
+| drive: fast | 0.62 | 0.53 | | 0.42 | 0.48 | |
+| drive: spin | 0.62 | 0.53 | | 0.42 | 0.48 | |
+| drive: bumps | 0.83 | 0.61 | | 0.54 | 0.55 | |
+| drive: dark | 0.64 | 0.55 | | 0.40 | 0.45 | |
+
+**Where NAPA is faster:** on one thread when tags are smeared or the frame is dark (above), and under
+extreme sensor noise. The noise frames of one blind set take 2.7 ms on average and 8.4 ms at the 98th
+percentile on one thread; NAPA takes 1.8 and 2.9, the default path 99 and 118.
+
+**Not measured:** real camera footage and Orange Pi (A76) timing. All images above are synthetic.

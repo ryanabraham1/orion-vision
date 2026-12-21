@@ -205,6 +205,8 @@ export type DetectorConfig = {
   subpixelRefine: boolean;
   /** Experimental detector path. Absent on older daemons. */
   fastQuads?: boolean;
+  /** Experimental whole-pattern detector (tag36h11). Absent on older daemons. */
+  patternFit?: boolean;
   decodeSharpening: number;
   maxHamming: number;
   minDecisionMargin: number;

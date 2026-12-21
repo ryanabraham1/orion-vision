@@ -360,7 +360,7 @@ struct TrackingDetector::Impl {
     backend->detect(img, nullptr, 0, full_raw, t);
     add_timings(timings, t);
     out.assign(full_raw.begin(), full_raw.end());
-    detail::filter_and_sort(cfg, out);
+    detail::filter_and_sort(cfg, out, backend->margin_scale());
   }
 
   // Index of the detection in `dets` matching track `ti` (same id, nearest to the prediction,
@@ -960,7 +960,7 @@ struct TrackingDetector::Impl {
 
     // Success: report, then update tracks.
     out.assign(raw.begin(), raw.end());
-    detail::filter_and_sort(cfg, out);
+    detail::filter_and_sort(cfg, out, backend->margin_scale());
     band_next = nb > 0 ? (band_next + 1) % nb : 0;
     ++since_full;
     info.mode = TrackingMode::Tracked;
@@ -1010,7 +1010,7 @@ struct TrackingDetector::Impl {
     }
     // Unprovable sightings (e.g. a new tag cut by the band border): window next frame.
     for (const Detection& d : unprov) {
-      if (d.decision_margin < cfg.min_decision_margin || d.hamming > cfg.max_hamming) continue;
+      if (d.decision_margin < backend->margin_scale() * cfg.min_decision_margin || d.hamming > cfg.max_hamming) continue;
       bool known = false;
       for (const Track& tr : next)
         known = known || (tr.id == d.id && std::hypot(tr.c[0][0] - d.corners[0][0], tr.c[0][1] - d.corners[0][1]) <
