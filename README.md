@@ -115,7 +115,7 @@ at 60 fps, depending on how many tags are visible), but camera previews are not:
 - **On the field** Orion keeps previews under a competition budget (default 4 Mbit/s) by lowering
   their frame rate, size and quality. Detection, pose data and recording are never touched.
 - Field mode switches on automatically when the robot reports it is attached to the field system.
-  Robot code must call `SetFmsAttached(...)` for that (see [`robotlib/README.md`](robotlib/README.md));
+  Robot code must call `UpdateFromDriverStation()` (or `SetFmsAttached(...)`) for that (see [`robotlib/README.md`](robotlib/README.md));
   it can also be forced on or off under Settings.
 
 ## What is in the box
