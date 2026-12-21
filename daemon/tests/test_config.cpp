@@ -29,6 +29,8 @@ TEST_CASE("config: defaults, round trip, persistence") {
     CHECK(s.settings().field_layout == "2026-rebuilt-welded");
     CHECK(s.cameras().empty());
     CameraConfig c;
+    CHECK_FALSE(c.detector.fast_quads);
+    c.detector.fast_quads = true;
     c.nickname = "front";
     c.source = "synthetic:field";
     c.controls["exposure_time_absolute"] = 1500;
@@ -43,6 +45,7 @@ TEST_CASE("config: defaults, round trip, persistence") {
   CHECK(s2.load_warning().empty());
   auto c = s2.camera("cam0");
   REQUIRE(c);
+  CHECK(c->detector.fast_quads);
   CHECK(c->nickname == "front");
   CHECK(c->controls["exposure_time_absolute"] == 1500);
   CHECK(c->robot_to_camera.pitch_deg == -15);
@@ -460,6 +463,19 @@ TEST_CASE("config: detector minWhiteBlackDiff defaults to 25, round trips, old c
   CHECK(camera_config_from_json(j).detector.min_white_black_diff == 25);
   j["detector"]["minWhiteBlackDiff"] = 300;
   CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("minWhiteBlackDiff"), ConfigError);
+}
+
+TEST_CASE("config: jpegDecoder defaults to parallel, round trips, old configs get the default") {
+  CameraConfig c;
+  CHECK(c.jpeg_decoder == "parallel");
+  json j = to_json(c);
+  CHECK(j["jpegDecoder"] == "parallel");
+  j["jpegDecoder"] = "turbo";
+  CHECK(camera_config_from_json(j).jpeg_decoder == "turbo");
+  j.erase("jpegDecoder");   // config saved by an older daemon
+  CHECK(camera_config_from_json(j).jpeg_decoder == "parallel");
+  j["jpegDecoder"] = "fastest";
+  CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("jpegDecoder"), ConfigError);
 }
 
 TEST_CASE("config: detector quadDecimate defaults to 1.0 (tag tracking needs full resolution)") {

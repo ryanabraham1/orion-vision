@@ -166,7 +166,8 @@ type CameraStatus = {
                               // "CAMERA MOVED PORTS …", "camera delivers 21 fps, mode is 60 fps …"
   counters: { framesCaptured: number; framesProcessed: number; corruptFrames: number; badTimestamps: number;
               reconnects: number; stalls: number; published: number };
-  decoder: string;            // JPEG decoder backend, e.g. "libjpeg-turbo" ("mpp" if a hardware decoder is added)
+  decoder: string;            // JPEG decoder backend: "libjpeg-turbo", "parallel (2 threads)" or "parallel (1 thread)"
+                              // (CameraConfig.jpegDecoder; "mpp" if a hardware decoder is added)
   tracking: TrackingStatus;   // additive: temporal tag tracking (see CameraConfig.tracking)
   poseModel: PoseModel | null;   // additive: the camera model + tag size the pose solver uses for the
                               // current mode; null when it is not calibrated (no per-tag poses then)
@@ -310,10 +311,14 @@ type CameraConfig = {
   transferTimeMs: number;                 // additive: readout + USB transfer; used for EOF / dequeue stamps
   lastDevice: { name: string; usbPath: string };   // additive: identity last seen (model / port change warnings)
   cpuAffinity: number[];                  // empty = automatic plan
+  jpegDecoder: "turbo" | "parallel";      // additive: MJPEG decoder. "parallel" (default) uses both of the camera's
+                                          // cores, same pixels (docs/PARALLEL_JPEG.md); changing it restarts capture
   detector: {
     family: "tag36h11" | "tag16h5" | "tag25h9";
     threads: number; quadDecimate: number; quadSigma: number;
     refineEdges: boolean; subpixelRefine: boolean; decodeSharpening: number;
+    fastQuads: boolean;                 // additive, experimental, default false. Saves work on edges and
+                                         // rejects unlikely contours early. Partial tags may be missed.
     maxHamming: number; minDecisionMargin: number; minTagSidePx: number;
     minWhiteBlackDiff: number;            // additive, default 25: minimum tag-edge contrast (0-255); higher skips
                                           // noise (faster), 50+ starts to miss faint tags

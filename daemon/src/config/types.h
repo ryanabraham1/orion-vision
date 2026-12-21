@@ -37,6 +37,7 @@ struct DetectorCfg {
   double quad_sigma = 0.0;
   bool refine_edges = true;
   bool subpixel_refine = true;
+  bool fast_quads = false;
   double decode_sharpening = 0.25;
   int max_hamming = 1;
   double min_decision_margin = 30.0;
@@ -140,6 +141,8 @@ struct CameraConfig {
   std::string last_device_name;
   std::string last_usb_path;
   std::vector<int> cpu_affinity;
+  // parallel (both of the camera's cores, libjpeg-turbo behind it; docs/PARALLEL_JPEG.md) | turbo
+  std::string jpeg_decoder = "parallel";
   DetectorCfg detector;
   PoseCfg pose;
   StreamCfg stream;

@@ -44,7 +44,7 @@ struct ThreshScratch {
 /// compress paths. Upstream threshold() semantics (4x4 tiles, 3x3 tile min/max dilation,
 /// min_white_black_diff, partial tiles use the last full tile without the contrast check).
 void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff, int y0, int y1, SegState& seg,
-                               ThreshScratch& ts);
+                               ThreshScratch& ts, bool fast_quads);
 
 /// Union row y with row y-1 (used to stitch strips; serial).
 void union_rows(SegState& seg, int y);
@@ -74,12 +74,14 @@ struct PairMap {
 /// Output of one strip's boundary-point pass.
 struct StripPoints {
   Vec<EPt> pts;
+  size_t point_count = 0;
   Vec<uint64_t> keys;     // strip-local cluster -> pair key
   Vec<uint32_t> counts;   // strip-local cluster -> points
   Vec<uint32_t> to_global;
   Vec<uint32_t> cursor;
   void clear() {
     pts.clear();
+    point_count = 0;
     keys.clear();
     counts.clear();
   }
@@ -87,6 +89,6 @@ struct StripPoints {
 
 /// Emit boundary points for pixel rows y in [y0, y1) (paired with y+1), upstream
 /// gradient_clusters() semantics. Stops (returns false) if more than max_points would be emitted.
-bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, StripPoints& out, size_t max_points);
+bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, StripPoints& out, size_t max_points, bool fast_quads);
 
 }  // namespace orion::detail::fast

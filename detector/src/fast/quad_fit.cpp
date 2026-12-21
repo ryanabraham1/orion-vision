@@ -348,13 +348,22 @@ int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int
 
   // Low-pass filter, sigma = 1, cutoff 0.05 -> fsz = 7 (upstream computes the same values).
   {
-    constexpr double sigma = 1, cutoff = 0.05;
-    int fsz = static_cast<int>(std::sqrt(-detmath::log(cutoff) * 2 * sigma * sigma)) + 1;
-    fsz = 2 * fsz + 1;
-    float f[32];
-    for (int i = 0; i < fsz; ++i) {
-      const int j = i - fsz / 2;
-      f[i] = static_cast<float>(detmath::exp(-j * j / (2 * sigma * sigma)));
+    // The upstream sigma and cutoff always give seven taps. Compute
+    // their float-rounded values only once in the experimental path.
+    constexpr int fsz = 7;
+    float local[fsz];
+    const float* f = local;
+    if (qp.fast_quads) {
+      static const float weights[fsz] = {
+          static_cast<float>(detmath::exp(-4.5)), static_cast<float>(detmath::exp(-2.0)),
+          static_cast<float>(detmath::exp(-0.5)), 1.f, static_cast<float>(detmath::exp(-0.5)),
+          static_cast<float>(detmath::exp(-2.0)), static_cast<float>(detmath::exp(-4.5))};
+      f = weights;
+    } else {
+      for (int i = 0; i < fsz; ++i) {
+        const int j = i - fsz / 2;
+        local[i] = static_cast<float>(detmath::exp(-j * j / 2.0));
+      }
     }
     // Circular convolution; same summation order as upstream. The interior needs no wrap.
     double* y = s.errs_tmp.data();
@@ -380,7 +389,8 @@ int quad_segment_maxima(const QuadParams& qp, int sz, const LineFitPt* lfps, int
       }
       for (int iy = sz - h; iy < sz; ++iy) y[iy] = tap(iy);
     }
-    std::memcpy(errs, y, sizeof(double) * sz);
+    if (qp.fast_quads) errs = y;
+    else std::memcpy(errs, y, sizeof(double) * sz);
   }
 
   int* maxima = s.maxima.data();
@@ -492,20 +502,36 @@ bool fit_quad(const Img& im, Pt* pts, int sz, const QuadParams& qp, QuadScratch&
     if (static_cast<float>(std::max(bw, bh)) > qp.max_aspect * static_cast<float>(std::max(1, std::min(bw, bh)))) return false;
   }
 
+  // A compact convex boundary has roughly two samples per unit of
+  // half-pixel bounding-box semiperimeter. Reject fragments and tangles.
+  const int extent = (xmax - xmin) + (ymax - ymin);
+  if (qp.fast_quads && (2 * sz < extent || sz > 4 * extent)) return false;
+
   const float cx = static_cast<float>((xmin + xmax) * 0.5 + 0.05118);
   const float cy = static_cast<float>((ymin + ymax) * 0.5 + -0.028581);
   // Border polarity first (cheap, no division): about half of all clusters are the wrong
   // polarity and are rejected before the slope computation. Upstream sums in float in its point
   // order; a double sum decides the sign whenever it is further from 0 than the float sum's error
   // bound (n * 2^-23 * sum|term|), otherwise the float sum is done exactly as upstream.
+  // Axis-aligned crossings cancel around a closed contour even when
+  // foreshortening makes the radial gradient score small.
+  int sx = 0, sy = 0;
   double dd = 0, mag = 0;
   for (int i = 0; i < sz; i++) {
     const Pt& p = pts[i];
     const float dx = p.x - cx, dy = p.y - cy;
     const double tx = static_cast<double>(dx) * (p.gx * 255), ty = static_cast<double>(dy) * (p.gy * 255);
+    if (qp.fast_quads) {
+      sx += p.gy == 0 ? p.gx : 0;
+      sy += p.gx == 0 ? p.gy : 0;
+    }
     dd += tx + ty;
     mag += std::fabs(tx) + std::fabs(ty);
   }
+  // For closed convex borders the outward flux dominates cancellation.
+  if (qp.fast_quads && qp.normal_border && !qp.reversed_border && dd < 0.10 * mag) return false;
+  if (qp.fast_quads && qp.normal_border && 8 * (std::abs(sx) + std::abs(sy)) > sz &&
+      (dd < 0.5 * mag || sz < extent || sz > 3 * extent)) return false;
   float dot;
   const bool certain = std::fabs(dd) > sz * 0x1p-22 * mag;
   if (certain) {

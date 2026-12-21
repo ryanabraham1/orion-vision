@@ -63,6 +63,7 @@ class FastBackend final : public Backend {
     if (threads != pool_.size() || cfg.cpu_affinity != cfg_.cpu_affinity || !configured_)
       pool_.configure(threads, cfg.cpu_affinity);
     cfg_ = cfg;
+    qp_.fast_quads = dp_.fast_quads = cfg.fast_quads;
     configured_ = true;
     fam_ = &family_info(cfg.family);
     table_.build(*fam_, std::clamp(cfg.max_hamming, 0, 2));
@@ -320,7 +321,7 @@ class FastBackend final : public Backend {
     t0 = Clock::now();
     pool_.run(nstrips, [&](int s, int wi) {
       const int y0 = s * kStripRows, y1 = std::min(h, y0 + kStripRows);
-      threshold_and_label_strip(im, *kernels_, min_wb_diff_, y0, y1, seg_, workers_[wi].ts);
+      threshold_and_label_strip(im, *kernels_, min_wb_diff_, y0, y1, seg_, workers_[wi].ts, cfg_.fast_quads);
     });
     t.threshold_us = us_since(t0);
 
@@ -337,7 +338,7 @@ class FastBackend final : public Backend {
     const size_t per_strip_cap = std::max<size_t>(65536, 4 * kMaxPointsPerFrame * kStripRows / h);
     pool_.run(nstrips, [&](int s, int wi) {
       const int y0 = s * kStripRows, y1 = std::min(h, y0 + kStripRows);
-      strips_[s].overflow = !boundary_points_strip(seg_, y0, y1, workers_[wi].map, strips_[s].sp, per_strip_cap);
+      strips_[s].overflow = !boundary_points_strip(seg_, y0, y1, workers_[wi].map, strips_[s].sp, per_strip_cap, cfg_.fast_quads);
     });
     // Which worker gets which strip / cluster depends on scheduling, so per-worker scratch is
     // kept at the high-water mark of all workers: growth (allocation) happens only when the
@@ -362,7 +363,7 @@ class FastBackend final : public Backend {
         clusters_[g].count += sp.counts[c];
         sp.to_global.push(g);
       }
-      total_points += sp.pts.size();
+      total_points += sp.point_count;
     }
     t.num_points = static_cast<uint32_t>(total_points);
     const int min_pts = std::max(24, cfg_.min_cluster_pixels);
@@ -420,7 +421,16 @@ class FastBackend final : public Backend {
           Pt q = p[i].p;
           q.x = static_cast<uint16_t>(q.x + dx);
           q.y = static_cast<uint16_t>(q.y + dy);
-          dst[cur[c]++] = q;
+          if (p[i].length == 1) {
+            dst[cur[c]++] = q;
+            continue;
+          }
+          Pt* span = dst + cur[c];
+          cur[c] += p[i].length;
+          for (int j = 0; j < p[i].length; ++j) {
+            span[j] = q;
+            q.x = static_cast<uint16_t>(q.x + 2);
+          }
         }
       }
     });

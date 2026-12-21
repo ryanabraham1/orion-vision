@@ -2858,7 +2858,7 @@ body:has(.dirty-bar) .toasts {
 /* ---------- tabs (camera setup, settings) ---------- */
 .tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   border-bottom: 1px solid var(--hairline);
   margin-bottom: 24px;
   overflow-x: auto;
@@ -2870,7 +2870,7 @@ body:has(.dirty-bar) .toasts {
   align-items: center;
   gap: 6px;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0 10px; /* six camera tabs fit the settings column of a 1360 px window */
   border: 0;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
@@ -2985,8 +2985,25 @@ body:has(.dirty-bar) .toasts {
 .seg-desc {
   line-height: 18px;
 }
-.search-mode-card .disclosure {
-  margin-top: 12px;
+/* A small tag after a row label ("Experimental"), and the speed tab's notes. */
+.row-tag {
+  margin-left: 6px;
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--warn);
+  white-space: nowrap;
+}
+.speedups-intro {
+  line-height: 18px;
+  margin-bottom: 12px;
+}
+.frame-time-note {
+  line-height: 18px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
 }
 .segmented .fm-robot {
   padding-top: 0;
@@ -3133,7 +3150,7 @@ body:has(.dirty-bar) .toasts {
   .tabs {
     display: grid;
     grid-auto-flow: column;
-    /* equal columns, except that none gets narrower than its longest word (five tabs at 320 px) */
+    /* equal columns, except that none gets narrower than its longest word */
     grid-auto-columns: minmax(min-content, 1fr);
     gap: 0;
   }
@@ -3142,6 +3159,29 @@ body:has(.dirty-bar) .toasts {
     min-width: 44px;
     padding: 6px 4px;
     font-size: 13px;
+    line-height: 16px;
+    white-space: normal;
+    text-align: center;
+  }
+}
+/* the narrowest phones: six camera tabs do not fit one row with 44 px to tap each, so they take two rows of three */
+@media (max-width: 359px) {
+  .cam-settings-col .tabs {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+/* cameras in two columns in a narrow window: the six tabs share the settings column the same way */
+@media (min-width: 1180px) and (max-width: 1359px) {
+  .cam-settings-col .tabs {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(min-content, 1fr);
+    gap: 0;
+  }
+  .cam-settings-col .tab {
+    justify-content: center;
+    padding: 6px 4px;
     line-height: 16px;
     white-space: normal;
     text-align: center;

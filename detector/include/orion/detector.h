@@ -106,6 +106,10 @@ struct DetectorConfig {
   /// the accuracy set (at 85.6 and 87.2 deg); at 20:1 the accuracy gate and the detections on every
   /// bench scene are identical to off.
   float max_cluster_aspect = 20.0f;
+
+  /// Experimental fast backend. Reject unlikely open contours before fitting
+  /// and share work across adjacent runs and edge samples. Can miss partial tags.
+  bool fast_quads = false;
 };
 
 struct Detection {

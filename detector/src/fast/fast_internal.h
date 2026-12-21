@@ -101,10 +101,11 @@ struct Pt {
   int8_t gx, gy;  // sign of the gradient (upstream stores +-255 / 0)
 };
 
-/// Point emitted by a strip before clusters are gathered.
+/// Horizontal span emitted by a strip before clusters are gathered.
 struct EPt {
   uint32_t cluster;  // strip-local cluster index
   Pt p;
+  uint16_t length;  // half-pixel x advances by two per point
 };
 
 /// Upstream quad: corners in the quad image's coordinates (upstream pixel-centre-at-0.5 units).
@@ -115,6 +116,7 @@ struct Quad {
 
 /// Parameters for quad fitting (upstream apriltag_quad_thresh_params, same types).
 struct QuadParams {
+  bool fast_quads = false;
   int min_cluster_pixels = 5;
   int max_nmaxima = 10;
   float cos_critical_rad = 0.98480775f;
@@ -176,6 +178,7 @@ class DecodeTable {
 };
 
 struct DecodeParams {
+  bool fast_quads = false;
   float quad_decimate = 1.0f;
   bool refine_edges = true;
   bool subpixel_refine = true;

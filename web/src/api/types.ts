@@ -203,6 +203,8 @@ export type DetectorConfig = {
   quadSigma: number;
   refineEdges: boolean;
   subpixelRefine: boolean;
+  /** Experimental detector path. Absent on older daemons. */
+  fastQuads?: boolean;
   decodeSharpening: number;
   maxHamming: number;
   minDecisionMargin: number;
@@ -280,6 +282,8 @@ export type CameraConfig = {
   pose: PoseConfig;
   stream: StreamConfig;
   transferTimeMs?: number; // daemon extra
+  /** Additive: which JPEG decoder reads MJPEG frames (absent on a daemon without the choice). */
+  jpegDecoder?: 'turbo' | 'parallel';
   lastDevice?: { name: string; usbPath: string }; // daemon extra
   /** Temporal tag tracking (additive; absent on a daemon without it). */
   tracking?: TrackingConfig;

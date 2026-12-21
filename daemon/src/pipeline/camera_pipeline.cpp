@@ -46,6 +46,7 @@ DetectorConfig detector_config(const DetectorCfg& d) {
   c.quad_decimate = float(d.quad_decimate);
   c.quad_sigma = float(d.quad_sigma);
   c.refine_edges = d.refine_edges;
+  c.fast_quads = d.fast_quads;
   c.subpixel_refine = d.subpixel_refine;
   c.decode_sharpening = float(d.decode_sharpening);
   c.max_hamming = d.max_hamming;
@@ -57,6 +58,7 @@ DetectorConfig detector_config(const DetectorCfg& d) {
 
 bool same_detector(const DetectorConfig& a, const DetectorConfig& b) {
   return a.family == b.family && a.threads == b.threads && a.quad_decimate == b.quad_decimate &&
+         a.fast_quads == b.fast_quads &&
          a.quad_sigma == b.quad_sigma && a.refine_edges == b.refine_edges && a.subpixel_refine == b.subpixel_refine &&
          a.decode_sharpening == b.decode_sharpening && a.max_hamming == b.max_hamming &&
          a.min_decision_margin == b.min_decision_margin && a.min_tag_side_px == b.min_tag_side_px &&
@@ -126,6 +128,7 @@ void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const Fi
                                             cfg.robot_to_camera.roll_deg, cfg.robot_to_camera.pitch_deg,
                                             cfg.robot_to_camera.yaw_deg);
     restart = first || cfg.source != cfg_.source || !(cfg.mode == cfg_.mode) || cfg.enabled != cfg_.enabled ||
+              cfg.jpeg_decoder != cfg_.jpeg_decoder ||
               (synthetic && (!same_pose(new_r2c, r2c_) || layout != layout_));
     for (const auto& [k, v] : v4l2::controls_to_apply(cfg.controls, known)) {
       auto it = cfg_.controls.find(k);
@@ -543,7 +546,9 @@ void CameraPipeline::capture_loop() {
   bool fifo = try_set_fifo(60);
   log::debug("camera {}: capture thread fifo={}", id_, fifo);
 
-  GrayDecoder decoder;
+  // Made after pinning: the parallel JPEG decoder's second thread inherits this thread's CPUs
+  // and priority. With a single CPU for this camera it stays on this thread.
+  GrayDecoder decoder(c0.jpeg_decoder, plan.pipeline.size() == 1 ? 1 : 2);
   {
     std::lock_guard lk(st_mu_);
     decoder_name_ = decoder.jpeg_backend();

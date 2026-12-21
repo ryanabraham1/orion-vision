@@ -10,6 +10,9 @@
 #include <turbojpeg.h>
 // clang-format on
 
+#include "core/log.h"
+#include "decode/specjpeg.h"
+
 namespace orion {
 
 namespace {
@@ -118,9 +121,58 @@ class TurboLumaDecoder final : public JpegLumaDecoder {
   int rows_stride_ = 0;
 };
 
+// The two-core decoder in front of libjpeg-turbo. A frame it does not accept (not baseline JPEG,
+// or damaged) is decoded again by libjpeg-turbo, whose verdict stands: no frame libjpeg-turbo
+// accepts is lost, and a damaged frame costs one extra parse. (The other direction is tested, not
+// proven: of 30,000 damaged streams it accepted none that libjpeg-turbo rejects.)
+class ParallelLumaDecoder final : public JpegLumaDecoder {
+ public:
+  explicit ParallelLumaDecoder(int threads) : fast_(options(threads)), two_(threads > 1) {}
+
+  bool header(const uint8_t* jpeg, size_t size, int& w, int& h) override { return turbo_.header(jpeg, size, w, h); }
+
+  bool decode(const uint8_t* jpeg, size_t size, uint8_t* dst, int dst_stride, int width, int height,
+              std::string* err) override {
+    if (!bypass_) {
+      if (fast_.decode(jpeg, size, dst, dst_stride, width, height, nullptr) == specjpeg::Result::Ok) {
+        declined_ = 0;
+        return true;
+      }
+    }
+    const bool ok = turbo_.decode(jpeg, size, dst, dst_stride, width, height, err);
+    // A camera whose every frame is declined (progressive JPEG, say) would pay for two decodes
+    // per frame: stop trying. A new decoder is made when the camera is reopened or reconfigured.
+    if (ok && !bypass_ && ++declined_ >= kMaxDeclined) {
+      bypass_ = true;
+      log::warn("jpeg: the parallel decoder declined {} frames in a row that libjpeg-turbo decoded; "
+                "using libjpeg-turbo for this camera", kMaxDeclined);
+    }
+    return ok;
+  }
+  const char* name() const override { return two_ ? "parallel (2 threads)" : "parallel (1 thread)"; }
+
+ private:
+  static specjpeg::Options options(int threads) {
+    specjpeg::Options o;
+    o.threads = threads > 1 ? 2 : 1;
+    return o;
+  }
+  static constexpr int kMaxDeclined = 30;
+  specjpeg::Decoder fast_;
+  const bool two_;
+  TurboLumaDecoder turbo_;
+  int declined_ = 0;
+  bool bypass_ = false;
+};
+
 }  // namespace
 
 std::unique_ptr<JpegLumaDecoder> make_turbo_luma_decoder() { return std::make_unique<TurboLumaDecoder>(); }
+
+std::unique_ptr<JpegLumaDecoder> make_parallel_luma_decoder(int threads) {
+  if (!specjpeg::Decoder::available()) return nullptr;
+  return std::make_unique<ParallelLumaDecoder>(threads);
+}
 
 // Hardware JPEG decode hook. A Rockchip MPP backend would dlopen("librockchip_mpp.so.1"), create
 // an MPP_VIDEO_CodingMJPEG decoder, import the V4L2 buffer as an external DMA buffer and return
@@ -128,7 +180,10 @@ std::unique_ptr<JpegLumaDecoder> make_turbo_luma_decoder() { return std::make_un
 // on an A76 core for luma-only decode, and the hardware path needs real hardware to validate.
 std::unique_ptr<JpegLumaDecoder> make_hw_luma_decoder() { return nullptr; }
 
-std::unique_ptr<JpegLumaDecoder> make_luma_decoder() {
+std::unique_ptr<JpegLumaDecoder> make_luma_decoder(const std::string& kind, int threads) {
+  if (kind == "parallel") {
+    if (auto par = make_parallel_luma_decoder(threads)) return par;
+  }
   if (auto hw = make_hw_luma_decoder()) return hw;
   return make_turbo_luma_decoder();
 }
