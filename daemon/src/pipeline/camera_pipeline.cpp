@@ -57,7 +57,8 @@ DetectorConfig detector_config(const DetectorCfg& d) {
 }
 
 bool same_detector(const DetectorConfig& a, const DetectorConfig& b) {
-  return a.fast_quads == b.fast_quads && a.family == b.family && a.threads == b.threads && a.quad_decimate == b.quad_decimate &&
+  return a.family == b.family && a.threads == b.threads && a.quad_decimate == b.quad_decimate &&
+         a.fast_quads == b.fast_quads &&
          a.quad_sigma == b.quad_sigma && a.refine_edges == b.refine_edges && a.subpixel_refine == b.subpixel_refine &&
          a.decode_sharpening == b.decode_sharpening && a.max_hamming == b.max_hamming &&
          a.min_decision_margin == b.min_decision_margin && a.min_tag_side_px == b.min_tag_side_px &&
