@@ -3139,6 +3139,7 @@ body:has(.dirty-bar) .toasts {
   }
   .tab {
     justify-content: center;
+    min-width: 44px;
     padding: 6px 4px;
     font-size: 13px;
     line-height: 16px;
