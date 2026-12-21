@@ -3598,3 +3598,30 @@ legend.od-classes-head + * {
     margin: -13px 0;
   }
 }
+
+/* ---------- device warnings, update, focus ---------- */
+.device-warnings,
+.version-notice {
+  margin-bottom: 16px;
+}
+.update-progress {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.update-progress .bar {
+  display: block;
+}
+.update-progress .bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.focus-readout {
+  display: grid;
+  gap: 8px;
+}
+.robot-limit {
+  margin-top: 8px;
+  color: var(--warn);
+}

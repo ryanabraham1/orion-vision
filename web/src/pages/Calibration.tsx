@@ -154,6 +154,7 @@ function StoredCalibrations({ camera, mode, reloadKey }: { camera: Camera; mode:
                   {fmtNum(c.rmsErrorPx, 2)} px RMS · {c.numViews} views · {fmtNum(c.fovDeg.horizontal, 0)}° × {fmtNum(c.fovDeg.vertical, 0)}° · {c.source === 'import' ? 'imported' : 'Orion'}
                   {c.createdAt ? ` · ${fmtDate(c.createdAt)}` : ''}
                 </div>
+                <CalibrationWarnings warnings={c.warnings} />
               </div>
               <button type="button" className="icon-btn" aria-label={`Delete the ${c.width} by ${c.height} calibration`} disabled={offline} onClick={() => setDel(c)}>
                 <IconClose />
@@ -360,6 +361,18 @@ function SolvingView() {
   );
 }
 
+/** The daemon's reasons to calibrate again. */
+function CalibrationWarnings({ warnings }: { warnings: string[] | undefined }) {
+  if (!warnings?.length) return null;
+  return (
+    <ul className="cam-notes">
+      {warnings.map((w) => (
+        <li key={w}>{w}</li>
+      ))}
+    </ul>
+  );
+}
+
 function ResultView({ session }: { session: CalibrationSession }) {
   const r = session.result;
   if (!r) return <ErrorNotice title="No result" error="The solve finished without a result. Try solving again." />;
@@ -391,6 +404,7 @@ function ResultView({ session }: { session: CalibrationSession }) {
             </div>
           </div>
           <Status tone={q.tone}>{q.label}: under 0.5 px is good, under 1 px is acceptable</Status>
+          <CalibrationWarnings warnings={r.warnings} />
         </Card>
         <Card title="Error per view">
           <div className="errbars" role="img" aria-label={`Reprojection error per view, highest ${fmtNum(maxErr, 2)} pixels`}>

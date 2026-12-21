@@ -6,6 +6,7 @@ import { LiveProvider, useOffline } from './state/context';
 import type { LiveStore } from './state/live';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { Loading } from './ui/primitives';
+import { VersionReload } from './ui/VersionReload';
 import { ToastProvider } from './ui/Toasts';
 import Overview from './pages/Overview';
 import Cameras from './pages/Cameras';
@@ -42,6 +43,7 @@ function Shell() {
           {!phone && <ConnectionBanner />}
           <main id="main" ref={mainRef} tabIndex={-1} className="main" style={{ outline: 'none' }}>
             <div className="main-inner">
+              <VersionReload />
               <ErrorBoundary key={route.page + (route.id ?? '')}>
                 <Suspense fallback={<Loading />}>
                   {route.page === 'overview' && <Overview />}
