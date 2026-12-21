@@ -380,6 +380,19 @@ TEST_CASE("config: detector minWhiteBlackDiff defaults to 25, round trips, old c
   CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("minWhiteBlackDiff"), ConfigError);
 }
 
+TEST_CASE("config: jpegDecoder defaults to parallel, round trips, old configs get the default") {
+  CameraConfig c;
+  CHECK(c.jpeg_decoder == "parallel");
+  json j = to_json(c);
+  CHECK(j["jpegDecoder"] == "parallel");
+  j["jpegDecoder"] = "turbo";
+  CHECK(camera_config_from_json(j).jpeg_decoder == "turbo");
+  j.erase("jpegDecoder");   // config saved by an older daemon
+  CHECK(camera_config_from_json(j).jpeg_decoder == "parallel");
+  j["jpegDecoder"] = "fastest";
+  CHECK_THROWS_WITH_AS(camera_config_from_json(j), doctest::Contains("jpegDecoder"), ConfigError);
+}
+
 TEST_CASE("config: detector quadDecimate defaults to 1.0 (tag tracking needs full resolution)") {
   CameraConfig c;
   CHECK(c.detector.quad_decimate == 1.0);

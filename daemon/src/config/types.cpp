@@ -223,6 +223,7 @@ json to_json(const CameraConfig& c) {
       {"transferTimeMs", c.transfer_time_ms},
       {"lastDevice", {{"name", c.last_device_name}, {"usbPath", c.last_usb_path}}},
       {"cpuAffinity", c.cpu_affinity},
+      {"jpegDecoder", c.jpeg_decoder},
       {"detector",
        {{"family", d.family}, {"threads", d.threads}, {"quadDecimate", d.quad_decimate},
         {"quadSigma", d.quad_sigma}, {"refineEdges", d.refine_edges}, {"subpixelRefine", d.subpixel_refine},
@@ -267,6 +268,8 @@ CameraConfig camera_config_from_json(const json& j) {
     c.last_usb_path = str(*ld, "usbPath", "", 512, "lastDevice.");
   }
   c.cpu_affinity = int_list(j, "cpuAffinity", 0, 1023, 64, "");
+  c.jpeg_decoder = str(j, "jpegDecoder", c.jpeg_decoder, 16, "");
+  if (c.jpeg_decoder != "turbo" && c.jpeg_decoder != "parallel") bad("jpegDecoder", "must be turbo or parallel");
   if (const json* d = get(j, "detector")) {
     require_object(*d, "detector.");
     const std::string ctx = "detector.";

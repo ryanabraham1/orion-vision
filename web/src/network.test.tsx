@@ -472,8 +472,8 @@ describe('tracking overlay: search windows', () => {
     const { user, pump } = await setup({ hash: CAM_HASH });
     await user.click(await screen.findByRole('switch', { name: 'Show search windows' }));
     expect(screen.getByRole('list', { name: 'Overlay legend' })).toBeInTheDocument();
-    await user.click(screen.getByRole('tab', { name: 'Detection' }));
-    await user.click(screen.getByRole('radio', { name: 'Full scan' }));
+    await user.click(screen.getByRole('tab', { name: 'Speed' }));
+    await user.click(screen.getByRole('switch', { name: 'Tag tracking' }));
     expect(screen.queryByRole('list', { name: 'Overlay legend' })).not.toBeInTheDocument(); // as soon as it is switched off
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());

@@ -86,11 +86,11 @@ export const MAP_GUIDED_FIELDS: readonly MapGuidedField[] = [
 
 export const STRICT_RERUN_HINT = 'A tracked tag that is not found triggers a full re-scan of the same frame, so it is never missed, but worst-case latency is higher.';
 
-// ---------- search mode: tracking.enabled / mapGuided / mapTrusted as one choice ----------
+// ---------- speedups: tracking.enabled / mapGuided / mapTrusted as on/off switches ----------
 
 /**
- * The three tracking switches are one ladder (each needs the one before), so the UI offers them as one choice.
- * It still saves the same three fields.
+ * The three tracking switches are a ladder: map-guided needs tracking, map-trusted needs map-guided. This is the
+ * rung a config is on, i.e. what the detector actually does.
  */
 export type SearchMode = 'full' | 'tracking' | 'mapGuided' | 'mapTrusted';
 
@@ -100,41 +100,42 @@ export function searchModeOf(t: TrackingConfig): SearchMode {
   return t.mapTrusted ? 'mapTrusted' : 'mapGuided';
 }
 
-/** The fields to set for a mode. Only fields the daemon knows (`has`) are touched; "full" only turns tracking off and keeps the rest. */
-export function searchModePatch(mode: SearchMode, has: { mapGuided: boolean; mapTrusted: boolean }): Partial<TrackingConfig> {
-  if (mode === 'full') return { enabled: false };
-  const out: Partial<TrackingConfig> = { enabled: true };
-  if (has.mapGuided) out.mapGuided = mode === 'mapGuided' || mode === 'mapTrusted';
-  if (has.mapTrusted) out.mapTrusted = mode === 'mapTrusted';
-  return out;
+export type TrackingSwitch = 'enabled' | 'mapGuided' | 'mapTrusted';
+
+/**
+ * The fields to set when one switch is flipped. Turning tracking off keeps the two map switches as they were, so
+ * turning it back on restores them; turning map-guided off also turns map-trusted off (it does nothing alone).
+ * Only fields the daemon knows (`has`) are touched.
+ */
+export function trackingSwitchPatch(key: TrackingSwitch, on: boolean, has: { mapGuided: boolean; mapTrusted: boolean }): Partial<TrackingConfig> {
+  if (key === 'enabled') return { enabled: on };
+  if (key === 'mapGuided') return has.mapGuided ? { mapGuided: on, ...(on || !has.mapTrusted ? {} : { mapTrusted: false }) } : {};
+  return has.mapTrusted ? { mapTrusted: on } : {};
 }
 
-export const SEARCH_MODES: { value: SearchMode; label: string; hint: string; more: string }[] = [
-  {
-    value: 'full',
-    label: 'Full scan',
-    hint: 'Scans the whole frame every time.',
-    more: 'The slowest mode, but nothing depends on earlier frames: every tag is found on the frame it appears.',
+/** One line of help per switch, and the longer text behind "More". */
+export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder', { label: string; hint: string; more: string }> = {
+  enabled: {
+    label: 'Tag tracking',
+    hint: 'Searches around tags it already sees instead of the whole frame, and sweeps the rest in the background.',
+    more: 'Tags it is following are detected exactly as in a full scan. A newly appearing tag can be found a few frames later. Off: the whole frame is scanned every time, which is the slowest but depends on nothing from earlier frames.',
   },
-  {
-    value: 'tracking',
-    label: 'Tracking',
-    hint: 'Searches around tags it already sees and sweeps the rest in the background.',
-    more: 'Tags it is following are detected exactly as in a full scan. A newly appearing tag can be found a few frames later.',
+  mapGuided: {
+    label: 'Map-guided search',
+    hint: 'The field map predicts where new tags will appear, so they are found at once.',
+    more: "Uses the field layout and the robot's pose (or this camera's last pose turned by the gyro). It only decides where to look: reported tags are unchanged, and a wrong robot pose costs time, not accuracy.",
   },
-  {
-    value: 'mapGuided',
-    label: 'Map-guided',
-    hint: 'Tracking, plus the field map predicts where new tags will appear.',
-    more: "Uses the field layout and the robot's pose (or this camera's last pose turned by the gyro), so tags entering the view are found at once. It only decides where to look: reported tags are unchanged, and a wrong robot pose costs time, not accuracy.",
-  },
-  {
-    value: 'mapTrusted',
-    label: 'Map-trusted',
+  mapTrusted: {
+    label: 'Map-trusted search',
     hint: "Test mode. Skips the background sweep while the map's predictions hold. Leave off for competition.",
     more: 'Looks only where tags are predicted or followed, with a full safety scan every few frames. A tag the field layout does not predict can go unseen until the next safety scan.',
   },
-];
+  jpegDecoder: {
+    label: 'Two-core JPEG decode',
+    hint: "Decodes each MJPEG frame on both of this camera's CPU cores. The picture is identical; only the decode time changes.",
+    more: 'A frame it cannot handle goes to the standard decoder, so no frame is lost. Saving a change restarts this camera for a moment.',
+  },
+};
 
 /** The tracking config with defaults for anything an older daemon did not send. */
 export function trackingOf(cfg: { tracking?: Partial<TrackingConfig> } | undefined): TrackingConfig {

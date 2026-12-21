@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
-import type { Camera, CameraConfig, Control, Model, VideoMode } from '../api/types';
+import type { Camera, CameraConfig, CameraStatus, Control, Model, VideoMode } from '../api/types';
 import { deepEqual, diffPatch, setPath } from '../lib/diff';
 import { fmtMode, fmtNum, middleTruncate } from '../lib/format';
 import { useAsync, useDocumentTitle, useStoredFlag } from '../lib/hooks';
@@ -14,11 +14,11 @@ import { changedLabel, DefaultsBar, FormScope, NumInput, RowNum, RowSelect, RowS
 import { ConfirmDialog } from '../ui/Modal';
 import { Preview } from '../ui/Preview';
 import { DirtyBar } from '../ui/DirtyBar';
-import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, MenuButton, MoreHint, PageHead, Segmented, StaleTag, Status, TabPanel, Tabs, type TabSpec } from '../ui/primitives';
+import { Button, Card, Disclosure, ErrorNotice, Field, InlineError, Kv, LinkButton, Loading, MenuButton, PageHead, StaleTag, Status, TabPanel, Tabs, type TabSpec } from '../ui/primitives';
 import { CopyButton } from '../ui/CopyButton';
 import { TrackingReadout } from '../ui/TrackingReadout';
 import { ObjectDetectionCard, ObjectListCard, ObjectStatusCard, ObjectsUnsupported } from '../ui/ObjectDetection';
-import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SEARCH_MODES, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, searchModeOf, searchModePatch, trackingOf, type MapGuidedField, type MapGuidedKey, type SearchMode, type TrackingField, type TrackingTuningKey } from '../lib/tracking';
+import { MAP_GUIDED_DEFAULTS, MAP_GUIDED_FIELDS, SPEEDUP_TEXT, STRICT_RERUN_HINT, TRACKING_DEFAULTS, TRACKING_FIELDS, searchModeOf, trackingOf, trackingSwitchPatch, type MapGuidedField, type MapGuidedKey, type TrackingField, type TrackingSwitch, type TrackingTuningKey } from '../lib/tracking';
 import { useToast } from '../ui/Toasts';
 
 const NICK = /^[A-Za-z0-9_-]{1,32}$/;
@@ -142,8 +142,8 @@ function ControlField({ c, onCommit, status }: { c: Control; onCommit: (id: stri
 
 // ---------- editor ----------
 
-type CamTab = 'image' | 'detection' | 'objects' | 'pose' | 'stats';
-const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'objects', 'pose', 'stats'];
+type CamTab = 'image' | 'detection' | 'speed' | 'objects' | 'pose' | 'stats';
+const CAM_TAB_IDS: readonly CamTab[] = ['image', 'detection', 'speed', 'objects', 'pose', 'stats'];
 
 type DetectorAdvancedKey = 'maxHamming' | 'minDecisionMargin' | 'minTagSidePx' | 'minWhiteBlackDiff' | 'decodeSharpening' | 'quadSigma' | 'threads';
 /** oriond's defaults (daemon/src/config/types.h DetectorCfg). */
@@ -168,7 +168,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   }
   const [idsText, setIdsText] = useState(() => base.detector.allowedIds.join(', '));
   const [invalid, setInvalid] = useState(0);
-  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, objects: 0, pose: 0, stats: 0 });
+  const [tabInvalid, setTabInvalid] = useState<Record<CamTab, number>>({ image: 0, detection: 0, speed: 0, objects: 0, pose: 0, stats: 0 });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [controls, setControls] = useState<Control[]>(cam.controls);
@@ -263,6 +263,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const tabs: TabSpec<CamTab>[] = [
     { id: 'image', label: 'Image', flagged: tabInvalid.image > 0 },
     { id: 'detection', label: 'Detection', flagged: tabInvalid.detection > 0 || idsParsed === undefined },
+    { id: 'speed', label: 'Speed' },
     { id: 'objects', label: 'Objects', flagged: tabInvalid.objects > 0 },
     { id: 'pose', label: 'Mounting & pose', flagged: tabInvalid.pose > 0 },
     { id: 'stats', label: 'Stats' },
@@ -356,7 +357,6 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
           <TabPanel idBase={idBase} id="detection" active={tab === 'detection'}>
             <FormScope onInvalidCount={tabCounter.detection}>
               <div className="stack-24">
-                <SearchModeCard draft={draft} set={set} />
                 <Card title="Tags">
                   <RowSelect
                     label="Tag family"
@@ -397,9 +397,17 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
                     <RowNum label="Blur sigma" value={d.quadSigma} min={-5} max={5} decimals={2} onChange={(v) => set(['detector', 'quadSigma'], v)} />
                     <RowNum label="Detector threads" value={d.threads} min={1} max={8} integer onChange={(v) => set(['detector', 'threads'], v)} />
                   </Disclosure>
+                  <TrackingTuning draft={draft} set={set} />
                 </Card>
               </div>
             </FormScope>
+          </TabPanel>
+
+          <TabPanel idBase={idBase} id="speed" active={tab === 'speed'}>
+            <div className="stack-24">
+              <SpeedupsCard draft={draft} set={set} />
+              <FrameTimeCard status={status} />
+            </div>
           </TabPanel>
 
           <TabPanel idBase={idBase} id="objects" active={tab === 'objects'}>
@@ -537,27 +545,88 @@ function InlineSwitch({ label, checked, onChange }: { label: string; checked: bo
   );
 }
 
-/** Full scan / Tracking / Map-guided / Map-trusted as one choice, with the tuning for the chosen mode under it. */
-function SearchModeCard({ draft, set }: { draft: CameraConfig; set: (path: string[], v: unknown) => void }) {
-  if (draft.tracking === undefined) {
-    return (
-      <Card title="Search mode">
-        <div className="small muted">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
-      </Card>
-    );
-  }
+type SetField = (path: string[], v: unknown) => void;
+
+/**
+ * Every way the pipeline saves time on a frame, as plain on/off switches in one place. They are ordinary camera
+ * settings: a change is saved (or discarded) with the rest of the page.
+ */
+function SpeedupsCard({ draft, set }: { draft: CameraConfig; set: SetField }) {
   const tr = trackingOf(draft);
-  const has = { mapGuided: draft.tracking.mapGuided !== undefined, mapTrusted: draft.tracking.mapTrusted !== undefined && draft.tracking.mapGuided !== undefined };
+  const has = { mapGuided: draft.tracking?.mapGuided !== undefined, mapTrusted: draft.tracking?.mapTrusted !== undefined && draft.tracking?.mapGuided !== undefined };
   const mode = searchModeOf(tr);
-  const options = SEARCH_MODES.filter((m) => (m.value === 'mapGuided' ? has.mapGuided : m.value === 'mapTrusted' ? has.mapTrusted : true));
-  const sel = SEARCH_MODES.find((m) => m.value === mode)!;
-  const choose = (m: SearchMode) => {
-    for (const [k, v] of Object.entries(searchModePatch(m, has))) set(['tracking', k], v);
+  const flip = (key: TrackingSwitch, on: boolean) => {
+    for (const [k, v] of Object.entries(trackingSwitchPatch(key, on, has))) set(['tracking', k], v);
   };
-  const mapOn = mode === 'mapGuided' || mode === 'mapTrusted';
+  const T = SPEEDUP_TEXT;
+  const guided = mode === 'mapGuided' || mode === 'mapTrusted';
+  return (
+    <Card title="Speedups" className="speedups-card">
+      <div className="small muted speedups-intro">Each switch is one way of saving time on every frame. Turn one off to compare, or to rule it out when something looks wrong.</div>
+      {draft.tracking === undefined ? (
+        <div className="small muted speedups-intro">Tag tracking is not available: this oriond is too old to report it. Every frame is scanned in full.</div>
+      ) : (
+        <>
+          <RowSwitch label={T.enabled.label} checked={tr.enabled} onChange={(v) => flip('enabled', v)} hint={T.enabled.hint} more={T.enabled.more} />
+          {has.mapGuided && (
+            <RowSwitch label={T.mapGuided.label} checked={guided} disabled={!tr.enabled} onChange={(v) => flip('mapGuided', v)} hint={tr.enabled ? T.mapGuided.hint : 'Needs tag tracking.'} more={tr.enabled ? T.mapGuided.more : undefined} />
+          )}
+          {has.mapTrusted && (
+            <RowSwitch
+              label={
+                <>
+                  {T.mapTrusted.label} <span className="row-tag">Experimental</span>
+                </>
+              }
+              checked={mode === 'mapTrusted'}
+              disabled={!guided}
+              onChange={(v) => flip('mapTrusted', v)}
+              hint={guided ? T.mapTrusted.hint : 'Needs map-guided search.'}
+              more={guided ? T.mapTrusted.more : undefined}
+            />
+          )}
+        </>
+      )}
+      {draft.jpegDecoder !== undefined && <RowSwitch label={T.jpegDecoder.label} checked={draft.jpegDecoder === 'parallel'} onChange={(v) => set(['jpegDecoder'], v ? 'parallel' : 'turbo')} hint={T.jpegDecoder.hint} more={T.jpegDecoder.more} />}
+    </Card>
+  );
+}
+
+const DECODER_LABEL: Record<string, string> = {
+  'libjpeg-turbo': 'Standard',
+  'parallel (2 threads)': 'Two cores',
+  'parallel (1 thread)': 'Fast, one core',
+};
+
+/** What the switches above buy: where the time of a frame goes right now. */
+function FrameTimeCard({ status }: { status: CameraStatus }) {
+  const l = status.latencyMs;
+  const ms = (v: number) => (status.streaming ? `${fmtNum(v, 2)} ms` : '—');
+  return (
+    <Card title="Frame time now" live>
+      <Kv k="JPEG decode">{ms(l.decode)}</Kv>
+      <Kv k="Tag detection">{ms(l.detect)}</Kv>
+      <Kv k="Whole frame, exposure to robot">{status.streaming ? `${fmtNum(l.total, 1)} ms` : '—'}</Kv>
+      {status.decoder && (
+        <Kv k="JPEG decoder in use" ui>
+          {DECODER_LABEL[status.decoder] ?? status.decoder}
+        </Kv>
+      )}
+      <div className="small muted frame-time-note">Typical values over the last few seconds. After saving a change, give them about ten seconds to settle.</div>
+    </Card>
+  );
+}
+
+/** The numbers behind tag tracking, for the switches that are on (Speed tab). Nothing to tune while tracking is off. */
+function TrackingTuning({ draft, set }: { draft: CameraConfig; set: SetField }) {
+  if (draft.tracking === undefined) return null;
+  const tr = trackingOf(draft);
+  const mode = searchModeOf(tr);
+  if (mode === 'full') return null;
+  const mapOn = (mode === 'mapGuided' || mode === 'mapTrusted') && draft.tracking.mapGuided !== undefined;
   const fields: { key: TrackingTuningKey | MapGuidedKey; spec: TrackingField | MapGuidedField; def: number }[] = [
     ...TRACKING_FIELDS.map((f) => ({ key: f.key, spec: f, def: TRACKING_DEFAULTS[f.key] as number })),
-    ...(mapOn && has.mapGuided ? MAP_GUIDED_FIELDS.filter((f) => f.key !== 'trustedFullScanInterval' || mode === 'mapTrusted').map((f) => ({ key: f.key, spec: f, def: MAP_GUIDED_DEFAULTS[f.key] })) : []),
+    ...(mapOn ? MAP_GUIDED_FIELDS.filter((f) => f.key !== 'trustedFullScanInterval' || mode === 'mapTrusted').map((f) => ({ key: f.key, spec: f, def: MAP_GUIDED_DEFAULTS[f.key] })) : []),
   ];
   const value = (k: TrackingTuningKey | MapGuidedKey) => Number(tr[k] ?? 0);
   const changed = fields.filter((f) => value(f.key) !== f.def).length + (tr.strictRerun !== TRACKING_DEFAULTS.strictRerun ? 1 : 0);
@@ -566,31 +635,15 @@ function SearchModeCard({ draft, set }: { draft: CameraConfig; set: (path: strin
     set(['tracking', 'strictRerun'], TRACKING_DEFAULTS.strictRerun);
   };
   return (
-    <Card title="Search mode" className="search-mode-card">
-      <Segmented
-        legend={<span className="sr-only">Search mode</span>}
-        name="search-mode"
-        value={mode}
-        onChange={choose}
-        describedBy="search-mode-desc"
-        options={options.map((o) => ({ value: o.value, label: o.label, tag: o.value === 'mapTrusted' ? 'Experimental' : undefined }))}
-      >
-        <div id="search-mode-desc" className="seg-desc small muted">
-          <MoreHint more={sel.more}>{sel.hint}</MoreHint>
-        </div>
-      </Segmented>
-      {mode !== 'full' && (
-        <Disclosure label={changedLabel('Tracking tuning', changed)} className="advanced">
-          <div role="group" aria-label="Tracking tuning" className="subgroup">
-            <DefaultsBar changed={changed} total={fields.length + 1} onReset={reset} />
-            {fields.map(({ key, spec: f }) => (
-              <RowNum key={key} label={f.unit ? `${f.label} (${f.unit})` : f.label} hint={f.hint} value={value(key)} min={f.min} max={f.max} integer={f.integer} decimals={f.decimals} onChange={(v) => set(['tracking', key], v)} />
-            ))}
-            <RowSwitch label="Always re-scan a lost tag" checked={tr.strictRerun} onChange={(v) => set(['tracking', 'strictRerun'], v)} hint={STRICT_RERUN_HINT} />
-          </div>
-        </Disclosure>
-      )}
-    </Card>
+    <Disclosure label={changedLabel('Tracking tuning', changed)} className="advanced">
+      <div role="group" aria-label="Tracking tuning" className="subgroup">
+        <DefaultsBar changed={changed} total={fields.length + 1} onReset={reset} />
+        {fields.map(({ key, spec: f }) => (
+          <RowNum key={key} label={f.unit ? `${f.label} (${f.unit})` : f.label} hint={f.hint} value={value(key)} min={f.min} max={f.max} integer={f.integer} decimals={f.decimals} onChange={(v) => set(['tracking', key], v)} />
+        ))}
+        <RowSwitch label="Always re-scan a lost tag" checked={tr.strictRerun} onChange={(v) => set(['tracking', 'strictRerun'], v)} hint={STRICT_RERUN_HINT} />
+      </div>
+    </Disclosure>
   );
 }
 

@@ -7,7 +7,8 @@
 
 namespace orion {
 
-GrayDecoder::GrayDecoder() : jpeg_(make_luma_decoder()) {}
+GrayDecoder::GrayDecoder(const std::string& jpeg_decoder, int jpeg_threads)
+    : jpeg_(make_luma_decoder(jpeg_decoder, jpeg_threads)) {}
 
 DecodeError GrayDecoder::decode(SourceFrame& f, FramePool& pool, FrameRef& out, std::string& err) {
   const int64_t t0 = mono_us();
