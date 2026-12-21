@@ -39,11 +39,33 @@ write_state() {   # state message
   sync
 }
 
-# The version the running oriond reports, "" when it does not answer. No curl on every system.
+# The version the running oriond reports, "" when it does not answer. No curl, jq or python on every
+# system. Only the top-level "version" counts: otherDevices[] lists the other coprocessors' versions.
 running_version() {
   timeout 5 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0" && printf "GET /api/v1/status HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && cat <&3' \
-    "$PORT" 2>/dev/null | grep -aoE '"version": ?"[^"]*"' | head -n 1 | cut -d'"' -f4
+    "$PORT" 2>/dev/null | LC_ALL=C awk '
+      { text = text $0 "\n" }
+      END {
+        n = length(text)
+        for (i = index(text, "{"); i > 0 && i <= n; i++) {
+          c = substr(text, i, 1)
+          if (quoted) {
+            if (c == "\\") { word = word substr(text, i, 2); i++ }
+            else if (c != "\"") word = word c
+            else {
+              quoted = 0
+              if (depth == 1 && key == "version") { print word; exit }
+            }
+          }
+          else if (c == "\"") { quoted = 1; word = "" }
+          else if (c == "{" || c == "[") { depth++; key = "" }
+          else if (c == "}" || c == "]") depth--
+          else if (c == ":") key = word
+          else if (c == ",") key = ""
+        }
+      }'
 }
+
 main_pid() { systemctl show -p MainPID --value orion 2>/dev/null; }
 
 # Waits until oriond answers with version $1 and the same process keeps answering.

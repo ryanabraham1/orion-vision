@@ -34,6 +34,10 @@ exit 0
 ORIOND = r'''#!/usr/bin/env python3
 import http.server, json, os, sys, threading, time
 V, KIND = "@V@", "@KIND@"
+# Like oriond: sorted keys, so the other coprocessor's version comes before this one's.
+STATUS = {"cameras": [{"id": "cam0", "name": "a \"version\": \"9.9.9\" }]"}],
+          "otherDevices": [{"id": "b", "name": "b", "version": "0.0.1"}],
+          "system": {"version": "0.0.2"}, "version": V, "warnings": [{"version": "0.0.3"}]}
 if "--version" in sys.argv:
     if KIND == "broken": sys.exit(1)
     print("oriond", V, "(test)"); sys.exit(0)
@@ -42,7 +46,7 @@ if KIND == "crash": threading.Timer(1.2, lambda: os._exit(1)).start()
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers()
-        self.wfile.write(json.dumps({"cameras": [], "version": V}).encode())
+        self.wfile.write(json.dumps(STATUS).encode())
 class S(http.server.HTTPServer): allow_reuse_address = True
 S(("127.0.0.1", int(sys.argv[sys.argv.index("--http-port") + 1])), H).serve_forever()
 '''
