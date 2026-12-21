@@ -28,6 +28,7 @@
 
 static std::atomic<long> g_allocs{0};
 static std::atomic<bool> g_count{false};
+static bool g_pattern_fit = false;  // --pattern-fit: every test with DetectorConfig::pattern_fit
 
 void* operator new(std::size_t n) {
   if (g_count.load(std::memory_order_relaxed)) g_allocs.fetch_add(1, std::memory_order_relaxed);
@@ -68,6 +69,7 @@ void quad_bbox(const Detection& d, double& x0, double& y0, double& x1, double& y
 void test_window_identity() {
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
   std::unique_ptr<detail::Backend> be;
   DetectorBackend kind;
   detail::apply_backend_config(cfg, be, kind);
@@ -135,6 +137,7 @@ void test_sequences() {
           sp.height = 600;
           DetectorConfig cfg;
           cfg.backend = DetectorBackend::Fast;
+          cfg.pattern_fit = g_pattern_fit;
           TrackingConfig tc;
           tc.strict_rerun = strict;
           synth::SeqStats st;
@@ -181,6 +184,7 @@ void test_triggers() {
   Seq s = render("typical", "drive", 12, 800, 600, 31337);
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
   TrackingDetector trk(cfg, {});
   std::vector<Detection> out;
   auto run = [&](int i, int64_t ts) {
@@ -272,6 +276,7 @@ void test_determinism_and_alloc() {
   for (int run = 0; run < 3; ++run) {
     DetectorConfig cfg;
     cfg.backend = DetectorBackend::Fast;
+    cfg.pattern_fit = g_pattern_fit;
     cfg.threads = run == 1 ? 2 : 1;
     TrackingDetector trk(cfg, {});
     std::vector<Detection> out;
@@ -366,6 +371,7 @@ void test_hint_sequences() {
           sp.height = 600;
           DetectorConfig cfg;
           cfg.backend = DetectorBackend::Fast;
+          cfg.pattern_fit = g_pattern_fit;
           synth::SeqStats st;
           synth::eval_sequence(sp, cfg, {}, st, hs);
           total.add(st);
@@ -402,6 +408,7 @@ void test_hint_no_hint_equivalence() {
   Seq s = render("clutter", "mixed", 40, 800, 600, 9090);
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
   TrackingConfig off;
   off.use_hints = false;
   TrackingDetector a(cfg, {}), b(cfg, {}), c(cfg, off);
@@ -448,6 +455,7 @@ void test_hint_entering_tag() {
     sp.height = 600;
     DetectorConfig cfg;
     cfg.backend = DetectorBackend::Fast;
+    cfg.pattern_fit = g_pattern_fit;
     TrackingConfig tc;
     tc.scan_bands = 0;  // no band: only the speculative windows can find a new tag on a tracked frame
     synth::HintSpec exact;
@@ -478,6 +486,7 @@ void test_hint_suspension() {
   Seq s = render("typical", "drive", 40, 800, 600, 2468);
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
   TrackingConfig tc;
   tc.hint_suspend_frames = 5;
   tc.scan_bands = 0;
@@ -536,6 +545,7 @@ void test_hint_band_switching() {
   Seq s = render("typical", "static", 90, 800, 600, 1357);
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
   TrackingConfig tc;
   TrackingDetector trk(cfg, tc);
   std::vector<Detection> out;
@@ -579,6 +589,7 @@ void test_hint_band_switching() {
 void test_trust_mode() {
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
   TrackingConfig base, tr;
   tr.trust_hints = true;
   tr.trusted_full_scan_interval = 15;
@@ -698,7 +709,8 @@ void test_trust_mode() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  g_pattern_fit = argc > 1 && std::strcmp(argv[1], "--pattern-fit") == 0;
   test_window_identity();
   test_sequences();
   test_triggers();

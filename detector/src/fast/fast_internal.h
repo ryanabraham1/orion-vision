@@ -178,6 +178,8 @@ class DecodeTable {
 };
 
 struct DecodeParams {
+  bool recover = false;    // retry marginal codes; also reports the margin of a failed decode
+  bool third_bit = false;  // with recover: accept one bit beyond the table (max_hamming >= 3)
   bool fast_quads = false;
   float quad_decimate = 1.0f;
   bool refine_edges = true;
@@ -194,5 +196,17 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
 
 /// Additional sub-pixel corner refinement on a decoded detection (OpenCV convention in and out).
 void subpixel_refine_detection(const Img& full, const FamilyInfo& fam, Detection& det);
+
+/// Homography from tag corners (-1,1),(1,1),(1,-1),(-1,-1) to pixel corners c[0..3].
+bool homography_from_corners(const double c[4][2], double H[9]);
+
+struct PatternCorners {
+  double corners[4][2];
+  double cov[4][3];  // propagated {xx, xy, yy}, px^2, before calibration
+  double blur[4][3];  // squared excess edge spread along the two tag axes, as a covariance, px^2
+};
+/// Corners from all black/white cell boundaries of the decoded tag `id` (OpenCV convention in and
+/// out; H maps the tag square to pixels). False if too few boundaries are visible.
+bool fit_tag_pattern(const Img& im, const FamilyInfo& fam, int id, const double H[9], PatternCorners& out);
 
 }  // namespace orion::detail::fast

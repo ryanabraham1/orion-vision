@@ -16,6 +16,7 @@ hd_test(test_alloc)
 hd_test(test_detmath)
 hd_test(test_xarch_consistency)
 hd_test(test_tracking)
+add_test(NAME test_tracking_pattern_fit COMMAND test_tracking --pattern-fit)
 
 # Robustness suite: ctest -L robustness. ORION_DETECTOR_ROBUST_SCALE scales iteration counts
 # (sanitizer builds: e.g. 0.1). Failing frames are dumped to the build's robust_dumps directory.
@@ -46,5 +47,5 @@ hd_robust_test(test_robust_soak)
 set_tests_properties(test_xarch_consistency PROPERTIES TIMEOUT 3600)
 # Tracking: identity, never-lose sequences, triggers, determinism, zero allocation. Sequence
 # counts scale with ORION_DETECTOR_ROBUST_SCALE (sanitizer builds).
-set_tests_properties(test_tracking PROPERTIES TIMEOUT 3600
+set_tests_properties(test_tracking test_tracking_pattern_fit PROPERTIES LABELS "unit" TIMEOUT 3600
   ENVIRONMENT "ORION_ROBUST_SCALE=${ORION_DETECTOR_ROBUST_SCALE}")

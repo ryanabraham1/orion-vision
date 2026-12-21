@@ -21,6 +21,7 @@
 
 #include "detmath.h"
 #include "backend.h"
+#include "fast/dark_quads.h"
 #include "fast/fast_internal.h"
 #include "fast/pipeline.h"
 #include "fast/thread_pool.h"
@@ -87,6 +88,8 @@ class FastBackend final : public Backend {
     dp_.refine_edges = cfg.refine_edges;
     dp_.subpixel_refine = cfg.subpixel_refine;
     dp_.decode_sharpening = cfg.decode_sharpening;
+    dp_.third_bit = cfg.max_hamming >= 3;
+    pattern_fit_ = cfg.pattern_fit && cfg.family == TagFamily::Tag36h11 && decimate_ == 1.0f && cfg.quad_sigma == 0.0f;
     min_wb_diff_ = cfg.min_white_black_diff;
     if (cfg.contrast_floor_from_margin && cfg.min_decision_margin > 0) {
       const double amp = 1.0 + 2.0 * std::max(0.0f, cfg.decode_sharpening);
@@ -98,6 +101,7 @@ class FastBackend final : public Backend {
   void detect(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
               DetectorTimings& t) override {
     if (num_rois == 0) {
+      set_contrast(img);
       run(img, 0, 0, img.width, img.height, out, t, nullptr);
       return;
     }
@@ -135,10 +139,13 @@ class FastBackend final : public Backend {
     dedup_detections(out);
   }
 
+  float margin_scale() const override { return pattern_fit_ ? 1.0f / 3 : 1.0f; }
+
   bool exact_supported() const override { return decimate_ == 1.0f && cfg_.quad_sigma == 0.0f; }
 
   void detect_exact(const ImageU8& img, const Roi* rois, size_t num_rois, std::vector<Detection>& out,
                     std::vector<Detection>& unprovable, DetectorTimings& t) override {
+    set_contrast(img);
     DetectorTimings acc{};
     for (size_t i = 0; i < num_rois; ++i) {
       // Outwards to the 4-px tile grid so every full tile of the window is a full-frame tile.
@@ -166,6 +173,11 @@ class FastBackend final : public Backend {
   }
 
  private:
+  // Pattern fit: from the full frame, so that windows and full frames agree.
+  void set_contrast(const ImageU8& img) {
+    if (pattern_fit_) contrast_ = DarkQuads::contrast_floor({img.data, img.width, img.height, img.stride}, min_wb_diff_);
+  }
+
   // Exact window mode: is the cluster with this key provably identical to its full-frame
   // counterpart? Window border bands (seg_.band_*) are "unknown" pixels, so a component that
   // stays >= 5 px from a band side ("closed") is the same set of pixels as in the full frame.
@@ -300,6 +312,17 @@ class FastBackend final : public Backend {
            DetectorTimings& t, std::vector<Detection>* unprov) {
     t = DetectorTimings{};
     if (width < 10 || height < 10 || !img.data) return;
+    if (pattern_fit_) {
+      const Img G{img.data, img.width, img.height, img.stride};
+      DarkQuads::Stats st;
+      dark_.run(G, {ox, oy, ox + width, oy + height}, *fam_, table_, dp_, contrast_,
+                *kernels_, pool_, out, unprov, st);
+      t.segment_us = st.segment_us;
+      t.decode_us = st.decode_us;
+      t.num_clusters = st.num_regions;
+      t.num_quads = st.num_quads;
+      return;
+    }
     const bool exact = unprov != nullptr;
     const Img full{img.data + static_cast<ptrdiff_t>(oy) * img.stride + ox, width, height, img.stride};
     const Img G{img.data, img.width, img.height, img.stride};  // full frame (exact mode coordinates)
@@ -577,6 +600,9 @@ class FastBackend final : public Backend {
   Buf<DetSlot> dets_;
   Buf<uint8_t> dec_, blur_, line_;
   std::vector<Detection> tmp_, unprov_;
+  bool pattern_fit_ = false;
+  int contrast_ = 0;
+  DarkQuads dark_;
   Vec<uint8_t> prov_;
 };
 

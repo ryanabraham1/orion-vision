@@ -51,7 +51,7 @@ void usage(const char* argv0) {
                "usage: %s (--dataset DIR | --generate N) [--seed S] [--jobs J] [--limit N] [--gate]\n"
                "          [--a key=val]... [--b key=val]... [--json FILE] [--only PREFIX] [--misses N]\n"
                "  A defaults to backend=fast, B to backend=reference. Keys: backend threads decimate\n"
-               "  sigma refine subpixel fast_quads sharpening max_hamming min_margin min_side min_wb_diff\n"
+               "  sigma refine subpixel fast_quads pattern_fit sharpening max_hamming min_margin min_side min_wb_diff\n"
                "  min_cluster max_nmaxima critical_angle max_mse family\n"
                "  Corner covariance: --cov (consistency table), --cov-check LO,HI (fail unless the mean\n"
                "  squared Mahalanobis corner error of A over all corners is in [LO, HI]), --cov-raw\n"
@@ -450,6 +450,9 @@ int main(int argc, char** argv) {
     m.fit_floor_sat = 0.0;
     m.fit_floor_inv_side = m.fit_floor_side = 0.0;
     m.fit_mixed = 1.0;
+    m.pat_scale = 1.0;
+    m.pat_floor = 0.0;
+    m.pat_floor_blur = 0.0;
   }
   if (o.cov_raw_blur) {  // cov = propagated + s^2 I: a second raw run recovers the blur per corner
     orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
@@ -459,6 +462,9 @@ int main(int argc, char** argv) {
     m.fit_floor_sat = 0.0;
     m.fit_floor_inv_side = m.fit_floor_side = 0.0;
     m.fit_mixed = 1.0;
+    m.pat_scale = 1.0;
+    m.pat_floor = 0.0;
+    m.pat_floor_blur = 1.0;
   }
   if (o.cov_raw_sat) {  // cov = propagated + saturation^2 I
     orion::detail::CornerCovModel& m = orion::detail::corner_cov_model();
@@ -468,6 +474,9 @@ int main(int argc, char** argv) {
     m.fit_floor_sat = 1.0;
     m.fit_floor_inv_side = m.fit_floor_side = 0.0;
     m.fit_mixed = 1.0;
+    m.pat_scale = 1.0;
+    m.pat_floor = 0.0;
+    m.pat_floor_blur = 0.0;
   }
   int nframes = o.generate;
   if (!o.dataset.empty()) {

@@ -98,7 +98,7 @@ int Detector::detect(const ImageU8& image, const Roi* rois, size_t num_rois,
       impl_->backend->detect(image, rois, num_rois, out, impl_->timings);
     }
   }
-  detail::filter_and_sort(impl_->cfg, out);
+  detail::filter_and_sort(impl_->cfg, out, impl_->backend->margin_scale());
   impl_->timings.total_us = static_cast<uint32_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
           .count());

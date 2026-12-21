@@ -34,8 +34,10 @@ int main(int argc, char** argv) {
     frames.push_back(std::move(g));
   }
 
+  for (bool pattern_fit : {false, true}) {
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = pattern_fit;
   std::vector<std::vector<Detection>> base(frames.size());
   size_t ndet = 0;
   {
@@ -73,5 +75,6 @@ int main(int argc, char** argv) {
   unsetenv("ORION_DETECTOR_SIMD");
   std::printf("%zu frames, %zu detections: identical across runs, order, threads 1-8 and %s/scalar kernels\n",
               frames.size(), ndet, Detector::simd_backend());
+  }
   TEST_MAIN_END();
 }

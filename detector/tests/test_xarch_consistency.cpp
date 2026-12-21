@@ -76,6 +76,7 @@ uint64_t hash_cov(const std::vector<Detection>& v) {
 struct Golden {
   int index;
   uint64_t pixels, fast, ref, fast_cov, ref_cov;
+  uint64_t pattern;  // fast backend with pattern_fit: detections and covariances
 };
 
 // Recorded on x86-64 (gcc 15, glibc 2.43, AVX2); covariance columns added with corner_cov (the
@@ -104,8 +105,10 @@ int main(int argc, char** argv) {
   DetectorConfig cr;
   cr.backend = DetectorBackend::Reference;
   cr.threads = 1;
-  Detector fast(cf), ref(cr);
-  std::vector<Detection> df, dr;
+  DetectorConfig cp = cf;
+  cp.pattern_fit = true;
+  Detector fast(cf), ref(cr), pattern(cp);
+  std::vector<Detection> df, dr, dp;
   synth::Frame fr;
   int checked = 0, skipped = 0;
   uint64_t all = 0;
@@ -120,15 +123,18 @@ int main(int argc, char** argv) {
     const uint64_t hp = hash_pixels(fr.img);
     fast.detect(fr.img.view(), df);
     ref.detect(fr.img.view(), dr);
+    pattern.detect(fr.img.view(), dp);
     const uint64_t hf = hash_dets(df), hr = hash_dets(dr), hfc = hash_cov(df), hrc = hash_cov(dr);
+    const uint64_t hpf = hash_dets(dp) ^ 3 * hash_cov(dp);
     all ^= hp + 3 * hf + 7 * hr;
     if (print) {
-      std::printf("    {%d, 0x%016llxull, 0x%016llxull, 0x%016llxull, 0x%016llxull, 0x%016llxull},  // %s %s, %zu GT, "
-                  "fast %zu, ref %zu\n",
+      std::printf("    {%d, 0x%016llxull, 0x%016llxull, 0x%016llxull, 0x%016llxull, 0x%016llxull, "
+                  "0x%016llxull},  // %s %s, %zu GT, "
+                  "fast %zu, ref %zu, pattern %zu\n",
                   idx, static_cast<unsigned long long>(hp), static_cast<unsigned long long>(hf),
                   static_cast<unsigned long long>(hr), static_cast<unsigned long long>(hfc),
-                  static_cast<unsigned long long>(hrc), synth::scenario_name(fr.meta.scenario),
-                  synth::lens_name(fr.meta.lens), fr.gt.size(), df.size(), dr.size());
+                  static_cast<unsigned long long>(hrc), static_cast<unsigned long long>(hpf), synth::scenario_name(fr.meta.scenario),
+                  synth::lens_name(fr.meta.lens), fr.gt.size(), df.size(), dr.size(), dp.size());
       continue;
     }
     const Golden* g = nullptr;
@@ -148,6 +154,8 @@ int main(int argc, char** argv) {
               synth::scenario_name(fr.meta.scenario), dr.size());
     CHECK_MSG(hfc == g->fast_cov, "frame %d (%s): FAST backend corner covariances differ from x86-64", idx,
               synth::scenario_name(fr.meta.scenario));
+    CHECK_MSG(hpf == g->pattern, "frame %d (%s): pattern_fit detections or covariances differ from x86-64 (%zu detections)",
+              idx, synth::scenario_name(fr.meta.scenario), dp.size());
     CHECK_MSG(hrc == g->ref_cov, "frame %d (%s): REFERENCE backend corner covariances differ from x86-64", idx,
               synth::scenario_name(fr.meta.scenario));
   }

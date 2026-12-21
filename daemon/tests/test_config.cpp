@@ -31,6 +31,8 @@ TEST_CASE("config: defaults, round trip, persistence") {
     CameraConfig c;
     CHECK_FALSE(c.detector.fast_quads);
     c.detector.fast_quads = true;
+    CHECK_FALSE(c.detector.pattern_fit);
+    c.detector.pattern_fit = true;
     c.nickname = "front";
     c.source = "synthetic:field";
     c.controls["exposure_time_absolute"] = 1500;
@@ -46,6 +48,7 @@ TEST_CASE("config: defaults, round trip, persistence") {
   auto c = s2.camera("cam0");
   REQUIRE(c);
   CHECK(c->detector.fast_quads);
+  CHECK(c->detector.pattern_fit);
   CHECK(c->nickname == "front");
   CHECK(c->controls["exposure_time_absolute"] == 1500);
   CHECK(c->robot_to_camera.pitch_deg == -15);

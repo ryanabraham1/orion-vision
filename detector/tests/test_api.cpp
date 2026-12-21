@@ -51,6 +51,85 @@ int main() {
       }
     }
   }
+  // Pattern fit: toggled in place, bit-identical default path afterwards, odd sizes, strides and ROIs.
+  for (int width : {637, 640}) {
+    const int height = width == 640 ? 480 : 478;
+    auto s = test::make_scene(width, height, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 14}}, 1.0);
+    auto wide = test::make_scene(width, height, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 14}}, 1.0, 1, 0.45f, 777);
+    DetectorConfig cfg;
+    cfg.backend = DetectorBackend::Fast;
+    CHECK(!cfg.pattern_fit);
+    Detector det(cfg);
+    std::vector<Detection> baseline, on, out;
+    det.detect(s.img.view(), baseline);
+    cfg.pattern_fit = true;
+    det.set_config(cfg);
+    CHECK(det.detect(s.img.view(), on) == 3);
+    CHECK(check_cov(on, true) > 0);
+    for (const auto& d : on)
+      for (const auto& g : s.gt)
+        if (g.id == d.id)
+          for (int k = 0; k < 4; ++k)
+            CHECK(std::hypot(d.corners[k][0] - g.corners[k][0], d.corners[k][1] - g.corners[k][1]) < 0.35);
+    const auto same = [](const std::vector<Detection>& a, const std::vector<Detection>& b) {
+      bool ok = a.size() == b.size();
+      for (size_t i = 0; ok && i < a.size(); ++i)
+        ok = a[i].id == b[i].id && std::memcmp(a[i].corners, b[i].corners, sizeof a[i].corners) == 0 &&
+             std::memcmp(a[i].corner_cov, b[i].corner_cov, sizeof a[i].corner_cov) == 0;
+      return ok;
+    };
+    det.detect(wide.img.view(), out);
+    CHECK(same(out, on));
+    // A tag inside an unaligned ROI comes out as in the full frame, and no other tag does.
+    const Roi r{81, 79, 231, 222};
+    CHECK(det.detect(s.img.view(), &r, 1, out) == 1);
+    for (const auto& d : on)
+      if (d.id == 5) CHECK(same(out, {d}));
+    // Tag touching the ROI border: still reported if it decodes, never a crash.
+    const Roi cut{104, 100, 200, 200}, tiny{0, 0, 5, 5}, outside{-50, -50, width + 90, height + 90};
+    det.detect(s.img.view(), &cut, 1, out);
+    CHECK(det.detect(s.img.view(), &tiny, 1, out) == 0);
+    det.detect(s.img.view(), &outside, 1, out);
+    CHECK(same(out, on));
+    // The margin limit counts a third.
+    float lo = 1e9f;
+    for (const auto& d : on) lo = std::min(lo, d.decision_margin);
+    cfg.min_decision_margin = 3 * lo + 1;
+    det.set_config(cfg);
+    CHECK(det.detect(s.img.view(), out) == 2);
+    cfg.min_decision_margin = 3 * lo - 1;
+    det.set_config(cfg);
+    CHECK(det.detect(s.img.view(), out) == 3);
+    // Unsupported settings and off: the default path.
+    cfg.min_decision_margin = 30.f;
+    cfg.quad_decimate = 2.0f;
+    std::vector<Detection> dec;
+    det.set_config(cfg);
+    det.detect(s.img.view(), out);
+    cfg.pattern_fit = false;
+    det.set_config(cfg);
+    det.detect(s.img.view(), dec);
+    CHECK(same(out, dec));
+    cfg.quad_decimate = 1.0f;
+    det.set_config(cfg);
+    det.detect(s.img.view(), out);
+    CHECK(same(out, baseline));
+  }
+  // Pattern fit on every tiny image size, any content: no out-of-bounds access (sanitizer builds).
+  {
+    DetectorConfig cfg;
+    cfg.backend = DetectorBackend::Fast;
+    cfg.pattern_fit = true;
+    Detector det(cfg);
+    std::vector<Detection> out;
+    uint32_t seed = 1;
+    for (int h = 1; h <= 26; ++h)
+      for (int w = 1; w <= 70; ++w) {
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h);
+        for (auto& p : px) p = static_cast<uint8_t>(((seed = seed * 1664525u + 1013904223u) >> 24) & (w & 1 ? 255 : 128));
+        CHECK(det.detect(ImageU8{px.data(), w, h, w}, out) == 0);
+      }
+  }
   // Corner covariance on every backend / path.
   {
     auto s = test::make_scene(640, 480, {{5, 150, 150, 90}, {2, 450, 150, 90}, {9, 300, 350, 60}});

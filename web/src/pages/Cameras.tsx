@@ -594,6 +594,19 @@ function SpeedupsCard({ draft, set }: { draft: CameraConfig; set: SetField }) {
           )}
         </>
       )}
+      {draft.detector.patternFit !== undefined && (
+        <RowSwitch
+          label={
+            <>
+              {T.patternFit.label} <span className="row-tag">Experimental</span>
+            </>
+          }
+          checked={draft.detector.patternFit}
+          onChange={(v) => set(['detector', 'patternFit'], v)}
+          hint={T.patternFit.hint}
+          more={T.patternFit.more}
+        />
+      )}
       {draft.detector.fastQuads !== undefined && (
         <RowSwitch
           label={

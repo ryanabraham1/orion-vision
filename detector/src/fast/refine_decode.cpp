@@ -336,7 +336,8 @@ void refine_edges(const Img& im, float quad_decimate, Quad& quad, bool fast_quad
 
 // Upstream quad_decode. Returns the decision margin (< 0: reject).
 float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& table, double decode_sharpening,
-                  const H33& H, int& id, int& hamming, int& rotation, bool& found, bool loose = false) {
+                  const H33& H, int& id, int& hamming, int& rotation, bool& found, bool loose = false,
+                  bool recover = false, bool third_bit = false) {
   const float wb = static_cast<float>(family.width_at_border);
   const float patterns[] = {
       -0.5f, 0.5f, 0, 1, 1,  //
@@ -429,6 +430,33 @@ float quad_decode(const Img& im, const FamilyInfo& family, const DecodeTable& ta
   }
   if (loose) found = table.any_within(rcode, table.max_hamming() + 2);
   else found = table.lookup(rcode, id, hamming, rotation);
+  if (recover && third_bit && !found && family.nbits == 36 && table.max_hamming() == 2 &&
+      white_score > 24 * white_score_count && black_score > 24 * black_score_count) {
+    for (int bit = 0; bit < 36; bit++) {
+      if (table.lookup(rcode ^ (1ULL << bit), id, hamming, rotation)) {
+        ++hamming;
+        found = true;
+        break;
+      }
+    }
+  }
+  // In a blurred patch, the payload and the border can have different midpoints.
+  // Retry two offset thresholds while keeping the same error-correction budget.
+  if (recover && !found && family.nbits == 36 &&
+      white_score > 13 * white_score_count && black_score > 13 * black_score_count) {
+    double step = .33 * (white_score + black_score) / 36;
+    for (double bias : {-step, step, -2 * step, 2 * step}) {
+      uint64_t retry = 0;
+      for (int i = 0; i < 36; i++) {
+        int idx = (family.bit_y[i] - min_coord) * tw + family.bit_x[i] - min_coord;
+        retry = (retry << 1) | (values[idx] > bias);
+      }
+      if (retry != rcode && table.lookup(retry, id, hamming, rotation)) {
+        found = true;
+        break;
+      }
+    }
+  }
   return std::fmin(white_score / white_score_count, black_score / black_score_count);
 }
 
@@ -462,7 +490,9 @@ bool refine_and_decode(const Img& full, const FamilyInfo& fam, const DecodeTable
   if (fam.reversed_border != quad.reversed_border) return false;
   int id = 0, hamming = 255, rotation = 0;
   bool found = false;
-  const float margin = quad_decode(full, fam, table, dp.decode_sharpening, H, id, hamming, rotation, found);
+  const float margin = quad_decode(full, fam, table, dp.decode_sharpening, H, id, hamming, rotation, found, false,
+                                   dp.recover, dp.third_bit);
+  if (dp.recover) det.decision_margin = margin;
   if (!(margin >= 0) || !found) return false;
   det.id = id;
   det.hamming = hamming;

@@ -114,7 +114,7 @@ export function trackingSwitchPatch(key: TrackingSwitch, on: boolean, has: { map
 }
 
 /** One line of help per switch, and the longer text behind "More". */
-export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads', { label: string; hint: string; more: string }> = {
+export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads' | 'patternFit', { label: string; hint: string; more: string }> = {
   enabled: {
     label: 'Tag tracking',
     hint: 'Searches around tags it already sees instead of the whole frame, and sweeps the rest in the background.',
@@ -129,6 +129,11 @@ export const SPEEDUP_TEXT: Record<TrackingSwitch | 'jpegDecoder' | 'fastQuads', 
     label: 'Map-trusted search',
     hint: "Test mode. Skips the background sweep while the map's predictions hold. Leave off for competition.",
     more: 'Looks only where tags are predicted or followed, with a full safety scan every few frames. A tag the field layout does not predict can go unseen until the next safety scan.',
+  },
+  patternFit: {
+    label: 'Whole-pattern detection',
+    hint: 'A new detector: finds more distant tags, places corners more accurately and takes less time.',
+    more: 'Works on tag36h11 at full resolution (decimate 1, no blur); otherwise the normal detector runs. While it is on, fast quad detection does nothing, and the minimum decision margin counts a third: 30 keeps tags at 10 and up. It has not been checked on a real camera yet, so compare the tag count and the robot pose with it on and off.',
   },
   fastQuads: {
     label: 'Fast quad detection',

@@ -550,3 +550,69 @@ ratio 0.60-0.70 including the band), i.e. clutter tracked frames 8.8-15.3 ms. Fu
 (first frame, nothing tracked, fast spin over the work bound) still cost a full frame, so
 tracking lowers the median and keeps the tail at the full-frame cost; it does not make the
 clutter worst case meet 12 ms by itself.
+
+## 11. Pattern-fit detector (experimental, `DetectorConfig::pattern_fit`, default off)
+
+A second full-resolution path for tag36h11 (`dark_quads.cpp`, `pattern_fit.cpp`). It replaces
+phases 1-10 of §1; the default path is bit-identical with the option off (`test_xarch_consistency`,
+unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠ 0 the default path runs.
+
+1. **Dark regions.** Threshold at the midpoint of the 3x3-tile minimum and maximum (same SIMD
+   kernels as §3; the contrast floor follows the sampled sensor noise), runs of dark pixels, and
+   union-find in fixed 32-row strips joined serially. No boundary points and no clusters: a tag's
+   black border is one dark region, and region extents alone reject most candidates.
+2. **Quad.** Corners from the region's row extents, then a line fit per side on native pixels, with a
+   search range that grows with side length (lens curvature). If the shape is not a quad because
+   something dark touches the tag, the four best-supported straight sides are tried.
+3. **Decode** as in §1, plus retries with offset thresholds for blurred codes. The correction limit
+   (`max_hamming`) is not relaxed.
+4. **Pattern fit.** The id gives the colour of every cell, so every black/white cell boundary is a
+   measurement (up to 176 instead of the 4 outer edges). Boundaries are located by the area under
+   the normalised profile, which symmetric and motion blur do not bias. Robust homography, then a
+   cubic displacement per axis (lens curvature) and one shrink term (tone curve after blur). When one
+   quadrant disagrees (an occluder holding a corner), the fit is repeated from the other three and
+   the better one kept. Tags under 14 px use a small affine fit; above 180 px §4 runs afterwards.
+
+**Margin.** Candidates have already passed an outline test, so weaker decodes are still reliable:
+`min_decision_margin` is scaled by 1/3 (30 keeps margins ≥ 10). Margins 10 / 15 / 20 / 30 gave
+3515 / 3505 / 3465 / 3348 tags on a 1500-frame set, all without a false positive.
+
+**Exact windows.** Thresholds read the real neighbouring tiles and all fits use full-frame
+coordinates, so a region that does not touch the window border gives the full frame's bits. Tracking
+(§10) works unchanged; `test_tracking --pattern-fit` runs that whole suite on this path.
+
+**Covariance.** The propagated covariance of the fit, plus a term along the tag axes for edge spread
+beyond that of a sharp edge; without it defocused and motion-blurred tags were claimed twice too
+precise. Motion blur remains the weakest scenario (heavy tail).
+
+**Accuracy** (the gate set of §5; 8317 tags, 0 false positives and 0 wrong ids on all paths):
+
+| | recall | corners > 2 px | corners > 5 px |
+|---|---|---|---|
+| upstream | 48.85 % | | |
+| default path | 48.86 % | 84 of 16256 | 16 |
+| pattern fit | 57.60 % | 23 of 19164 | 3 |
+
+The gate passes against upstream in every bucket; RMSE on tags both found is 0.201 px vs 0.595 px.
+
+**Against NAPA 0.6.2** (`min_tag_px=16`, built from source and run through
+`tools/napa_compare`). Two 1000-frame sets kept out of all tuning, 8253 tags; Orion at the daemon's
+defaults (`max_hamming` 1, margin 30, contrast 25):
+
+| | tags found | RMSE on tags both found | false / wrong id |
+|---|---|---|---|
+| pattern fit | 4786 | 0.19 px | 0 / 0 |
+| NAPA, `max_hamming` 1 | 4591 | 0.97 / 0.47 px | 0 / 0 |
+| NAPA, its default 3 | 4669 | 1.05 / 0.55 px | 0 / 0 |
+
+Mean ms per full 1600x1304 frame (Ryzen 9 PRO 8945HS, 100 frames x 3 passes, interleaved, median of
+three runs):
+
+| scene | pattern 1T | NAPA 1T | default 1T | pattern 2T | NAPA 2T | default 2T |
+|---|---|---|---|---|---|---|
+| typical | 0.74 | 0.93 | 2.94 | 0.41 | 0.70 | 1.78 |
+| clutter | 1.77 | 1.90 | 10.86 | 1.08 | 1.65 | 6.52 |
+| far | 0.72 | 0.97 | 2.51 | 0.39 | 0.88 | 1.54 |
+| noisy | 0.68 | 0.90 | 2.58 | 0.43 | 0.83 | 1.69 |
+
+**Not measured:** real camera footage and Orange Pi (A76) timing. All images above are synthetic.

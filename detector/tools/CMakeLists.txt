@@ -29,6 +29,9 @@ if(NOT CMAKE_CROSSCOMPILING)
   add_test(NAME accuracy_gate COMMAND orion-eval --dataset ${ORION_DATASET_DIR} --gate --cov-check 1.2,3.5
            --json ${CMAKE_BINARY_DIR}/accuracy.json)
   set_tests_properties(accuracy_gate PROPERTIES LABELS "accuracy" FIXTURES_REQUIRED dataset TIMEOUT 3600)
+  add_test(NAME accuracy_gate_pattern_fit COMMAND orion-eval --dataset ${ORION_DATASET_DIR} --gate --cov-check 1.2,3.5
+           --a pattern_fit=1 --json ${CMAKE_BINARY_DIR}/accuracy_pattern_fit.json)
+  set_tests_properties(accuracy_gate_pattern_fit PROPERTIES LABELS "accuracy" FIXTURES_REQUIRED dataset TIMEOUT 3600)
   # Corner-covariance calibration must not rot: mean squared Mahalanobis corner error of the fast
   # backend vs ground truth must stay in [1.2, 3.5] (ideal 2) overall AND in every GT-size bucket x
   # fitted / fallback cell with >= 150 corners, at the gate resolution (first 300 dataset frames,
@@ -40,7 +43,13 @@ if(NOT CMAKE_CROSSCOMPILING)
            --no-b --cov-check 1.2,3.5 --cov-min-n 150 --misses 0)
   add_test(NAME corner_cov_consistency_640 COMMAND orion-eval --generate 400 --seed 1 --gen-size 640x480 --jobs 2
            --no-b --cov-check 1.2,3.5 --cov-min-n 150 --misses 0)
+  # The same for DetectorConfig::pattern_fit. On these 300 frames the 40-250 px cells read 1.06 / 1.11
+  # (claimed errors slightly larger than the true ones, the safe side); on the 2000-frame dataset every
+  # cell is above 1.2 and accuracy_gate_pattern_fit checks that. The upper bound is the same.
+  add_test(NAME corner_cov_consistency_pattern_fit COMMAND orion-eval --generate 300 --seed 1 --jobs 2 --no-b
+           --a pattern_fit=1 --cov-check 1.0,3.5 --cov-min-n 150 --misses 0)
   set_tests_properties(corner_cov_consistency corner_cov_consistency_800 corner_cov_consistency_640
+                       corner_cov_consistency_pattern_fit
                        PROPERTIES LABELS "unit" TIMEOUT 1200)
   # The opt-in fast_quads path must keep the default path's recall and corner error in every bucket
   # (tilt, size, occlusion, ...).

@@ -28,8 +28,10 @@ int main() {
     synth::generate_dataset_frame(5, 100 + i * 7, f);
     frames.push_back(std::move(f));
   }
+  for (bool pattern_fit : {false, true}) {
   DetectorConfig cfg;
   cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = pattern_fit;
   std::vector<std::vector<Detection>> base(frames.size());
   {
     Detector d(cfg);
@@ -64,6 +66,7 @@ int main() {
   unsetenv("ORION_DETECTOR_SIMD");
   size_t n = 0;
   for (auto& b : base) n += b.size();
-  std::printf("%zu frames, %zu detections, identical across runs/threads/kernels\n", frames.size(), n);
+  std::printf("pattern_fit=%d: %zu frames, %zu detections, identical across runs/threads/kernels\n", pattern_fit, frames.size(), n);
+  }
   TEST_MAIN_END();
 }

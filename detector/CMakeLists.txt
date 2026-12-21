@@ -142,6 +142,8 @@ if(ORION_DETECTOR_FAST)
     src/fast/quad_fit.cpp
     src/fast/refine_decode.cpp
     src/fast/subpixel.cpp
+    src/fast/pattern_fit.cpp
+    src/fast/dark_quads.cpp
     src/fast/thread_pool.cpp
     src/fast/kernels_scalar.cpp)
   if(_hd_arch STREQUAL "x86" AND NOT ORION_DETECTOR_FORCE_SCALAR)

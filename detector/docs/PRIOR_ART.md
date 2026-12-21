@@ -2,10 +2,12 @@
 
 What we studied, what we took, what we did not take and why. All three are GPL-3.0 (NAPA,
 PhotonVision) or GPL-licensed PhotonVision pull requests (MLTag). **No code was copied,
-translated or linked.** NAPA was read from its README, `docs/how-it-works.md` and its published
-benchmark tables only; it was never built or run, and it is not in this repository. Everything
-listed as "adopted" below is our own design and code, written from the idea, and kept only where
-it passes our accuracy gate.
+translated or linked.** The table below was written from NAPA's README, `docs/how-it-works.md` and
+its published benchmark tables. Since then NAPA 0.6.2 has been built from source and run on our
+frames (`tools/napa_compare`, `docs/FUTURE_STRATEGIES.md`, `DESIGN.md` §11), and its C source was read
+while working on `DetectorConfig::pattern_fit`. That binary is local only: no NAPA source or binary
+is in this repository or shipped. Everything listed as "adopted" below is our own design and code,
+written from the idea, and kept only where it passes our accuracy gate.
 
 Evidence comes from three tools in this directory:
 

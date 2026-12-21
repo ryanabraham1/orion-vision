@@ -110,6 +110,15 @@ struct DetectorConfig {
   /// Experimental fast backend. Reject unlikely open contours before fitting
   /// and share work across adjacent runs and edge samples. Can miss partial tags.
   bool fast_quads = false;
+
+  /// Experimental fast backend, tag36h11 only. Group dark pixels into regions, fit each region's
+  /// outline, and after decoding refit all black/white cell boundaries of the known tag. Finds more
+  /// tags than the default path and gives more accurate corners. Notes:
+  ///  - ignored (default path used) with another family, quad_decimate > 1 or quad_sigma != 0;
+  ///  - replaces fast_quads, refine_edges and subpixel_refine;
+  ///  - candidates come from tag-shaped outlines, so weaker decodes are still reliable:
+  ///    min_decision_margin is scaled by 1/3 (the default 30 keeps margins >= 10).
+  bool pattern_fit = false;
 };
 
 struct Detection {

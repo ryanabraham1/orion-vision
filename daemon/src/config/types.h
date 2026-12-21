@@ -38,6 +38,7 @@ struct DetectorCfg {
   bool refine_edges = true;
   bool subpixel_refine = true;
   bool fast_quads = false;
+  bool pattern_fit = false;
   double decode_sharpening = 0.25;
   int max_hamming = 1;
   double min_decision_margin = 30.0;

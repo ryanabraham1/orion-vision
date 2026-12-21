@@ -319,6 +319,10 @@ type CameraConfig = {
     refineEdges: boolean; subpixelRefine: boolean; decodeSharpening: number;
     fastQuads: boolean;                 // additive, experimental, default false. Saves work on edges and
                                          // rejects unlikely contours early. Partial tags may be missed.
+    patternFit: boolean;                // additive, experimental, default false. New detector for tag36h11: finds
+                                         // more tags and refits the whole tag pattern for the corners. Replaces
+                                         // fastQuads, refineEdges and subpixelRefine; minDecisionMargin counts a
+                                         // third (30 keeps margins >= 10). Ignored if quadDecimate > 1, quadSigma != 0 or another family.
     maxHamming: number; minDecisionMargin: number; minTagSidePx: number;
     minWhiteBlackDiff: number;            // additive, default 25: minimum tag-edge contrast (0-255); higher skips
                                           // noise (faster), 50+ starts to miss faint tags
