@@ -15,7 +15,10 @@ enum class DecodeError { None, PoolExhausted, Corrupt, WrongSize, Unsupported };
 
 class GrayDecoder {
  public:
-  GrayDecoder();
+  /// `jpeg_decoder`: CameraConfig::jpeg_decoder (see make_luma_decoder). The parallel decoder's
+  /// second thread inherits the calling thread's CPU affinity and priority; pass `jpeg_threads`
+  /// = 1 when that affinity is a single CPU.
+  explicit GrayDecoder(const std::string& jpeg_decoder = "turbo", int jpeg_threads = 2);
   /// Decode `f` into a pooled gray buffer. For zero-copy formats sets f.zc_taken (the gray ref
   /// then owns the source buffer). Fills meta width/height/stride/decode_us.
   DecodeError decode(SourceFrame& f, FramePool& pool, FrameRef& out, std::string& err);

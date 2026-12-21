@@ -387,7 +387,7 @@ async function layoutRun(browser: Browser, theme: 'light' | 'dark', width: numbe
     // ---- cameras: every tab
     await go(p, `#/cameras/${enc(CAM)}`, '.cam-edit-video');
     await A('cameras');
-    for (const t of ['Detection', 'Mounting & pose', 'Stats']) {
+    for (const t of ['Detection', 'Speed', 'Mounting & pose', 'Stats']) {
       await page.getByRole('tab', { name: t, exact: true }).click();
       await sleep(200);
       await A(`cameras (${t} tab)`);

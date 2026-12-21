@@ -137,6 +137,10 @@ adopted. Practical levers:
 
 - **Smaller camera JPEGs:** if the camera exposes a compression-quality control, a lower quality
   shortens both USB transfer and decode. Must be checked against detection on real frames.
+- **Two-core JPEG decode:** implemented and on by default (`jpegDecoder: "parallel"`,
+  `docs/PARALLEL_JPEG.md`). Same pixels as libjpeg-turbo; on the host, decode in the daemon went
+  from 3.3 ms to 2.1 ms against a libjpeg-turbo with SIMD, and CI's arm64 runner decodes a typical
+  frame in 1.4 ms instead of 3.6 ms. Not yet measured on the Pi.
 - **Windowed JPEG decode:** decode only the image rows covering the predicted windows. Pairs with
   strategy 1.
 - **Hardware JPEG decode:** the RK3588 has a hardware decoder, but reports conflict on whether

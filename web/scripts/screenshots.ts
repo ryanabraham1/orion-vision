@@ -104,7 +104,7 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
 
     await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1800);
     await shot(page, 'cameras', theme); // the Image tab
-    for (const [t, name] of [['Detection', 'cameras-detection'], ['Mounting & pose', 'cameras-pose'], ['Stats', 'cameras-stats']] as const) {
+    for (const [t, name] of [['Detection', 'cameras-detection'], ['Speed', 'cameras-speed'], ['Mounting & pose', 'cameras-pose'], ['Stats', 'cameras-stats']] as const) {
       await page.getByRole('tab', { name: t, exact: true }).click();
       await shot(page, name, theme);
     }
@@ -139,12 +139,13 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await shot(page, 'cameras-detection-advanced', theme, false);
     await page.getByRole('button', { name: 'Discard' }).click();
     await page.evaluate(() => window.scrollTo(0, 0));
-    // the search mode set to map-trusted: the warning in the description
-    await page.getByRole('radio', { name: /^Map-trusted/ }).click({ force: true });
+    // the Speed tab with map-trusted switched on: the experimental one
+    await page.getByRole('tab', { name: 'Speed', exact: true }).click();
+    await page.getByRole('switch', { name: /^Map-trusted search/ }).click();
     await shot(page, 'cameras-map-trusted', theme, false);
     await page.getByRole('button', { name: 'Discard' }).click();
-    // full scan: no tuning, and the Stats tab says tracking is off
-    await page.getByRole('radio', { name: 'Full scan' }).click({ force: true });
+    // tracking off: the switches that need it are greyed out, and the Stats tab says tracking is off
+    await page.getByRole('switch', { name: 'Tag tracking' }).click();
     await page.getByRole('button', { name: 'Save changes' }).click();
     await page.waitForSelector('.dirty-bar', { state: 'detached' }).catch(() => undefined);
     await sleep(500);
@@ -152,8 +153,8 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.getByRole('tab', { name: 'Stats', exact: true }).click();
     await page.waitForSelector('text=Off — scanning the whole frame.');
     await shot(page, 'cameras-tracking-off-stats', theme, false);
-    await page.getByRole('tab', { name: 'Detection', exact: true }).click();
-    await page.getByRole('radio', { name: 'Map-guided' }).click({ force: true });
+    await page.getByRole('tab', { name: 'Speed', exact: true }).click();
+    await page.getByRole('switch', { name: 'Tag tracking' }).click();
     await page.getByRole('button', { name: 'Save changes' }).click();
     await page.getByRole('tab', { name: 'Stats', exact: true }).click();
     await page.waitForSelector('text=Frames tracked, last second');
@@ -337,8 +338,8 @@ async function run(browser: Browser, theme: 'light' | 'dark') {
     await page.keyboard.press('Escape');
     await visit(page, `#/cameras/${enc}`, '.cam-edit-video', 1500);
     await shot(page, 'phone-cameras', theme);
-    await page.getByRole('tab', { name: 'Detection', exact: true }).click();
-    await page.getByRole('heading', { name: 'Search mode' }).scrollIntoViewIfNeeded();
+    await page.getByRole('tab', { name: 'Speed', exact: true }).click();
+    await page.getByRole('heading', { name: 'Speedups' }).scrollIntoViewIfNeeded();
     await shot(page, 'phone-cameras-tracking', theme, false);
     await page.getByRole('tab', { name: 'Mounting & pose', exact: true }).click();
     await page.getByLabel('Max tag distance (m)').fill('7.5');

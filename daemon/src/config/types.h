@@ -141,6 +141,8 @@ struct CameraConfig {
   std::string last_device_name;
   std::string last_usb_path;
   std::vector<int> cpu_affinity;
+  // parallel (both of the camera's cores, libjpeg-turbo behind it; docs/PARALLEL_JPEG.md) | turbo
+  std::string jpeg_decoder = "parallel";
   DetectorCfg detector;
   PoseCfg pose;
   StreamCfg stream;

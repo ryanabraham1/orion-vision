@@ -51,8 +51,8 @@ describe('tabs', () => {
   });
 
   it('switching camera tabs is not leaving the page: no unsaved-changes prompt', async () => {
-    const { user } = await setup({ hash: `${CAM}?tab=detection` });
-    await user.click(await screen.findByRole('radio', { name: 'Full scan' }));
+    const { user } = await setup({ hash: `${CAM}?tab=speed` });
+    await user.click(await screen.findByRole('switch', { name: 'Tag tracking' }));
     await user.click(screen.getByRole('tab', { name: 'Stats' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument();
@@ -93,7 +93,7 @@ describe('camera header and menu', () => {
 describe('experimental camera speed settings', () => {
   it('saves fast quad detection independently in both directions', async () => {
     const { daemon, user } = await setup({ hash: `${CAM}?tab=speed` });
-    const toggle = () => screen.findByRole('switch', { name: 'Fast quad detection' });
+    const toggle = () => screen.findByRole('switch', { name: /^Fast quad detection/ });
     expect(await toggle()).not.toBeChecked();
     for (const enabled of [true, false]) {
       await user.click(await toggle());
@@ -107,8 +107,8 @@ describe('experimental camera speed settings', () => {
     await setup({ hash: `${CAM}?tab=speed`, before: (d) => {
       delete d.cams.find((c) => c.id === FRONT)!.config.detector.fastQuads;
     } });
-    expect(await screen.findByText(/Update oriond to enable fast quad detection/)).toBeInTheDocument();
-    expect(screen.queryByRole('switch', { name: 'Fast quad detection' })).not.toBeInTheDocument();
+    expect(await screen.findByText('Speedups')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /^Fast quad detection/ })).not.toBeInTheDocument();
   });
 });
 

@@ -126,6 +126,7 @@ void CameraPipeline::configure(const CameraConfig& cfg, std::shared_ptr<const Fi
                                             cfg.robot_to_camera.roll_deg, cfg.robot_to_camera.pitch_deg,
                                             cfg.robot_to_camera.yaw_deg);
     restart = first || cfg.source != cfg_.source || !(cfg.mode == cfg_.mode) || cfg.enabled != cfg_.enabled ||
+              cfg.jpeg_decoder != cfg_.jpeg_decoder ||
               (synthetic && (!same_pose(new_r2c, r2c_) || layout != layout_));
     for (const auto& [k, v] : cfg.controls) {
       auto it = cfg_.controls.find(k);
@@ -442,7 +443,9 @@ void CameraPipeline::capture_loop() {
   bool fifo = try_set_fifo(60);
   log::debug("camera {}: capture thread fifo={}", id_, fifo);
 
-  GrayDecoder decoder;
+  // Made after pinning: the parallel JPEG decoder's second thread inherits this thread's CPUs
+  // and priority. With a single CPU for this camera it stays on this thread.
+  GrayDecoder decoder(c0.jpeg_decoder, plan.pipeline.size() == 1 ? 1 : 2);
   {
     std::lock_guard lk(st_mu_);
     decoder_name_ = decoder.jpeg_backend();
