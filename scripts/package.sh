@@ -34,7 +34,8 @@ if [ "${ORION_BUNDLE_RKNN_RUNTIME:-1}" != 0 ]; then
     { echo "package: Rockchip's runtime or its licence text is missing (ORION_BUNDLE_RKNN_RUNTIME=0 builds without)" >&2; exit 1; }
 fi
 [ -d tools ] && { mkdir -p "$STAGE/share"; cp -r tools "$STAGE/share/tools"; }
-cp packaging/install.sh packaging/orion.service packaging/fetch-rknn-runtime.sh "$STAGE/"
+cp packaging/install.sh packaging/orion.service packaging/fetch-rknn-runtime.sh packaging/orion-update \
+  packaging/image/files/usr/local/sbin/orion-set-ip "$STAGE/"
 cp LICENSE "$STAGE/"
 mkdir -p "$STAGE/share/licenses"
 for d in detector daemon calib npu; do [ -f "$d/THIRD_PARTY.md" ] && cp "$d/THIRD_PARTY.md" "$STAGE/share/licenses/THIRD_PARTY-$d.md"; done

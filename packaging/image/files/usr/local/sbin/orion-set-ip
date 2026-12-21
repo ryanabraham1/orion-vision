@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # orion-set-ip: set the Ethernet address of this Orion Vision coprocessor.
 #
-#   sudo orion-set-ip 1234        static 10.12.34.11/24, gateway 10.12.34.1 (FRC convention)
+#   sudo orion-set-ip 1234        static 10.12.34.11/24, gateway 10.12.34.4 (FRC convention)
+#   sudo orion-set-ip 1234 --host 12   static 10.12.34.12: every coprocessor needs its own (6..19)
 #   sudo orion-set-ip dhcp        DHCP (the image default)
 #   orion-set-ip show             print the current setting
+#   orion-set-ip current          one line for programs: "dhcp", "<team> <host>" or "custom"
 #
 # Options: --dry-run (print the config, change nothing), --no-apply (write the file,
 # do not run `netplan apply`), --match PATTERN (interface name pattern, default "e*").
@@ -17,8 +19,9 @@ MATCH="e*"
 DRY=0
 APPLY=1
 MODE=""
+HOST=11
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,7 +29,8 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --no-apply) APPLY=0 ;;
     --match) shift; MATCH="${1:?--match needs a value}" ;;
-    show|dhcp) MODE="$1" ;;
+    --host) shift; HOST="${1:?--host needs a value}" ;;
+    show|dhcp|current) MODE="$1" ;;
     *[!0-9]*|"") echo "orion-set-ip: unknown argument '$1'" >&2; usage 2 ;;
     *) MODE="team:$1" ;;
   esac
@@ -37,6 +41,17 @@ done
 if [ "$MODE" = show ]; then
   if [ -f "$NETPLAN_FILE" ]; then cat "$NETPLAN_FILE"; else echo "(no $NETPLAN_FILE; using the base image's network config)"; fi
   command -v ip >/dev/null && ip -br -4 addr show 2>/dev/null || true
+  exit 0
+fi
+
+if [ "$MODE" = current ]; then
+  if [ ! -f "$NETPLAN_FILE" ]; then echo custom
+  elif grep -Eq '^ *dhcp4: true' "$NETPLAN_FILE"; then echo dhcp
+  else
+    a="$(grep -Eo 'addresses: \[ 10\.[0-9]+\.[0-9]+\.[0-9]+/24 \]' "$NETPLAN_FILE" | grep -Eo '10\.[0-9.]+' || true)"
+    IFS=. read -r _ te am host <<< "$a"
+    if [ -n "${host:-}" ] && [ "$am" -lt 100 ]; then echo "$((te * 100 + am)) $host"; else echo custom; fi
+  fi
   exit 0
 fi
 
@@ -76,8 +91,14 @@ if [ "$MODE" != dhcp ]; then
   if [ "$TEAM" -lt 1 ] || [ "$TEAM" -gt 25599 ]; then
     echo "orion-set-ip: team number must be 1..25599" >&2; exit 2
   fi
+  # .6 to .19 are free for devices on a robot; .1 to .5 and .20 up are the radio, the robot
+  # controller, the field and DHCP.
+  case "$HOST" in *[!0-9]*|"") HOST=0 ;; esac
+  if [ "$((10#$HOST))" -lt 6 ] || [ "$((10#$HOST))" -gt 19 ]; then
+    echo "orion-set-ip: --host must be 6..19" >&2; exit 2
+  fi
   TE=$((10#$TEAM / 100)); AM=$((10#$TEAM % 100))
-  ADDR="10.$TE.$AM.11"; GW="10.$TE.$AM.1"
+  ADDR="10.$TE.$AM.$((10#$HOST))"; GW="10.$TE.$AM.4"
 fi
 
 if [ "$DRY" = 1 ]; then render; exit 0; fi
