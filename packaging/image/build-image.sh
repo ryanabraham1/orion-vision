@@ -14,7 +14,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOARD=""; TAG=""; TARBALL=""; WORK="$PWD/build/image-work"; OUT="$PWD/build/image-out"
 CACHE="${ORION_IMAGE_CACHE:-$HOME/.cache/orion-image}"; GIT_SHA="$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)"
-GROW_MB=192; HEADROOM_MB=256; XZ_LEVEL=6; RKNN_FLAG=""
+# GROW_MB must hold everything customize.sh adds, with its downloads and apt lists still on the disk:
+# ffmpeg and its libraries are 400 MB installed plus 120 MB of packages.
+GROW_MB=640; HEADROOM_MB=256; XZ_LEVEL=6; RKNN_FLAG=""
 MAX_ASSET=$((2 * 1024 * 1024 * 1024 - 1))     # GitHub release assets must be smaller than 2 GiB
 
 while [ $# -gt 0 ]; do

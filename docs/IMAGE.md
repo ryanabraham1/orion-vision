@@ -20,7 +20,7 @@ PhotonVision images: flash it, put the card in the Pi, power on, open the dashbo
    - Windows PowerShell: `Get-FileHash .\orion-vision-<version>-<board>.img.xz` and compare it with the
      text in the `.sha256` file.
 3. **Flash** the `.img.xz` to an SD card (use a card of **8 GB or more**; the image itself is about
-   2 GB and grows to fill the card on first boot). You do not need to unpack it first:
+   2.6 GB and grows to fill the card on first boot). You do not need to unpack it first:
    - **balenaEtcher**: *Flash from file*, pick the `.img.xz`, pick the card, *Flash*.
    - **Raspberry Pi Imager**: *Choose OS* -> *Use custom*, pick the `.img.xz`, choose the card, write.
      (Skip its "OS customisation" prompts; they are for Raspberry Pi OS and do nothing on this image.)
@@ -245,8 +245,9 @@ long boot takes, that the CPU governor sticks, and how the card holds up to powe
 
 One honest limit of the build: ext4 cannot be shrunk below its own estimated minimum without moving data, and
 for these base images that minimum is the whole filesystem, so the "shrink to minimum" step in the build is
-effectively a no-op. The image is the base image plus 192 MiB (about 2.0 GiB raw, about 330 MB compressed);
-about 440 MiB is free inside it before first-boot expansion.
+effectively a no-op. The image is the base image plus 640 MiB (about 2.4 GiB raw, about 460 MB compressed);
+about 470 MiB is free inside it before first-boot expansion. The build needs that room: `ffmpeg` and its
+libraries take about 400 MB, and the packages are downloaded into the image before they are installed.
 
 ## Building images yourself
 
