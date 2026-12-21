@@ -33,7 +33,7 @@ int main() {
   Detector det(cfg);
   Tally bin[2];  // smear of 0.7 .. 1.1 and 1.1 .. 1.5 cells
   int wrong = 0;
-  for (uint64_t seed = 1; seed <= 4; ++seed) {
+  for (uint64_t seed = 1; seed <= 8; ++seed) {
     synth::SequenceSpec spec;
     spec.motion = "mixed";
     spec.seed = 4200 + seed;

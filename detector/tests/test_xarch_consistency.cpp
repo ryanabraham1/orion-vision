@@ -24,6 +24,7 @@
 
 #include "check.h"
 #include "dataset.h"
+#include "sequence.h"
 
 using namespace orion;
 
@@ -84,6 +85,20 @@ struct Golden {
 // (i / 11) % 4 (see generate_dataset_frame).
 const Golden kGolden[] = {
 #include "xarch_golden.inc"
+};
+
+// Frames of a moving camera with tags smeared by 1.0 to 1.5 cells, which the dataset has none of:
+// they exercise the smeared fit of pattern_fit.
+struct SmearedGolden {
+  uint64_t seed;
+  int frame;
+  uint64_t pixels, pattern;
+};
+const SmearedGolden kSmeared[] = {
+    {4202, 21, 0x7126b83f1eb623e6ull, 0x048cbc96d340ec25ull},
+    {4202, 22, 0x262b77c00bbddeb6ull, 0x158ada8ee7e5c1bdull},
+    {4208, 9, 0x83385d91cf89ad78ull, 0x923af98b850e42deull},
+    {4209, 18, 0xd0eb329ba31f2fe3ull, 0xecc640c427682dfbull},
 };
 
 std::vector<int> frame_indices() {
@@ -158,6 +173,25 @@ int main(int argc, char** argv) {
               idx, synth::scenario_name(fr.meta.scenario), dp.size());
     CHECK_MSG(hrc == g->ref_cov, "frame %d (%s): REFERENCE backend corner covariances differ from x86-64", idx,
               synth::scenario_name(fr.meta.scenario));
+  }
+  for (const SmearedGolden& g : kSmeared) {
+    synth::SequenceSpec spec;
+    spec.motion = "mixed";
+    spec.seed = g.seed;
+    spec.width = 1280, spec.height = 800;
+    spec.frames = 24;
+    synth::Gray8 img;
+    synth::SequenceRenderer(spec).render(g.frame, img, nullptr);
+    pattern.detect(img.view(), dp);
+    const uint64_t hp = hash_pixels(img), hpf = hash_dets(dp) ^ 3 * hash_cov(dp);
+    if (print) {
+      std::printf("    {%d, %d, 0x%016llxull, 0x%016llxull},  // smeared, pattern %zu\n", static_cast<int>(g.seed), g.frame,
+                  static_cast<unsigned long long>(hp), static_cast<unsigned long long>(hpf), dp.size());
+      continue;
+    }
+    CHECK_MSG(hp == g.pixels, "smeared frame %d of %d: rendered pixels differ from x86-64", g.frame, static_cast<int>(g.seed));
+    CHECK_MSG(hpf == g.pattern, "smeared frame %d of %d: pattern_fit detections or covariances differ from x86-64 (%zu detections)",
+              g.frame, static_cast<int>(g.seed), dp.size());
   }
   if (!print)
     std::printf("xarch consistency: %d frames checked, %d skipped (no JPEG support), combined hash %016llx\n", checked,

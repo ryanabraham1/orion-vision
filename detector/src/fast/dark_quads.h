@@ -29,6 +29,7 @@ class DarkQuads {
   struct Frame {
     int contrast = 0;      // smallest tile contrast treated as an edge
     bool smeared = false;  // camera motion (or defocus) blurs the whole frame by about 3 px or more
+    bool grey_borders = false;  // the same on more evidence, as adapting the threshold costs tags if wrong
   };
   /// Properties of the full frame, which window runs share: `min_contrast` raised by the sensor
   /// noise, and whether even the sharpest edges are soft.

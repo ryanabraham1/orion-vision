@@ -254,7 +254,7 @@ void DarkQuads::label_strip(const Img& im, const Kernels& k, int s, Scratch& ws)
       tile_row(t + 1);
       k.dilate3(ws.mn[0].data(), ws.mn[1].data(), ws.mn[2].data(), wide, ws.dmn.data(), false);
       k.dilate3(ws.mx[0].data(), ws.mx[1].data(), ws.mx[2].data(), wide, ws.dmx.data(), true);
-      expand_threshold(ws.dmn.data() + left, ws.dmx.data() + left, n, frame_.contrast, frame_.smeared ? 5 : 4, ws.thr.data(), ws.valid.data());
+      expand_threshold(ws.dmn.data() + left, ws.dmx.data() + left, n, frame_.contrast, frame_.grey_borders ? 5 : 4, ws.thr.data(), ws.valid.data());
     }
     k.classify(im.buf + static_cast<ptrdiff_t>(y) * im.stride + win_.x0, ws.thr.data(), ws.valid.data(), width,
                ws.wbits.data(), ws.bbits.data());
@@ -602,7 +602,9 @@ DarkQuads::Frame DarkQuads::inspect(const Img& im, int min_contrast) {
         strong++;
         sharp += kBins * steepest >= 15 * (hi - lo);
       }
-    f.smeared |= strong >= 20 && sharp * 10 < strong;
+    if (sharp * 5 >= strong) continue;
+    f.smeared |= strong >= 12;
+    f.grey_borders |= strong >= 20;
   }
   return f;
 }

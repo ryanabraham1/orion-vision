@@ -575,10 +575,11 @@ unchanged columns). With another family, `quad_decimate` > 1 or `quad_sigma` ≠
 
 5. **Smeared frames** (`blur_fit.cpp`). Under camera motion neighbouring cells run together; above
    about one cell of travel the border itself turns grey. A full frame is classified once
-   (`DarkQuads::inspect`): it is smeared when, along either axis, fewer than 10 % of its strong
+   (`DarkQuads::inspect`): it is smeared when, along either axis, fewer than 20 % of its strong
    edges make 15/32 of their height within one pixel (sharp frames: 50 % or more). Every other frame
    takes none of the code below, so its result and cost are unchanged. In a smeared frame:
-   - the dark threshold is at 5/8 of the local contrast instead of 1/2, which keeps grey borders;
+   - the dark threshold is at 5/8 of the local contrast instead of 1/2, which keeps grey borders.
+     This asks for 20 strong edges instead of 12: applied to a sharp, noisy frame it loses tags;
    - a code that does not read is un-mixed along one tag axis (a tridiagonal system per row or
      column) and read again. The result counts only if the tag drawn from it matches the image;
    - the decoded tag is drawn with a motion vector and a Gaussian spread, and homography, motion,
@@ -608,28 +609,57 @@ precise. Smeared tags carry the extra term of step 5.
 |---|---|---|---|
 | upstream | 48.85 % | | |
 | default path | 48.86 % | 84 of 16256 | 16 |
-| pattern fit | 57.60 % | 23 of 19164 | 3 |
+| pattern fit | 57.71 % | 21 of 19200 | 4 |
 
-The gate passes against upstream in every bucket; RMSE on tags both found is 0.201 px vs 0.595 px.
+The gate passes against upstream in every bucket; RMSE on tags both found is 0.186 px vs 0.591 px.
 
 **Against NAPA 0.6.2** (`min_tag_px=16`, built from source and run through
 `tools/napa_compare`). Two 1000-frame sets kept out of all tuning, 8253 tags; Orion at the daemon's
 defaults (`max_hamming` 1, margin 30, contrast 25):
 
-| | tags found | RMSE on tags both found | false / wrong id |
+| | tags found | RMSE on tags both found (NAPA / pattern fit, per set) | false / wrong id |
 |---|---|---|---|
-| pattern fit | 4786 | 0.19 px | 0 / 0 |
-| NAPA, `max_hamming` 1 | 4591 | 0.97 / 0.47 px | 0 / 0 |
-| NAPA, its default 3 | 4669 | 1.05 / 0.55 px | 0 / 0 |
+| pattern fit | 4776 | | 0 / 0 |
+| NAPA, `max_hamming` 1 | 4591 | 0.44, 0.38 / 0.14, 0.15 px | 0 / 0 |
+| NAPA, its default 3 | 4669 | 0.53, 0.44 / 0.14, 0.15 px | 0 / 0 |
 
-Mean ms per full 1600x1304 frame (Ryzen 9 PRO 8945HS, 100 frames x 3 passes, interleaved, median of
-three runs):
+Simulated robot drives (`SequenceRenderer` scenes with motion, 3600 frames of 1280x800, 16772 clear
+tags of 8 px and up; seeds not used for tuning). Positions come from the daemon's pose solver:
+
+| | tags found | frames with a pose | pose jumps > 10 cm / > 30 cm | false / wrong id |
+|---|---|---|---|---|
+| pattern fit | 86.0 % | 3131 | 13 / 0 | 0 / 0 |
+| default path | 72.7 % | 2773 | 30 / 5 | 0 / 0 |
+| NAPA, its default 3 | 83.2 % | 3118 | 35 / 2 | 0 / 0 |
+
+By smear, over the scenes with fast motion (corner RMS on tags all three found):
+
+| smear, cells | found: pattern / default / NAPA | corner RMS, px |
+|---|---|---|
+| 0.5-1 | 100 / 100 / 100 % | 0.10 / 0.22 / 0.25 |
+| 1-1.25 | 99.6 / 96.9 / 99.8 % | 0.13 / 0.41 / 0.30 |
+| 1.25-1.5 | 99.5 / 74.7 / 95.1 % | 0.13 / 0.58 / 0.30 |
+| 1.5-2 | 59.0 / 11.5 / 40.3 % | 0.15 / 1.19 / 0.66 |
+
+Above 2 cells none of them reads a tag.
+
+Mean ms per full frame (Ryzen 9 PRO 8945HS, interleaved, median of repeated runs). The first four
+scenes are 1600x1304 with NAPA at `max_hamming` 1, the others drives with NAPA at 3:
 
 | scene | pattern 1T | NAPA 1T | default 1T | pattern 2T | NAPA 2T | default 2T |
 |---|---|---|---|---|---|---|
-| typical | 0.74 | 0.93 | 2.94 | 0.41 | 0.70 | 1.78 |
-| clutter | 1.77 | 1.90 | 10.86 | 1.08 | 1.65 | 6.52 |
-| far | 0.72 | 0.97 | 2.51 | 0.39 | 0.88 | 1.54 |
-| noisy | 0.68 | 0.90 | 2.58 | 0.43 | 0.83 | 1.69 |
+| typical | 0.80 | 0.86 | 2.76 | 0.54 | 0.66 | 1.61 |
+| clutter | 1.77 | 1.79 | 9.89 | 1.05 | 1.40 | 5.33 |
+| far | 0.76 | 0.90 | 2.37 | 0.51 | 0.70 | 1.36 |
+| noisy | 0.75 | 0.86 | 2.47 | 0.51 | 0.67 | 1.43 |
+| drive: still | 0.55 | 0.60 | | 0.34 | 0.47 | |
+| drive: fast | 0.62 | 0.53 | | 0.42 | 0.48 | |
+| drive: spin | 0.62 | 0.53 | | 0.42 | 0.48 | |
+| drive: bumps | 0.83 | 0.61 | | 0.54 | 0.55 | |
+| drive: dark | 0.64 | 0.55 | | 0.40 | 0.45 | |
+
+**Where NAPA is faster:** on one thread when tags are smeared or the frame is dark (above), and under
+extreme sensor noise. The noise frames of one blind set take 2.7 ms on average and 8.4 ms at the 98th
+percentile on one thread; NAPA takes 1.8 and 2.9, the default path 99 and 118.
 
 **Not measured:** real camera footage and Orange Pi (A76) timing. All images above are synthetic.
