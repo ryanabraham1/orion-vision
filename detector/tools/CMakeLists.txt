@@ -42,6 +42,11 @@ if(NOT CMAKE_CROSSCOMPILING)
            --no-b --cov-check 1.2,3.5 --cov-min-n 150 --misses 0)
   set_tests_properties(corner_cov_consistency corner_cov_consistency_800 corner_cov_consistency_640
                        PROPERTIES LABELS "unit" TIMEOUT 1200)
+  # The opt-in fast_quads path must keep the default path's recall and corner error in every bucket
+  # (tilt, size, occlusion, ...).
+  add_test(NAME fast_quads_accuracy COMMAND orion-eval --generate 200 --seed 31337 --jobs 2 --gate
+           --a backend=fast --a fast_quads=1 --b backend=fast --b fast_quads=0)
+  set_tests_properties(fast_quads_accuracy PROPERTIES LABELS "unit" TIMEOUT 1200)
 endif()
 
 add_executable(orion-bench bench/bench_main.cpp)

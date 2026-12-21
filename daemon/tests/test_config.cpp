@@ -29,6 +29,8 @@ TEST_CASE("config: defaults, round trip, persistence") {
     CHECK(s.settings().field_layout == "2026-rebuilt-welded");
     CHECK(s.cameras().empty());
     CameraConfig c;
+    CHECK_FALSE(c.detector.fast_quads);
+    c.detector.fast_quads = true;
     c.nickname = "front";
     c.source = "synthetic:field";
     c.controls["exposure_time_absolute"] = 1500;
@@ -43,6 +45,7 @@ TEST_CASE("config: defaults, round trip, persistence") {
   CHECK(s2.load_warning().empty());
   auto c = s2.camera("cam0");
   REQUIRE(c);
+  CHECK(c->detector.fast_quads);
   CHECK(c->nickname == "front");
   CHECK(c->controls["exposure_time_absolute"] == 1500);
   CHECK(c->robot_to_camera.pitch_deg == -15);

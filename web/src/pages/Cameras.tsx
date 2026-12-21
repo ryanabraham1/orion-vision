@@ -587,6 +587,19 @@ function SpeedupsCard({ draft, set }: { draft: CameraConfig; set: SetField }) {
           )}
         </>
       )}
+      {draft.detector.fastQuads !== undefined && (
+        <RowSwitch
+          label={
+            <>
+              {T.fastQuads.label} <span className="row-tag">Experimental</span>
+            </>
+          }
+          checked={draft.detector.fastQuads}
+          onChange={(v) => set(['detector', 'fastQuads'], v)}
+          hint={T.fastQuads.hint}
+          more={T.fastQuads.more}
+        />
+      )}
       {draft.jpegDecoder !== undefined && <RowSwitch label={T.jpegDecoder.label} checked={draft.jpegDecoder === 'parallel'} onChange={(v) => set(['jpegDecoder'], v ? 'parallel' : 'turbo')} hint={T.jpegDecoder.hint} more={T.jpegDecoder.more} />}
     </Card>
   );

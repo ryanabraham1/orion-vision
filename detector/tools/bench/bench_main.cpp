@@ -65,7 +65,7 @@ void usage() {
       "  --warmup N           untimed calls first (default 20)\n"
       "  --pin 4,5            pin the calling thread to the first CPU and the pool to all listed\n"
       "                       (Orange Pi 5: A76 cores are 4-7)\n"
-      "  --set key=value      detector option (threads, decimate, subpixel, refine, ...)\n"
+      "  --set key=value      detector option (threads, decimate, subpixel, fast_quads, ...)\n"
       "  --no-compare         skip the reference-backend comparison\n"
       "  --json FILE          also write results as JSON\n"
       "  --export DIR         write the --distinct rendered frames to DIR as NNNNN.pgm + NNNNN.txt\n"
@@ -407,8 +407,8 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "bad --set %s\n", s.c_str());
       return 2;
     }
-  std::printf("config: quad_decimate=%.2f refine_edges=%d subpixel_refine=%d max_hamming=%d min_margin=%.0f\n",
-              cfg.quad_decimate, cfg.refine_edges, cfg.subpixel_refine, cfg.max_hamming, cfg.min_decision_margin);
+  std::printf("config: quad_decimate=%.2f refine_edges=%d subpixel_refine=%d fast_quads=%d max_hamming=%d min_margin=%.0f\n",
+              cfg.quad_decimate, cfg.refine_edges, cfg.subpixel_refine, cfg.fast_quads, cfg.max_hamming, cfg.min_decision_margin);
 
   RunResult main_run = run_backend(o, cfg, frames);
   print_run(main_run, cfg.threads);

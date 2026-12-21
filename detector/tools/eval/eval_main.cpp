@@ -51,7 +51,7 @@ void usage(const char* argv0) {
                "usage: %s (--dataset DIR | --generate N) [--seed S] [--jobs J] [--limit N] [--gate]\n"
                "          [--a key=val]... [--b key=val]... [--json FILE] [--only PREFIX] [--misses N]\n"
                "  A defaults to backend=fast, B to backend=reference. Keys: backend threads decimate\n"
-               "  sigma refine subpixel sharpening max_hamming min_margin min_side min_wb_diff\n"
+               "  sigma refine subpixel fast_quads sharpening max_hamming min_margin min_side min_wb_diff\n"
                "  min_cluster max_nmaxima critical_angle max_mse family\n"
                "  Corner covariance: --cov (consistency table), --cov-check LO,HI (fail unless the mean\n"
                "  squared Mahalanobis corner error of A over all corners is in [LO, HI]), --cov-raw\n"

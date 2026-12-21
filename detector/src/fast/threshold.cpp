@@ -170,7 +170,7 @@ void union_rows(SegState& seg, int y) {
 }
 
 void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff, int y0, int y1, SegState& seg,
-                               ThreshScratch& ts) {
+                               ThreshScratch& ts, bool fast_quads) {
   const int w = im.w, h = im.h;
   const int tw = w / 4, th = h / 4;
   int slot_ty[3] = {-1, -1, -1};
@@ -234,16 +234,39 @@ void threshold_and_label_strip(const Img& im, const Kernels& k, int min_wb_diff,
       }
     }
 
-    // Runs of both classes, merged in x order.
-    const int nw = extract_runs(wb, seg.words, w, ts.wr.data(), 0x8000);
-    const int nb = extract_runs(bb, seg.words, w, ts.br.data(), 0);
     Run* out = seg.runs.data() + static_cast<size_t>(y) * w;
-    const Run* W = ts.wr.data();
-    const Run* B = ts.br.data();
-    int i = 0, j = 0, n = 0;
-    while (i < nw && j < nb) out[n++] = (W[i].x0() < B[j].x0()) ? W[i++] : B[j++];
-    while (i < nw) out[n++] = W[i++];
-    while (j < nb) out[n++] = B[j++];
+    int n = 0;
+    if (fast_quads) {
+      // Both classes share transition positions. Close the previous run
+      // and open the next in a single pass, skipping invalid gaps.
+      uint64_t wc = 0, bc = 0;
+      for (int i = 0; i < seg.words; ++i) {
+        const uint64_t white = wb[i], black = bb[i];
+        const uint64_t prev_w = (white << 1) | wc, prev_b = (black << 1) | bc;
+        uint64_t changes = (white ^ prev_w) | (black ^ prev_b);
+        wc = white >> 63;
+        bc = black >> 63;
+        while (changes) {
+          const int bit = __builtin_ctzll(changes);
+          const int x = 64 * i + bit;
+          if (((prev_w | prev_b) >> bit) & 1) out[n - 1].x1 = static_cast<uint16_t>(x);
+          if (((white | black) >> bit) & 1)
+            out[n++].x0c = static_cast<uint16_t>(x | (((white >> bit) & 1) << 15));
+          changes &= changes - 1;
+        }
+      }
+      if (wc | bc) out[n - 1].x1 = static_cast<uint16_t>(w);
+    } else {
+      // Runs of both classes, merged in x order.
+      const int nw = extract_runs(wb, seg.words, w, ts.wr.data(), 0x8000);
+      const int nb = extract_runs(bb, seg.words, w, ts.br.data(), 0);
+      const Run* W = ts.wr.data();
+      const Run* B = ts.br.data();
+      int i = 0, j = 0;
+      while (i < nw && j < nb) out[n++] = (W[i].x0() < B[j].x0()) ? W[i++] : B[j++];
+      while (i < nw) out[n++] = W[i++];
+      while (j < nb) out[n++] = B[j++];
+    }
     // Columns 0 and w-1 become single-pixel runs (upstream border connectivity, see union_rows).
     // Splitting a run longer than one pixel never exceeds the w-entry row capacity.
     if (n > 0 && out[n - 1].x1 == w && out[n - 1].x0() < w - 1) {

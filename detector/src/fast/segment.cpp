@@ -80,6 +80,7 @@ uint32_t PairMap::find_or_insert(uint64_t key, uint32_t next, bool& inserted) {
 
 namespace {
 
+template <bool Spans>
 struct Emitter {
   PairMap& map;
   StripPoints& out;
@@ -106,24 +107,32 @@ struct Emitter {
   // Append `n` points (x = x0 + 2k, k < n) with constant y and gradient.
   __attribute__((always_inline)) void emit(uint32_t c, int hx0, int hy, int n, int gx, int gy) {
     if (n <= 0) return;
-    if (out.pts.size() + n > max_points) {
+    if (out.point_count + n > max_points) {
       overflow = true;
       return;
     }
-    EPt* p = out.pts.grow(static_cast<size_t>(n));
-    for (int k = 0; k < n; ++k) p[k] = EPt{c, Pt{static_cast<uint16_t>(hx0 + 2 * k), static_cast<uint16_t>(hy),
-                                                 static_cast<int8_t>(gx), static_cast<int8_t>(gy)}};
+    if constexpr (Spans) {
+      // Defer expansion until the global cluster has passed the size filters.
+      out.pts.push(EPt{c, Pt{static_cast<uint16_t>(hx0), static_cast<uint16_t>(hy),
+                             static_cast<int8_t>(gx), static_cast<int8_t>(gy)}, static_cast<uint16_t>(n)});
+    } else {
+      EPt* p = out.pts.grow(static_cast<size_t>(n));
+      for (int k = 0; k < n; ++k) p[k] = EPt{c, Pt{static_cast<uint16_t>(hx0 + 2 * k), static_cast<uint16_t>(hy),
+                                                   static_cast<int8_t>(gx), static_cast<int8_t>(gy)}, 1};
+    }
+    out.point_count += n;
     out.counts[c] += static_cast<uint32_t>(n);
   }
 };
 
 }  // namespace
 
-bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, StripPoints& out, size_t max_points) {
+template <bool Spans>
+static bool emit_strip(const SegState& seg, int y0, int y1, PairMap& map, StripPoints& out, size_t max_points) {
   const int w = seg.w, h = seg.h;
   map.reset();
   out.clear();
-  Emitter em{map, out, max_points};
+  Emitter<Spans> em{map, out, max_points};
   const uint32_t* size = seg.size.data();
   const uint32_t* root = seg.root.data();
   constexpr uint32_t kBig = 25;  // upstream: components of < 25 pixels produce no boundary points
@@ -203,6 +212,12 @@ bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, St
     }
   }
   return !em.overflow;
+}
+
+bool boundary_points_strip(const SegState& seg, int y0, int y1, PairMap& map, StripPoints& out,
+                           size_t max_points, bool fast_quads) {
+  return fast_quads ? emit_strip<true>(seg, y0, y1, map, out, max_points)
+                    : emit_strip<false>(seg, y0, y1, map, out, max_points);
 }
 
 }  // namespace orion::detail::fast

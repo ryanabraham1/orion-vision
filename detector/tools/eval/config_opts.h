@@ -21,6 +21,7 @@ inline bool apply_one_opt(DetectorConfig& c, const std::string& kv) {
   else if (k == "decimate") c.quad_decimate = static_cast<float>(d);
   else if (k == "sigma") c.quad_sigma = static_cast<float>(d);
   else if (k == "refine") c.refine_edges = d != 0;
+  else if (k == "fast_quads") c.fast_quads = d != 0;
   else if (k == "subpixel") c.subpixel_refine = d != 0;
   else if (k == "sharpening") c.decode_sharpening = static_cast<float>(d);
   else if (k == "max_hamming") c.max_hamming = static_cast<int>(d);
