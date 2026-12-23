@@ -24,7 +24,7 @@ done
 . "$META"
 IMG="$(realpath "$IMG")"; TARBALL="$(realpath "$TARBALL")"
 W="$(mktemp -d)"; R="$W/root"; mkdir -p "$R" "$W/rel"
-LOOP=""; LOOP2=""; PORT=15800; OPID=""
+LOOP=""; PORT=15800; OPID=""
 tar -xzf "$TARBALL" -C "$W/rel"; REL="$(dirname "$(find "$W/rel" -maxdepth 2 -name install.sh | head -1)")"
 EXPECT_VER="$(tr -d '[:space:]' < "$REL/VERSION")"; EXPECT_VER="${EXPECT_VER#v}"
 
@@ -32,7 +32,7 @@ cleanup() {
   set +e
   [ -n "$OPID" ] && kill "$OPID" 2>/dev/null
   mountpoint -q "$W/card" && { for i in 1 2 3 4 5; do umount -R "$W/card" 2>/dev/null && break; sleep 1; done; umount -Rl "$W/card" 2>/dev/null; }
-  [ -n "$LOOP2" ] && losetup -d "$LOOP2"
+  LOOP2="$(cat "$W/loop2" 2>/dev/null)"; [ -n "$LOOP2" ] && losetup -d "$LOOP2"   # from a file: `check` runs in a subshell
   mountpoint -q "$R" && { for i in 1 2 3 4 5; do umount -R "$R" 2>/dev/null && break; sleep 1; done; umount -Rl "$R" 2>/dev/null; }
   [ -n "$LOOP" ] && losetup -d "$LOOP"
   rm -rf "$W"
@@ -252,7 +252,7 @@ c_expand() {
   local card="$W/card.img" C="$W/card" cap=$((16 * 1024 * 1024 * 1024)) i
   mkdir -p "$C"
   cp --sparse=always "$IMG" "$card" && truncate -s "$cap" "$card" || return 1
-  LOOP2="$(losetup -P -f --show "$card")"; udevadm settle 2>/dev/null; [ -b "${LOOP2}p1" ] || { sleep 1; partprobe "$LOOP2" 2>/dev/null; }
+  LOOP2="$(losetup -P -f --show "$card")"; echo "$LOOP2" > "$W/loop2"; udevadm settle 2>/dev/null; [ -b "${LOOP2}p1" ] || { sleep 1; partprobe "$LOOP2" 2>/dev/null; }
   mount "${LOOP2}p1" "$C" || return 1
   mount -t proc proc "$C/proc"; mount --rbind /sys "$C/sys"; mount --make-rslave "$C/sys"
   mount --rbind /dev "$C/dev"; mount --make-rslave "$C/dev"; mount -t tmpfs tmpfs "$C/run"; mount -t tmpfs tmpfs "$C/tmp"
