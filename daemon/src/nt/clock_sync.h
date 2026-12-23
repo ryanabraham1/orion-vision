@@ -56,6 +56,9 @@ class ClockSync {
   bool have_epoch_ = false;
   int64_t udp_acquired_at_ = 0, nt_acquired_at_ = 0;
   int64_t last_udp_rx_ = 0;
+  int64_t nt_connected_at_ = 0;
+  /// The UDP estimate is of the server connected now: a ping sent since then was answered.
+  bool udp_current_ = true;
   mutable int64_t last_offset_ = 0;
 };
 

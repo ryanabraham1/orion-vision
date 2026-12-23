@@ -243,6 +243,7 @@ void CameraPipeline::clear_warning(const std::string& key) {
 }
 
 void CameraPipeline::rebuild_params() {
+  std::lock_guard rebuild(rebuild_mu_);
   auto p = std::make_shared<Params>();
   {
     std::lock_guard lk(cfg_mu_);
@@ -1128,6 +1129,7 @@ void CameraPipeline::process_loop() {
           batch.add_bool(P->topics.connected, ts_server, true);
           last_connected_pub = true;
           last_conn_pub = now_pub;
+          last_rec_file = "\x01";   // with it: a robot program that restarts gets both again
         }
       }
     }

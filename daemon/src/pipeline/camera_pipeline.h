@@ -254,6 +254,7 @@ class CameraPipeline {
   int kick_step_ = 0;
   int64_t kick_at_ = 0;
 
+  std::mutex rebuild_mu_;   // held for all of rebuild_params(): the last one to finish has the newest settings
   mutable std::mutex params_mu_;   // libc++ has no std::atomic<std::shared_ptr>
   std::shared_ptr<const Params> params_;
   std::atomic<uint64_t> params_gen_{0};

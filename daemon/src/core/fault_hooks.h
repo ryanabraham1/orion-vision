@@ -12,5 +12,8 @@ namespace orion::fault_hooks {
 inline std::atomic<bool> enospc{false};
 /// When >= 0, disk_space() reports this many free MB instead of the real value.
 inline std::atomic<int64_t> disk_free_mb{-1};
+/// When >= 0, disk_space(path) pretends to be a disk of this many MB that holds only `path`, so that
+/// deleting files there frees space (unit tests).
+inline std::atomic<int64_t> disk_size_mb{-1};
 
 }  // namespace orion::fault_hooks

@@ -55,6 +55,8 @@ class ConfigStore {
   /// written when it did not or when the camera does not exist (both return true).
   bool update_camera(const std::string& id, const std::function<bool(CameraConfig&)>& fn, std::string* err = nullptr);
   bool replace_all(const json& whole, std::string* err = nullptr);   // import
+  /// Throws ConfigError when replace_all() would refuse `whole`.
+  static void check(const json& whole) { parse_all(whole); }
 
   json to_json_locked_copy() const;
   bool save(std::string* err = nullptr);
@@ -62,6 +64,7 @@ class ConfigStore {
   std::string last_save_error() const;
 
  private:
+  static std::pair<Settings, std::map<std::string, CameraConfig>> parse_all(const json& whole);
   json serialize() const;
   bool save_locked(std::string* err);
   /// Reads `j` into settings_ / cameras_, dropping what does not validate; one line per loss.
