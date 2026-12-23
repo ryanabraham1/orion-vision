@@ -1468,7 +1468,7 @@ export class MockDaemon {
       if (v === '') next.ntServer = null;
       else {
         if (!/^[A-Za-z0-9.:_[\]-]+$/.test(v)) return err(400, 'invalid', `ntServer: invalid character in "${v}"`);
-        const m = /^([^:[\]]+)(?::(\d+))?$/.exec(v);
+        const m = /^(\[[0-9A-Fa-f:.]+\]|[^:[\]]+)(?::(\d+))?$/.exec(v);
         if (!m) return err(400, 'invalid', `ntServer: cannot parse "${v}" (use host, a.b.c.d or [v6], each with an optional :port)`);
         const port = m[2] === undefined ? 5810 : Number(m[2]);
         if (port < 1 || port > 65535) return err(400, 'invalid', `ntServer: port ${port} is out of range [1, 65535]`);

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, errorMessage, urls } from '../api/client';
 import type { FieldLayout, FieldModeSetting, LogLevel, NetworkInterface, NetworkSettings, NtCandidate, Settings, Status as StatusT } from '../api/types';
+import { rebase } from '../lib/diff';
 import { fmtUptime } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle } from '../lib/hooks';
 import { useLive, useLiveStore } from '../state/context';
@@ -137,7 +138,7 @@ export function validateSettings(f: SettingsForm): Partial<Record<FormKey, strin
   if (f.team.trim() !== '') {
     if (!/^\d+$/.test(f.team.trim()) || Number(f.team) < 1 || Number(f.team) > 25599) e.team = 'Enter a team number from 1 to 25599, or leave empty';
   }
-  if (f.ntServer.trim() !== '' && (!/^[A-Za-z0-9._:-]+$/.test(f.ntServer.trim()) || f.ntServer.length > 253)) e.ntServer = 'Use a host name, IPv4 address or host:port';
+  if (f.ntServer.trim() !== '' && (!/^[A-Za-z0-9._:[\]-]+$/.test(f.ntServer.trim()) || f.ntServer.length > 253)) e.ntServer = 'Use a host name, IPv4 address or [IPv6], with an optional :port';
   if (!/^[A-Za-z0-9-]{1,63}$/.test(f.hostname)) e.hostname = 'Use 1 to 63 letters, digits or -';
   return e;
 }
@@ -392,6 +393,9 @@ export default function SettingsPage() {
       throw e;
     }
     setRejected(null);
+    // What was typed while the save ran is not in the answer: it stays, unsaved.
+    setPrevBase(s);
+    setForm((f) => f && rebase(form, f, toForm(s)));
     settings.setData(s);
     notify('success', 'Settings saved');
   });

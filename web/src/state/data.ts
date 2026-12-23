@@ -20,6 +20,13 @@ export function useCameras() {
     }
   }, [liveIds, loadedIds, reload]);
 
+  // The daemon knows a camera's modes and controls only once it is open. One that was not streaming when
+  // the list was loaded and is now (just set up, plugged in later, enabled) is loaded again.
+  const started = (a.data ?? []).some((c) => !c.status.streaming && liveStatus?.cameras.some((s) => s.id === c.id && s.streaming));
+  useEffect(() => {
+    if (started) reload();
+  }, [started, reload]);
+
   // The list failed to load (coprocessor restarting, or the request timed out in the browser's
   // connection queue) but the live event stream is delivering status, so the daemon is reachable:
   // load it again by itself instead of leaving "Cannot reach the coprocessor" up until the user
