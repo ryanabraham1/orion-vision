@@ -951,7 +951,12 @@ struct TrackingDetector::Impl {
     }
     if (hint_miss && tc.hint_suspend_frames > 0) suspend_left = static_cast<uint32_t>(tc.hint_suspend_frames);
     area = static_cast<double>(info.pixel_fraction) * W * H;
-    if (use_hints_now) speculative(img, area, band ? &b : nullptr);
+    if (use_hints_now) {
+      speculative(img, area, band ? &b : nullptr);
+    } else {  // not the windows of the last frame with hints
+      spec.clear();
+      spec_ids.clear();
+    }
     // last_rois(): track windows, speculative windows, re-search windows.
     shown.resize(n_track_rois);
     shown.insert(shown.end(), spec.begin(), spec.end());
