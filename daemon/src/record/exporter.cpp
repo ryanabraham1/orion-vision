@@ -168,8 +168,9 @@ std::vector<std::string> export_ffmpeg_args(const std::string& ffmpeg, const std
   vf += rk ? "nv12" : "yuv420p";
   std::vector<std::string> a = {ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-y",
                                 "-i", in, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
-                                // keep every frame at its recorded time: no duplicated or dropped frames
-                                "-fps_mode", "passthrough", "-c:v", encoder};
+                                // keep every frame at its recorded time: no duplicated or dropped frames, and
+                                // not rounded to 1/fps, the encoder's default time base
+                                "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-c:v", encoder};
   if (encoder == "libx264") {
     a.insert(a.end(), {"-preset", "veryfast", "-crf", "20", "-profile:v", "high"});
   } else {

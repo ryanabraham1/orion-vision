@@ -169,6 +169,32 @@ TEST_CASE("calibration advice") {
   CHECK(calibration_warnings(c).size() == 2);
 }
 
+TEST_CASE("calibration session: start, solve, accept and cancel from several threads at once") {
+  const std::string d = tmp("calib");
+  CalibrationStore store(d);
+  CalibrationService s("cam0", store);
+  VideoMode mode;
+  mode.width = 640;
+  mode.height = 480;
+  std::vector<std::thread> clients;   // two browser tabs, and a camera reconfiguration that cancels
+  for (int t = 0; t < 4; ++t)
+    clients.emplace_back([&, t] {
+      std::string err;
+      for (int i = 0; i < 50; ++i) {
+        if (t < 2) s.start(calib::Board{}, true, mode);
+        else s.cancel();
+        s.solve(err);
+        s.accept(err);
+      }
+    });
+  for (auto& c : clients) c.join();
+  s.start(calib::Board{}, true, mode);
+  CHECK(s.active());
+  s.cancel();
+  CHECK_FALSE(s.active());
+  fs::remove_tree(d);
+}
+
 TEST_CASE("elf_machine") {
   CHECK(elf_machine("/proc/self/exe") != 0);
   CHECK(elf_machine("/etc/passwd") == 0);

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 
+#include "config/types.h"
 #include "core/fs.h"
 
 namespace orion::objdet {
@@ -320,7 +321,7 @@ void ModelStore::save_locked(ModelMeta& m) {
   const json j = {{"id", m.id},         {"name", m.name},     {"version", m.version}, {"width", m.width},
                   {"height", m.height}, {"labels", m.labels}, {"classes", classes},   {"revision", m.revision}};
   std::string err;
-  if (!fs::atomic_write(dir_ + "/" + m.id + ".json", j.dump(2) + "\n", &err))
+  if (!fs::atomic_write(dir_ + "/" + m.id + ".json", dump_json(j, 2) + "\n", &err))
     throw ModelError(507, "storage", "cannot write the model's metadata: " + err);
   ++gen_;
 }

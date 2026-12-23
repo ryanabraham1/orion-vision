@@ -297,6 +297,64 @@ TEST_CASE("solver rejects an outlier view") {
   CHECK_FALSE(r2.error.empty());
 }
 
+TEST_CASE("a view is only called rejected when the result leaves it out") {
+  Cam cam;
+  Board b;
+  b.square_mm = 40;
+  b.marker_mm = 30;
+  auto obj = b.object_points();
+  std::vector<View> views;
+  std::mt19937 rng(3);
+  std::normal_distribution<float> nd(0, 0.15f);
+  for (auto& [r, t] : poses(0.32, 0.24, 5, 5)) {
+    std::vector<cv::Point2f> img;
+    cv::projectPoints(obj, r, t, cam.K, cam.D, img);
+    for (auto& p : img) p += cv::Point2f(nd(rng), nd(rng));
+    views.push_back({obj, img});
+  }
+  // One bad view among the minimum number of views: there are too few without it, so it stays in.
+  for (auto& p : views[3].image_points) p += cv::Point2f(12 * nd(rng), 12 * nd(rng));
+  SolveResult res = solve(views, cam.size);
+  REQUIRE(res.ok);
+  INFO("rms " << res.rms << " view 3 " << res.per_view[3]);
+  CHECK(res.used_views == 5);
+  CHECK(std::count(res.rejected.begin(), res.rejected.end(), true) == 0);
+}
+
+TEST_CASE("a view with only one line of corners does not spoil the solve") {
+  // A board partly out of the picture can leave a single column of ChArUco corners.
+  Cam cam;
+  Board b;
+  b.squares_x = 5;
+  b.squares_y = 7;
+  b.square_mm = 40;
+  b.marker_mm = 30;
+  auto obj = b.object_points();
+  std::vector<View> views;
+  std::mt19937 rng(3);
+  std::normal_distribution<float> nd(0, 0.15f);
+  for (auto& [r, t] : poses(0.2, 0.28, 14, 5)) {
+    std::vector<cv::Point2f> img;
+    cv::projectPoints(obj, r, t, cam.K, cam.D, img);
+    for (auto& p : img) p += cv::Point2f(nd(rng), nd(rng));
+    views.push_back({obj, img});
+  }
+  View line;
+  for (size_t i = 0; i < obj.size(); i += 4) {   // 4 corners per row: the first column
+    line.object_points.push_back(obj[i]);
+    line.image_points.push_back(views[2].image_points[i]);
+  }
+  REQUIRE(line.object_points.size() == 6);
+  Session s(b, cam.size, false);
+  CHECK(int(line.object_points.size()) >= s.min_corners());   // such a view is captured
+  views.push_back(line);
+  SolveResult res = solve(views, cam.size);
+  INFO("error: " << res.error << ", rms " << res.rms);
+  REQUIRE(res.ok);
+  CHECK(res.rms < 0.3);
+  CHECK(std::fabs(res.camera_matrix.at<double>(0, 0) - 920.0) < 5.0);
+}
+
 TEST_CASE("session: steady + novel auto-capture, coverage, remove") {
   Board b;
   Session s(b, cv::Size(1280, 960), true);

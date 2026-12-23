@@ -46,7 +46,7 @@ struct OrionTag {
   double ambiguity = 0;
   bool usedInPose = false;
   bool inFieldLayout = false;
-  std::optional<geo::Transform3d> cameraToTag;
+  std::optional<geo::Transform3d> cameraToTag;  ///< none when it could not be solved (camera not calibrated)
   double reprojErrorPx = 0;
   std::optional<geo::Transform3d> altCameraToTag;
   double altReprojErrorPx = 0;
@@ -170,6 +170,8 @@ struct OrionObservation {
   static double Corr(int16_t v) { return std::clamp(v / 32767.0, -1.0, 1.0); }
   static std::optional<geo::Transform3d> ToTransform(const float* v) {
     if (std::isnan(v[0]) || std::isnan(v[3])) return std::nullopt;
+    // oriond sends a tag it could not solve (e.g. no calibration) with a zero translation.
+    if (v[0] == 0 && v[1] == 0 && v[2] == 0) return std::nullopt;
     return geo::Transform3d{
         geo::Translation3d{un::meter_t{v[0]}, un::meter_t{v[1]}, un::meter_t{v[2]}},
         geo::Rotation3d{geo::Quaternion{v[3], v[4], v[5], v[6]}}};

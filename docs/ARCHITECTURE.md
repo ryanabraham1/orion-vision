@@ -132,9 +132,12 @@ has no RTC).
    otherwise (and count steps). Publish RTT, offset, jitter and "time since last good sync".
 3. Every published value carries `t_cap + offset` as its NT timestamp (the roboRIO's FPGA time
    base, microseconds), so robot code can pass it straight to
-   `SwerveDrivePoseEstimator.addVisionMeasurement`. Until the first successful sync, observations
-   are still published but with the `TIME_SYNCED` flag clear, and `orionlib` drops them by
-   default.
+   `SwerveDrivePoseEstimator.addVisionMeasurement`. Nothing is published on a new connection until
+   the server has answered a time ping (one round trip), as WPILib's own client does: NetworkTables
+   drops values older than a topic's newest, so a value stamped with a clock that is ahead (the
+   roboRIO rebooted, or the coprocessor booted first) would silence its topic for minutes. When
+   sync is lost later, observations are still published but with the `TIME_SYNCED` flag clear, and
+   `orionlib` drops them by default.
 4. The dashboard shows the whole latency budget per camera (exposure, transfer, decode, detect,
    pose, publish) and the time-sync quality, and warns when sync is stale.
 

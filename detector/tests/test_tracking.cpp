@@ -538,6 +538,39 @@ void test_hint_suspension() {
   CHECK(resumed == lost_at + 6);
 }
 
+// 6d'. When the hints stop (no pose any more), so do their speculative windows: last_rois() is what was
+// searched on this frame, so its area is the frame's pixel fraction.
+void test_hint_windows_end_with_hints() {
+  Seq s = render("typical", "spin", 40, 800, 600, 5150);
+  DetectorConfig cfg;
+  cfg.backend = DetectorBackend::Fast;
+  cfg.pattern_fit = g_pattern_fit;
+  TrackingConfig tc;
+  tc.scan_bands = 0;
+  TrackingDetector trk(cfg, tc);
+  std::vector<Detection> out;
+  synth::HintSpec hs;
+  hs.mode = "pose";
+  std::vector<TagHint> hv;
+  int checked = 0;
+  uint32_t speculative = 0;
+  for (size_t i = 0; i < s.frames.size(); ++i) {
+    s.renderer->hints(static_cast<int>(i), hs, 0, hv);
+    const bool hinted = i % 6 < 3;
+    trk.detect(s.frames[i].view(), s.ts[i], hinted ? hv.data() : nullptr, hinted ? hv.size() : 0, out);
+    const TrackingFrameInfo& fi = trk.last_frame_info();
+    speculative += fi.hint_rois;
+    if (fi.mode != TrackingMode::Tracked) continue;
+    double area = 0;
+    for (const Roi& r : trk.last_rois()) area += static_cast<double>(r.x1 - r.x0) * (r.y1 - r.y0);
+    CHECK_MSG(std::fabs(area / (800.0 * 600.0) - fi.pixel_fraction) < 1e-4, "frame %zu (%s): windows cover %.4f, searched %.4f",
+              i, hinted ? "hints" : "no hints", area / (800.0 * 600.0), static_cast<double>(fi.pixel_fraction));
+    if (!hinted) ++checked;
+  }
+  CHECK(speculative > 0);
+  CHECK(checked > 5);
+}
+
 // 6e. The rotating band keeps covering the whole image while its count switches between
 // scan_bands and hinted_scan_bands (hints given / withheld in a random pattern): every row is
 // scanned within hinted_scan_bands + 1 consecutive tracked frames, and the band index is valid.
@@ -719,6 +752,7 @@ int main(int argc, char** argv) {
   test_hint_no_hint_equivalence();
   test_hint_entering_tag();
   test_hint_suspension();
+  test_hint_windows_end_with_hints();
   test_hint_band_switching();
   test_trust_mode();
   TEST_MAIN_END();

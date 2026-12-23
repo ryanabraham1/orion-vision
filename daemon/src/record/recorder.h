@@ -139,6 +139,7 @@ class Recorder {
   void write_meta(Track* t, bool complete);
   RecFileState finish_track(Track* t);       // join the writer, close and finalize the files
   void stop_locked(const std::string& why);  // op_mu_ held
+  void enforce_retention_locked();           // op_mu_ held
 
   std::string dir_;
   SyncInfo sync_info_;

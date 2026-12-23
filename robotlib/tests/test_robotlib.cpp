@@ -131,6 +131,24 @@ static void TestDecode() {
   NEAR(o.tags[0].corners[3].Y().value(), 107.0, 1e-6);
 }
 
+// A tag oriond could not solve (no calibration for this mode, a degenerate quad) is sent with a zero translation
+// and the identity rotation: robot code must not take that for a tag 0 m away.
+static void TestUnsolvedTag() {
+  auto bytes = Build(1, orion::ObservationPacket::kFlagTimeSynced, 1, 1000);
+  // Per tag: id .. ambiguity = 48 bytes, then camera -> tag (7 floats), its error, the same for the alternative.
+  for (int solution = 0; solution < 2; ++solution) {
+    const float unsolved[8] = {0, 0, 0, 1, 0, 0, 0, 0};
+    std::memcpy(bytes.data() + 140 + 48 + solution * 32, unsolved, sizeof unsolved);
+  }
+  auto p = orion::ObservationPacket::Decode(bytes);
+  CHECK(p.has_value());
+  if (!p) return;
+  const auto o = orion::OrionObservation::From("front", *p, 0);
+  CHECK(o.tags.size() == 1 && o.tags[0].id == 7);
+  CHECK(!o.tags[0].cameraToTag && !o.tags[0].altCameraToTag);
+  CHECK(std::isnan(o.tags[0].Distance().value()));
+}
+
 // Covariance fields (flag bit5 + correlations in the former reserved header bytes).
 static void TestCovariance() {
   using P = orion::ObservationPacket;
@@ -1325,9 +1343,15 @@ static void TestSimNetworkTables() {
     CHECK(tagIdsSub.Get().size() == 2);
     CHECK(activeSub.Get());
 
+    // Adding it again moves it; it stays plugged in.
+    CHECK(&sim.AddCamera("front", Front()) == &camSim);
+    sim.Update(Robot(12, 0.4, 0), t0 + 26 * 20'000);
+    CHECK(cam.IsConnected());
+    cam.ReadAll();
+
     // Unplugging the camera: connected goes false, frames stop.
     camSim.SetEnabled(false);
-    for (int i = 26; i <= 30; ++i) sim.Update(Robot(12, 0.4, 0), t0 + i * 20'000);
+    for (int i = 27; i <= 31; ++i) sim.Update(Robot(12, 0.4, 0), t0 + i * 20'000);
     CHECK(!cam.IsConnected());
     CHECK(cam.ReadObservations().empty());
   }
@@ -1501,6 +1525,16 @@ static void TestReliability() {
       live(0);
       if (i > 2) CHECK(Has(alerts.GetWarnings(), "(" + std::to_string(i * 37) + " total)"));
     }
+    // Two cameras whose names differ only in a digit are two problems: each must last a second.
+    warnings.Set(std::vector<std::string>{"cam1: no signal"});
+    live(2);
+    CHECK(Has(alerts.GetWarnings(), "cam1: no signal"));
+    warnings.Set(std::vector<std::string>{"cam1: no signal", "cam2: no signal"});
+    beat.Set(++beats);
+    alerts.Update(now += 250'000);
+    CHECK(Has(alerts.GetWarnings(), "cam1: no signal") && !Has(alerts.GetWarnings(), "cam2: no signal"));
+    live(2);
+    CHECK(Has(alerts.GetWarnings(), "cam2: no signal"));
     // No time sync for longer than it normally takes.
     for (int i = 0; i < 8; ++i) {
       obs.Set(Build(1, P::kFlagPoseValid, ++seq, 5), ntc::Now());
@@ -1572,6 +1606,7 @@ int main(int argc, char** argv) {
     g_repoRoot = std::filesystem::path{__FILE__}.parent_path().parent_path().parent_path().string();
   }
   TestDecode();
+  TestUnsolvedTag();
   TestCovariance();
   TestObjectsDecode();
   TestObjectsGolden();
