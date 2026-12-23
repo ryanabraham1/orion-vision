@@ -126,9 +126,16 @@ class OrionAlerts {
 
   // True once `text` has been reported in every check for `debounce`. Numbers are ignored: a warning
   // that counts something ("corrupt frames (57 total)") is the same problem while the count changes.
+  // Digits in a name ("cam1", "rear-2") are kept: another camera is another problem.
   bool Lasting(const std::string& text, int64_t now, int64_t debounce) {
-    std::string key = text;
-    std::erase_if(key, [](char c) { return c >= '0' && c <= '9'; });
+    std::string key;
+    bool name = false;  // inside a word that began with a letter
+    for (char c : text) {
+      const bool digit = c >= '0' && c <= '9';
+      const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+      name = letter || (name && (digit || c == '_' || c == '-'));
+      if (!digit || name) key += c;
+    }
     m_seen[key] = true;
     return now - m_since.try_emplace(std::move(key), now).first->second >= debounce;
   }
