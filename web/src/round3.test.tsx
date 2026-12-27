@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CandidateList, ntAddressForTeam } from './pages/Settings';
 import { isNewCamera } from './pages/Cameras';
+import { parseHash } from './lib/route';
 import { setup } from './test/harness';
 import type { MockDaemon } from '../mock/daemon';
 import type { CalibrationSession, NtCandidate } from './api/types';
@@ -10,6 +11,13 @@ afterEach(() => vi.unstubAllGlobals());
 
 const FRONT = 'usb-0:1.2';
 const calls = (d: MockDaemon, method: string, part: string) => d.calls.filter((c) => c.method === method && c.path.includes(part));
+
+describe('address', () => {
+  it('opens a page from an address with a bare or cut-off "%"', () => {
+    expect(parseHash('#/cameras/a%20b')).toEqual({ page: 'cameras', id: 'a b' });
+    expect(parseHash('#/cameras/100%')).toEqual({ page: 'cameras', id: '100%' });
+  });
+});
 
 describe('first load focus', () => {
   it('leaves focus on the page body so the first Tab reaches the skip link, then the sidebar', async () => {
@@ -190,6 +198,15 @@ describe('robot connection (discovery, candidates)', () => {
     expect(screen.queryByText(/not a valid IPv4/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(daemon.settings.ntServer).toBe('10.2.54.2'));
+  });
+
+  it('accepts a bracketed IPv6 robot address, as the help text says', async () => {
+    const { user, daemon } = await setup({ hash: '#/settings' });
+    const addr = await screen.findByLabelText('Robot address');
+    await user.type(addr, '[[fd00::2]:5811'); // "[[" types one bracket
+    expect(addr).toHaveValue('[fd00::2]:5811');
+    await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(daemon.settings.ntServer).toBe('[fd00::2]:5811'));
   });
 });
 

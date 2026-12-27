@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
 import type { Camera, CameraConfig, CameraStatus, Control, Model, VideoMode } from '../api/types';
-import { deepEqual, diffPatch, setPath } from '../lib/diff';
+import { deepEqual, diffPatch, rebase, setPath } from '../lib/diff';
 import { fmtMode, fmtNum, middleTruncate } from '../lib/format';
 import { useAsync, useDocumentTitle, useStoredFlag } from '../lib/hooks';
 import { PRESET_ORDER, STREAM_PRESETS, fmtPreview, isReduced, presetLabel, presetOf, previewSize, streamFor, streamPatch, withPreset } from '../lib/network';
@@ -165,7 +165,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const [prevBase, setPrevBase] = useState<CameraConfig>(base);
   if (prevBase !== base) {
     setPrevBase(base);
-    if (!deepEqual(prevBase, base)) setDraft(base); // saved or changed elsewhere
+    if (!deepEqual(prevBase, base)) setDraft((d) => rebase(prevBase, d, base)); // changed elsewhere: unsaved edits stay
   }
   const [idsText, setIdsText] = useState(() => base.detector.allowedIds.join(', '));
   const [invalid, setInvalid] = useState(0);
@@ -173,6 +173,11 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [controls, setControls] = useState<Control[]>(cam.controls);
+  const [prevControls, setPrevControls] = useState<Control[]>(cam.controls);
+  if (prevControls !== cam.controls) {
+    setPrevControls(cam.controls);
+    if (cam.controls.length) setControls(cam.controls); // empty while the camera is not open
+  }
   const [ctlStatus, setCtlStatus] = useState<Record<string, CtrlStatus>>({});
   const offline = useOffline();
   const [confirmForget, setConfirmForget] = useState(false);
@@ -187,6 +192,7 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
   const dirty = !deepEqual(draft, base);
   useUnsavedGuard(dirty);
   const idsParsed = parseIds(idsText);
+  if (idsParsed && !deepEqual(idsParsed, draft.detector.allowedIds)) setIdsText(draft.detector.allowedIds.join(', '));
   const nickOk = NICK.test(draft.nickname);
 
   const discard = () => {
@@ -201,6 +207,9 @@ function CameraEditor({ cam, onSaved }: { cam: Camera; onSaved: (c: Camera) => v
     try {
       const patch = streamPatch(diffPatch(base, draft)) ?? {};
       const updated = await api.saveCameraConfig(cam.id, patch);
+      // What was typed while the save ran is not in the answer: it stays, unsaved.
+      setPrevBase(updated.config);
+      setDraft((d) => rebase(draft, d, updated.config));
       onSaved(updated);
       notify('success', 'Camera settings saved');
     } catch (e) {

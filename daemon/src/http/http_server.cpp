@@ -49,7 +49,7 @@ constexpr size_t kMaxImport = 256u << 20;  // zip import: an export carries the 
 
 void send_json(Response& res, const json& j, int status = 200) {
   res.status = status;
-  res.set_content(j.dump(), "application/json; charset=utf-8");
+  res.set_content(dump_json(j), "application/json; charset=utf-8");
 }
 
 void send_error(Response& res, int status, const std::string& code, const std::string& msg) {
@@ -282,6 +282,7 @@ bool HttpServer::start(const std::string& bind, int port, std::string& err) {
     pin_current_thread(background_cpus(available_cpus()));
     svr_->listen_after_bind();
   });
+  svr_->wait_until_ready();   // httplib ignores a stop() before this, and the join in ours would never end
   log::info("HTTP API listening on {}:{}", bind, port);
   return true;
 }
@@ -337,7 +338,7 @@ void HttpServer::routes() {
     std::string recent;
     for (const auto& l : log::recent(2000)) recent += std::to_string(l.ts_ms) + " " + log_level_name(l.level) + " " + l.msg + "\n";
     entries.push_back({"logs/recent.log", recent, ""});
-    entries.push_back({"status.json", app.status_json().dump(2), ""});
+    entries.push_back({"status.json", dump_json(app.status_json(), 2), ""});
     entries.push_back({"config.json", app.config().to_json_locked_copy().dump(2), ""});
     auto command = [&](const std::string& name, const std::vector<std::string>& argv) {
       auto r = run_command(argv, 10'000, 8u << 20);
@@ -451,6 +452,7 @@ void HttpServer::routes() {
     std::vector<std::pair<std::string, std::string>> layouts;
     std::vector<std::pair<std::string, const std::string*>> model_files;   // file name, content
     try {
+      ConfigStore::check(cfg);
       for (const auto& [name, body] : files) {
         if (name == "config.json") continue;
         if (name.find("..") != std::string::npos || name.find('\\') != std::string::npos || name[0] == '/')
@@ -1233,7 +1235,7 @@ void HttpServer::routes() {
           const int64_t now0 = mono_us();
           if (st->first) {
             st->first = false;
-            out += "retry: 1000\n\nevent: status\ndata: " + app_.status_json().dump() + "\n\n";
+            out += "retry: 1000\n\nevent: status\ndata: " + dump_json(app_.status_json()) + "\n\n";
           }
           for (const auto& e : app_.events().since(st->seq, std::chrono::milliseconds(100))) {
             st->seq = e.seq;
@@ -1245,7 +1247,7 @@ void HttpServer::routes() {
           }
           for (const auto& l : log::since(st->log_seq, 200)) {
             st->log_seq = l.seq;
-            out += "event: log\ndata: " + api::log_line(l).dump() + "\n\n";
+            out += "event: log\ndata: " + dump_json(api::log_line(l)) + "\n\n";
           }
           const int64_t now = mono_us();
           for (const auto& id : app_.camera_ids()) {
@@ -1259,7 +1261,7 @@ void HttpServer::routes() {
                 os_ = {osq, now};
                 json oj = api::objects_result(st->objs);
                 api::sanitize_numbers(oj);
-                out += "event: objects\ndata: " + oj.dump() + "\n\n";
+                out += "event: objects\ndata: " + dump_json(oj) + "\n\n";
               }
             }
             auto& fs_ = st->frames[id];

@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -10,7 +11,11 @@
 #include <thread>
 
 #include "core/time.h"
+#include "nt/clock_sync.h"
 #include "nt/discovery.h"
+#include "nt/msgpack.h"
+#include "nt/nt4_client.h"
+#include "nt/orion_nt.h"
 #include "nt/websocket.h"
 
 using namespace orion;
@@ -244,4 +249,149 @@ TEST_CASE("discovery: a black-holed candidate does not delay a live one") {
   CHECK(parallel_connect(s, 5000, winner, &stop) < 0);
   CHECK(mono_us() - t2 < 200'000);
   ::close(lfd);
+}
+
+TEST_CASE("nt4 client: a server set during the WebSocket handshake is used right away") {
+  int port_a = 0, port_b = 0;
+  const int la = listener(port_a), lb = listener(port_b);
+  auto accept_within = [](int lfd, int ms) {
+    pollfd p{lfd, POLLIN, 0};
+    return ::poll(&p, 1, ms) == 1 ? ::accept(lfd, nullptr, nullptr) : -1;
+  };
+  ClockSync clock;
+  Nt4Client nt(clock, "test");
+  nt.rx_timeout_us = 60'000'000;   // the first server stays silent; that must not be what ends it
+  nt.set_server("127.0.0.1:" + std::to_string(port_a));
+  nt.start();
+  const int a = accept_within(la, 3000);
+  REQUIRE(a >= 0);
+  std::string req;
+  char buf[2048];
+  while (req.find("\r\n\r\n") == std::string::npos) {
+    const ssize_t n = ::recv(a, buf, sizeof buf, 0);
+    REQUIRE(n > 0);
+    req.append(buf, size_t(n));
+  }
+  nt.set_server("127.0.0.1:" + std::to_string(port_b));   // settings saved at this moment
+  const size_t k = req.find("Sec-WebSocket-Key: ") + 19;
+  const std::string key = req.substr(k, req.find("\r\n", k) - k);
+  const std::string resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                           "Sec-WebSocket-Protocol: v4.1.networktables.first.wpi.edu\r\nSec-WebSocket-Accept: " +
+                           sha1_base64(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11") + "\r\n\r\n";
+  REQUIRE(::send(a, resp.data(), resp.size(), MSG_NOSIGNAL) == ssize_t(resp.size()));
+  const int b = accept_within(lb, 3000);
+  CHECK(b >= 0);
+  if (b >= 0) ::close(b);
+  nt.stop();
+  ::close(a);
+  ::close(la);
+  ::close(lb);
+}
+
+namespace {
+/// The next WebSocket frame a client sends (unmasked), or false after `ms` without one.
+bool client_frame(int fd, int ms, uint8_t& op, std::vector<uint8_t>& body) {
+  pollfd p{fd, POLLIN, 0};
+  if (::poll(&p, 1, ms) != 1) return false;
+  auto read = [&](uint8_t* to, size_t n) { return n == 0 || ::recv(fd, to, n, MSG_WAITALL) == ssize_t(n); };
+  uint8_t h[2], ext[8], mask[4];
+  if (!read(h, 2)) return false;
+  op = h[0] & 0x0f;
+  uint64_t len = h[1] & 0x7f;
+  const size_t more = len == 126 ? 2 : len == 127 ? 8 : 0;
+  if (!read(ext, more)) return false;
+  if (more) len = 0;
+  for (size_t i = 0; i < more; ++i) len = len << 8 | ext[i];
+  body.resize(size_t(len));
+  if (!read(mask, 4) || !read(body.data(), body.size())) return false;
+  for (size_t i = 0; i < body.size(); ++i) body[i] ^= mask[i % 4];
+  return true;
+}
+}  // namespace
+
+TEST_CASE("nt4 client: no value carries the clock of the robot program that ran before") {
+  // ntcore drops a value older than its topic's newest, so one frame stamped with the old (larger)
+  // clock would silence the topic until the restarted robot's clock catches up.
+  int port = 0;
+  const int l = listener(port);
+  ClockSync clock;
+  const int64_t old_offset = 3'600'000'000;
+  for (int i = 0; i < 12; ++i) {   // an hour up, synchronised, and gone a moment ago
+    const int64_t t = mono_us();
+    clock.on_udp_sample({t, t + 100, t + old_offset}, 1);
+  }
+  Nt4Client nt(clock, "test");
+  OrionNt orion(nt, clock);
+  orion.setup("1", "dev");
+  nt.set_server("127.0.0.1:" + std::to_string(port));
+  nt.start();
+  pollfd p{l, POLLIN, 0};
+  REQUIRE(::poll(&p, 1, 3000) == 1);
+  const int fd = ::accept(l, nullptr, nullptr);
+  std::string req;
+  char buf[2048];
+  while (req.find("\r\n\r\n") == std::string::npos) {
+    const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
+    REQUIRE(n > 0);
+    req.append(buf, size_t(n));
+  }
+  const size_t k = req.find("Sec-WebSocket-Key: ") + 19;
+  const std::string resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                           "Sec-WebSocket-Protocol: v4.1.networktables.first.wpi.edu\r\nSec-WebSocket-Accept: " +
+                           sha1_base64(req.substr(k, req.find("\r\n", k) - k) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11") +
+                           "\r\n\r\n";
+  REQUIRE(::send(fd, resp.data(), resp.size(), MSG_NOSIGNAL) == ssize_t(resp.size()));
+
+  int64_t ping = 0, newest = 0;
+  int timed = 0, untimed = 0;
+  auto read_for = [&](int ms) {
+    const int64_t until = mono_us() + int64_t(ms) * 1000;
+    uint8_t op;
+    std::vector<uint8_t> body;
+    while (mono_us() < until) {
+      if (!client_frame(fd, 10, op, body) || op != 2) continue;
+      msgpack::Reader r(body.data(), body.size());
+      while (!r.done() && r.ok()) {
+        uint32_t len;
+        int64_t id, ts, type;
+        REQUIRE((r.read_array(len) && len == 4 && r.read_int(id) && r.read_int(ts) && r.read_int(type)));
+        if (id == -1) {
+          REQUIRE(r.read_int(ping));
+          continue;
+        }
+        REQUIRE(r.skip());
+        ts == 0 ? ++untimed : ++timed;
+        newest = std::max(newest, ts);
+      }
+    }
+  };
+  for (int i = 0; i < 100 && !nt.connected(); ++i) usleep(10'000);
+  REQUIRE(nt.connected());
+  orion.publish_status(50);
+  read_for(100);
+  CHECK(ping > 0);
+  CHECK(untimed == 5);   // the schemas and the version: the server stamps these itself
+  CHECK(timed == 0);
+
+  // The first answer to a ping: this robot program has been up for 5 s.
+  std::vector<uint8_t> pong;
+  msgpack::Writer w(pong);
+  w.array(4);
+  w.integer(-1);
+  w.integer(5'000'000);
+  w.integer(int(NtType::Int));
+  w.integer(ping);
+  std::vector<uint8_t> frame = {0x82, uint8_t(pong.size())};
+  frame.insert(frame.end(), pong.begin(), pong.end());
+  REQUIRE(::send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) == ssize_t(frame.size()));
+  for (int i = 0; i < 100 && !clock.state().synced; ++i) usleep(5'000);
+  usleep(20'000);
+  orion.publish_status(50);
+  read_for(100);
+  CHECK(timed == 3);
+  CHECK(newest >= 5'000'000);
+  CHECK(newest < 10'000'000);
+  nt.stop();
+  ::close(fd);
+  ::close(l);
 }

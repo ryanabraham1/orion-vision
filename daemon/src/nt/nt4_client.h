@@ -97,8 +97,12 @@ class Nt4Client {
   /// Subscribe to exact names or prefixes (prefix=true). Callback runs on the I/O thread.
   void subscribe(const std::vector<std::string>& topics, bool prefix, bool all, Callback cb);
   /// Send a batch now. Values for publishers not yet acknowledged are still sent (NT4 allows
-  /// values right after the publish message). Returns false if not connected.
-  bool send(const NtBatch& b);
+  /// values right after the publish message). Returns false if not connected, or if the server has
+  /// not answered a time ping of this connection yet: a server drops values older than a topic's
+  /// newest, so one stamped with a clock that is ahead (the robot restarted, or the coprocessor has
+  /// been up longer) would silence the topic until the server's clock gets there. `server_stamps`:
+  /// every timestamp in the batch is 0, which needs no clock.
+  bool send(const NtBatch& b, bool server_stamps = false);
   bool connected() const { return connected_.load(); }
   NtStatus status() const;
   /// Called (I/O thread) right after each (re)connect, after publishes are re-announced.
@@ -124,7 +128,7 @@ class Nt4Client {
     Callback cb;
   };
   void run();
-  void session(int fd, size_t cand, const std::string& host, int port, const std::string& addr);
+  void session(int fd, size_t cand, const std::string& host, int port, const std::string& addr, uint64_t gen);
   bool attempt_cycle();   // one parallel connect round; true if a session ran
   void handle_text(const uint8_t* p, size_t n);
   void handle_binary(const uint8_t* p, size_t n);
@@ -137,6 +141,7 @@ class Nt4Client {
   std::thread th_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> connected_{false};
+  std::atomic<bool> timed_{false};   // the server answered a time ping of this connection
   mutable std::mutex mu_;   // pubs_, subs_, status_, server_
   std::vector<discovery::Target> targets_;
   std::string mode_ = "none";

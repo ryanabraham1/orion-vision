@@ -155,6 +155,8 @@ DiskSpace disk_space(const std::string& path) {
   }
   int64_t ov = fault_hooks::disk_free_mb.load(std::memory_order_relaxed);
   if (ov >= 0) d.free_bytes = ov << 20;
+  int64_t size = fault_hooks::disk_size_mb.load(std::memory_order_relaxed);
+  if (size >= 0) d.free_bytes = (size << 20) - tree_size(path);
   return d;
 }
 

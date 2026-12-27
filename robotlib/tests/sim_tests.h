@@ -286,6 +286,7 @@ inline void TestSimTiming() {
   props.detectMs = 25;
   props.detectStdMs = 0;
   auto& sc = slow.AddCamera("front", Front(), props);
+  sc.SetSeed(3);   // about 35 frames fit in the second: without a seed the limit below failed now and then
   std::vector<SimFrame> sf;
   sc.AddFrameListener([&](const SimFrame& f) { sf.push_back(f); });
   for (int i = 0; i <= 50; ++i) slow.Update(robot, t0 + i * 20'000);
@@ -349,6 +350,71 @@ inline void TestSimFlags() {
   CHECK(frames.size() == before);
 }
 
+// A real wide-angle calibration: beyond about 60° off axis its polynomial turns around and maps a point back
+// into the image. The lens does not see there, so no tag may be found.
+inline void TestSimDistortionFold() {
+  auto props = SimCameraProperties::Perfect().SetCalibration(1600, 1304, 900, 900, 800, 652, {-0.1, -0.01, 0, 0, 0});
+  const auto level = geo::Transform3d{geo::Translation3d{un::meter_t{0}, un::meter_t{0}, un::meter_t{0.6}}, geo::Rotation3d{}};
+  int phantom = 0, seen = 0;
+  for (int deg = 0; deg <= 85; ++deg) {
+    // A tag 2 m away, `deg` to the left of the optical axis, facing the camera.
+    const double a = Deg(deg);
+    Scene s{Robot(5, 4, 0), {geo::Pose3d{geo::Translation3d{un::meter_t{5 + 2 * std::cos(a)}, un::meter_t{4 + 2 * std::sin(a)}, un::meter_t{0.6}},
+                                         geo::Rotation3d{un::radian_t{0}, un::radian_t{0}, un::radian_t{a + kPi}}}}};
+    s.in.robotToCamera = Rt::Of(level);
+    const auto n = s.Run(props).packet.tags.size();
+    if (deg <= 40) seen += int(n);
+    if (deg > 60) phantom += int(n);
+  }
+  CHECK(seen == 41);
+  if (phantom) std::printf("  distortion: %d phantom tags beyond 60 deg\n", phantom);
+  CHECK(phantom == 0);
+}
+
+// The simulated clock synchronises (again): capture times are right from the first synced frame on.
+inline void TestSimResync() {
+  orion::OrionVisionSim sim{std::nullopt};
+  sim.AddTag(1, WallTag(0, 0.6));
+  auto& cam = sim.AddCamera("front", Front(), SimCameraProperties::ThriftyCam());
+  std::vector<SimFrame> frames;
+  cam.AddFrameListener([&](const SimFrame& f) { frames.push_back(f); });
+  int i = 0;
+  const auto run = [&](bool synced) {
+    sim.SetTimeSynced(synced);
+    for (const int end = i + 25; i < end; ++i) sim.Update(Robot(13, 0, 0), 1'000'000 + i * 20'000);
+  };
+  run(false);
+  run(true);
+  run(false);
+  run(true);
+  int synced = 0, unsynced = 0;
+  for (size_t k = 0; k < frames.size(); ++k) {
+    const auto& f = frames[k];
+    const double error = f.publishedCaptureTime.value() - f.captureTime.value();
+    if (f.packet.TimeSynced()) {
+      ++synced;
+      NEAR(error, 0.0, 0.001);
+    } else {
+      ++unsynced;
+      if (!synced) CHECK(std::abs(error) > 0.5);   // never synchronised: another time base
+    }
+    // NetworkTables drops a value older than the topic's newest one.
+    if (k) CHECK(f.publishedCaptureTime.value() > frames[k - 1].publishedCaptureTime.value());
+  }
+  CHECK(synced > 40 && unsynced > 40);
+}
+
+// Camera placement is checked before the robot loop runs: the tag size must already count.
+inline void TestSimTagSize() {
+  orion::OrionVisionSim sim{std::nullopt};
+  sim.AddTag(1, WallTag(0, 0.6));
+  auto& before = sim.AddCamera("before", Front(), SimCameraProperties::ThriftyCam());
+  sim.SetTagSize(un::meter_t{0.02});
+  auto& after = sim.AddCamera("after", Front(), SimCameraProperties::ThriftyCam());
+  CHECK(before.VisibleTags(Robot(11, 0, 0), sim.GetTags()).empty());
+  CHECK(after.VisibleTags(Robot(11, 0, 0), sim.GetTags()).empty());
+}
+
 inline void RunOffline() {
   TestSimEncode();
   TestSimProjection();
@@ -360,6 +426,9 @@ inline void RunOffline() {
   TestSimTiming();
   TestSimMoving();
   TestSimFlags();
+  TestSimDistortionFold();
+  TestSimResync();
+  TestSimTagSize();
 }
 
 }  // namespace simtest

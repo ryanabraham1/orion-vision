@@ -250,10 +250,85 @@ esac
         wait_for(lambda: any("v9.9.9" in w for w in warnings(d)), 10, what="update warning")
         assert d.delete("/system/update", headers=HDR).status_code in (200, 204)
         wait_for(lambda: not any("v9.9.9" in w for w in warnings(d)), 10, what="dismissed")
+        # Files changed by hand, with values of the wrong type: ignored, and oriond keeps running.
+        json.dump({"state": 5, "to": ["v9"], "message": {}}, open(p, "w"))
+        rec = d.data_dir + "/recordings/2026-01-01_00-00-00"
+        os.makedirs(rec)
+        json.dump({"video": 1, "index": None, "label": [], "match": 2, "camera": {}, "frames": "many", "width": 640,
+                   "complete": "yes", "startWallMs": "now"}, open(rec + "/cam0.json", "w"))
+        r = d.get("/recordings")
+        assert r.status_code == 200, r.text
+        f = [x for x in r.json() if x["id"] == "2026-01-01_00-00-00"][0]["files"][0]
+        assert (f["video"], f["frames"], f["width"], f["complete"]) == ("", 0, 640, False), f
+        time.sleep(2.5)   # the warnings are read every second or so
+        assert d.get("/system/update").json()["state"] == "idle" and d.proc.poll() is None
     finally:
         d.stop()
         shutil.rmtree(tmp)
     print("ok: focus, logs, address, update")
+
+
+def nt_strings(binary):
+    """Text from the network that is not valid UTF-8, and robot state that a new server does not have."""
+    nt = NtServer()
+    port = nt.port
+    d = Daemon(binary, env={"ORION_DEVICE_ID": "aaaa"})
+    try:
+        d.start()
+        assert d.put("/settings", {"ntServer": f"127.0.0.1:{port}"}).status_code == 200
+        d.add_synthetic("cam0", "front", **MODE)
+        d.wait_streaming("cam0")
+        wait_for(lambda: d.status()["nt"]["connected"], 10, what="NT connected")
+
+        # Another device's name is cut at 64 bytes, here in the middle of a character.
+        name = nt.inst.getStringTopic("/orion/devices/bbbb/name").publish()
+        beat = nt.inst.getIntegerTopic("/orion/devices/bbbb/heartbeat").publish()
+        match = nt.inst.getStringTopic("/orion/robot/match").publish()
+        name.set("x" + "\u00e9" * 40)
+        n = iter(range(10**6))
+
+        def seen():
+            beat.set(next(n))
+            return d.alive() and d.status()["otherDevices"]
+        o = wait_for(seen, 10, what="other device in the status")
+        assert o[0]["name"].startswith("x\u00e9"), o
+        assert d.get("/system/logs.zip").status_code == 200
+        r = d.put("/settings", {"ntServer": "r\u00f6bot"})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "invalid", (r.status_code, r.text)
+
+        # The roboRIO restarts with other code: "enabled" of the old one must not stay.
+        enabled = nt.inst.getBooleanTopic("/orion/robot/enabled").publish()
+        enabled.set(True)
+        busy = lambda: d.post("/system/update", data=b"junk", headers=HDR).status_code == 409  # noqa: E731
+        wait_for(busy, 5, what="update refused while enabled")
+        for p in (name, beat, match, enabled):
+            p.close()
+        nt.close()
+        nt = None
+        wait_for(lambda: not d.status()["nt"]["connected"], 10, what="NT disconnected")
+        nt = NtServer(port)
+        wait_for(lambda: d.status()["nt"]["connected"], 20, what="NT connected again")
+        wait_for(lambda: not busy(), 5, what="robot state of the old server forgotten")
+    finally:
+        d.stop()
+        if nt:
+            nt.close()
+    print("ok: text that is not UTF-8, robot state after a new NT server")
+
+
+def early_stop(binary):
+    """SIGTERM while the daemon is still starting."""
+    d = Daemon(binary)
+    try:
+        for _ in range(5):
+            d.start(wait=False)
+            n = d.log_text().count("signal SIGTERM")
+            wait_for(lambda: d.log_text().count("; data dir ") == n + 1, 15, 0.001, what="daemon starting")
+            assert d.stop() == 0
+    finally:
+        if d.proc:
+            d.kill9()
+    print("ok: stopped while starting")
 
 
 def main():
@@ -271,7 +346,7 @@ def main():
             traceback.print_exc()
             errors.append(f"{fn.__name__}: {e!r}")
 
-    ts = [threading.Thread(target=run, args=(f,)) for f in (two_devices, uvc, http_api) if a.only in f.__name__]
+    ts = [threading.Thread(target=run, args=(f,)) for f in (two_devices, uvc, http_api, nt_strings, early_stop) if a.only in f.__name__]
     for t in ts:
         t.start()
     for t in ts:

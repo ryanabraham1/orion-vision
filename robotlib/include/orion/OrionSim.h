@@ -191,11 +191,13 @@ struct SimCameraProperties {
   }
 
   /// Projects a point in the WPILib camera frame (x out of the lens, y left, z up) to raw
-  /// (distorted) pixels; nullopt if it is behind the camera.
+  /// (distorted) pixels; nullopt if it is behind the camera, or so far off axis that the
+  /// distortion polynomial has turned around (it would map the point back into the image).
   std::optional<std::array<double, 2>> Project(double x, double y, double z) const {
     if (!(x > 1e-6)) return std::nullopt;
     const double xn = -y / x, yn = -z / x, r2 = xn * xn + yn * yn;
     const auto& d = distortion;
+    if (!DistortionInvertible(r2)) return std::nullopt;
     const double radial = 1 + r2 * (d[0] + r2 * (d[1] + r2 * d[4]));
     const double xd = xn * radial + 2 * d[2] * xn * yn + d[3] * (r2 + 2 * xn * xn);
     const double yd = yn * radial + d[2] * (r2 + 2 * yn * yn) + 2 * d[3] * xn * yn;
@@ -203,6 +205,27 @@ struct SimCameraProperties {
   }
 
   static constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+
+ private:
+  /// The distorted radius still grows with the undistorted one everywhere from the axis out to r² = `r2`.
+  bool DistortionInvertible(double r2) const {
+    const double k1 = distortion[0], k2 = distortion[1], k3 = distortion[4];
+    if (k1 == 0 && k2 == 0 && k3 == 0) return true;
+    // d(r·radial)/dr as a function of s = r²; its minimum is at an end or where its derivative is 0.
+    const auto slope = [&](double s) { return 1 + s * (3 * k1 + s * (5 * k2 + s * 7 * k3)); };
+    if (!(slope(r2) > 0)) return false;
+    const double a = 21 * k3, b = 10 * k2, c = 3 * k1;
+    double roots[2] = {-1, -1};
+    if (a == 0) {
+      if (b != 0) roots[0] = -c / b;
+    } else if (const double disc = b * b - 4 * a * c; disc >= 0) {
+      roots[0] = (-b + std::sqrt(disc)) / (2 * a);
+      roots[1] = (-b - std::sqrt(disc)) / (2 * a);
+    }
+    for (double s : roots)
+      if (s > 0 && s < r2 && !(slope(s) > 0)) return false;
+    return true;
+  }
 };
 
 /// One simulated frame as it reached robot code: the packet published on
@@ -1015,12 +1038,12 @@ class OrionCameraSim {
   OrionCameraSim(const OrionCameraSim&) = delete;
   OrionCameraSim& operator=(const OrionCameraSim&) = delete;
 
+  // Internal: called by OrionVisionSim.
+  void SetTagSize(double meters) { m_opt.tagSizeM = meters; }
   // Internal: one simulation step (called by OrionVisionSim::Update).
   void Step(int64_t nowUs, const std::function<simdetail::Rt(int64_t)>& poseAt,
             const std::function<double(int64_t)>& headingAt, const std::map<int, simdetail::Rt>& tags,
-            double fieldLength, double fieldWidth, bool timeSynced, double syncErrorStdUs,
-            double tagSize) {
-    m_opt.tagSizeM = tagSize;
+            double fieldLength, double fieldWidth, bool timeSynced, double syncErrorStdUs) {
     if (!m_enabled) return;
     const auto& P = m_props;
     const int64_t periodUs = std::max<int64_t>(1, std::llround(1e6 / P.fps));
@@ -1066,8 +1089,10 @@ class OrionCameraSim {
       const int64_t arrivalUs =
           std::max(publishUs + Us(Sample(P.networkMs, P.networkStdMs)), m_lastArrivalUs);
       m_lastArrivalUs = arrivalUs;
+      // An unsynchronised clock is another time base. Behind the robot's, not ahead of it: NetworkTables
+      // drops values older than the topic's newest, so once synchronised the stamps could not go back.
       int64_t stamp = timeSynced ? tcap + (syncErrorStdUs > 0 ? std::llround(gauss(m_rng) * syncErrorStdUs) : 0)
-                                 : tcap + 7'300'000;  // an unsynchronised clock: another time base
+                                 : tcap - 7'300'000;
       stamp = std::max(stamp, m_lastStampUs + 1);
       m_lastStampUs = stamp;
       if (m_lastFpsUs != kNever) {
@@ -1250,7 +1275,10 @@ class OrionVisionSim {
   }
   const std::map<int, geo::Pose3d>& GetTags() const { return m_tagPoses; }
   /// Black-square edge length (FRC 36h11: 6.5 in = 0.1651 m).
-  void SetTagSize(un::meter_t size) { m_tagSizeM = size.value(); }
+  void SetTagSize(un::meter_t size) {
+    m_tagSizeM = size.value();
+    for (auto& [name, cam] : m_cameras) cam->SetTagSize(m_tagSizeM);
+  }
   /// Field size for the coprocessor's "pose outside field" check.
   void SetFieldSize(un::meter_t length, un::meter_t width) {
     m_fieldLengthM = length.value();
@@ -1264,10 +1292,14 @@ class OrionVisionSim {
   /// centre); the camera looks along its +x (pitch down = positive pitch).
   OrionCameraSim& AddCamera(std::string_view name, const geo::Transform3d& robotToCamera,
                             const SimCameraProperties& props = SimCameraProperties::ThriftyCam()) {
-    auto [it, inserted] = m_cameras.try_emplace(
-        std::string{name}, std::make_unique<OrionCameraSim>(m_inst, name, robotToCamera, props));
-    if (!inserted) it->second->SetRobotToCamera(robotToCamera);
-    return *it->second;
+    if (auto* existing = GetCamera(name)) {
+      existing->SetRobotToCamera(robotToCamera);
+      return *existing;
+    }
+    auto& cam = m_cameras[std::string{name}];
+    cam = std::make_unique<OrionCameraSim>(m_inst, name, robotToCamera, props);
+    cam->SetTagSize(m_tagSizeM);
+    return *cam;
   }
   OrionCameraSim* GetCamera(std::string_view name) {
     auto it = m_cameras.find(std::string{name});
@@ -1302,7 +1334,7 @@ class OrionVisionSim {
     const auto headingAt = [this](int64_t t) { return HeadingAt(t); };
     for (auto& [name, cam] : m_cameras)
       cam->Step(nowMicros, poseAt, headingAt, m_tags, m_fieldLengthM, m_fieldWidthM, m_timeSynced,
-                m_syncErrorStdUs, m_tagSizeM);
+                m_syncErrorStdUs);
     if (m_inst && (m_heartbeat == 0 || nowMicros - m_heartbeatUs >= 1'000'000)) {
       m_heartbeatUs = nowMicros;
       std::vector<std::string> names;

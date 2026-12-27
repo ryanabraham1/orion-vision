@@ -346,7 +346,8 @@ CalibrationService::CalibrationService(std::string camera_id, CalibrationStore& 
 CalibrationService::~CalibrationService() { cancel(); }
 
 void CalibrationService::start(const calib::Board& board, bool auto_capture, const VideoMode& mode) {
-  cancel();
+  std::lock_guard op(op_mu_);
+  cancel_locked();
   {
     std::lock_guard lk(mu_);
     board_ = board;
@@ -365,6 +366,11 @@ void CalibrationService::start(const calib::Board& board, bool auto_capture, con
 }
 
 void CalibrationService::cancel() {
+  std::lock_guard op(op_mu_);
+  cancel_locked();
+}
+
+void CalibrationService::cancel_locked() {
   stop_ = true;
   slot_.close();
   if (worker_.joinable()) worker_.join();
@@ -445,6 +451,7 @@ bool CalibrationService::remove_capture(int id) {
 }
 
 bool CalibrationService::solve(std::string& err) {
+  std::lock_guard op(op_mu_);
   std::vector<calib::View> views;
   cv::Size size;
   {
@@ -515,6 +522,7 @@ bool CalibrationService::solve(std::string& err) {
 }
 
 std::optional<Calibration> CalibrationService::accept(std::string& err) {
+  std::lock_guard op(op_mu_);
   std::optional<Calibration> c;
   {
     std::lock_guard lk(mu_);
@@ -526,7 +534,7 @@ std::optional<Calibration> CalibrationService::accept(std::string& err) {
   }
   if (!store_.put(*c, err)) return std::nullopt;
   log::info("calibration {}: saved {}x{}", id_, c->width, c->height);
-  cancel();
+  cancel_locked();
   return c;
 }
 

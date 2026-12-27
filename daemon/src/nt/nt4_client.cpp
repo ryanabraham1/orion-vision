@@ -134,8 +134,8 @@ void Nt4Client::subscribe(const std::vector<std::string>& topics, bool prefix, b
   }
 }
 
-bool Nt4Client::send(const NtBatch& b) {
-  if (!connected_ || b.empty()) return false;
+bool Nt4Client::send(const NtBatch& b, bool server_stamps) {
+  if (!connected_ || b.empty() || !(timed_ || server_stamps)) return false;
   bool ok = ws_.send(WebSocketClient::Binary, b.bytes().data(), b.bytes().size());
   std::lock_guard lk(mu_);
   if (ok) ++status_.sent_frames;
@@ -238,6 +238,7 @@ void Nt4Client::handle_binary(const uint8_t* p, size_t n) {
       if (echoed <= 0 || echoed > t_recv) continue;
       SyncSample s{echoed, t_recv, ts};
       clock_.on_nt_sample(s);
+      timed_ = true;
       continue;
     }
     std::string name, ttype;
@@ -318,7 +319,9 @@ void Nt4Client::handle_binary(const uint8_t* p, size_t n) {
   }
 }
 
-void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, const std::string& addr) {
+// `gen` is server_gen_ from when the target was chosen: a server or name set since then, also during
+// the handshake, ends the session.
+void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, const std::string& addr, uint64_t gen) {
   std::string chosen, err;
   std::string path;
   {
@@ -328,7 +331,7 @@ void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, 
   if (!ws_.connect_fd(fd, host, port, path, {"v4.1.networktables.first.wpi.edu", "networktables.first.wpi.edu"},
                       handshake_timeout_ms, chosen, err)) {
     std::lock_guard lk(mu_);
-    if (cand < cand_.size()) {
+    if (gen == server_gen_ && cand < cand_.size()) {
       cand_[cand].last_error = "WebSocket upgrade: " + err;
       penalty_until_[cand] = mono_us() + 10'000'000;
     }
@@ -349,9 +352,10 @@ void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, 
     status_.connected_host = host;
     status_.connected_address = discovery::Target{addr, port}.str();
     status_.server = discovery::Target{host, port}.str();
-    if (cand < cand_.size()) cand_[cand].last_error.clear();
+    if (gen == server_gen_ && cand < cand_.size()) cand_[cand].last_error.clear();
     ++status_.connects;
   }
+  timed_ = false;
   clock_.on_nt_connected();
   send_time_ping();
   announce_all();   // sets connected_
@@ -359,11 +363,6 @@ void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, 
   if (on_link_) on_link_(addr);
   if (on_connect_) on_connect_();
   last_ws_ping_ = mono_us();
-  uint64_t gen;
-  {
-    std::lock_guard lk(mu_);
-    gen = server_gen_;
-  }
   auto handler = [this](WebSocketClient::Op op, const uint8_t* p, size_t n) {
     if (op == WebSocketClient::Text) handle_text(p, n);
     else if (op == WebSocketClient::Binary) handle_binary(p, n);
@@ -395,7 +394,7 @@ void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, 
   status_.last_error = err;
   status_.connected_host.clear();
   status_.connected_address.clear();
-  if (cand < cand_.size()) cand_[cand].last_error = "session ended: " + err;
+  if (gen == server_gen_ && cand < cand_.size()) cand_[cand].last_error = "session ended: " + err;
 }
 
 // One connect round over every candidate at once (WPILib's client also retries its whole
@@ -405,8 +404,10 @@ void Nt4Client::session(int fd, size_t cand, const std::string& host, int port, 
 bool Nt4Client::attempt_cycle() {
   std::vector<discovery::Target> targets;
   std::vector<int64_t> penalty;
+  uint64_t gen;
   {
     std::lock_guard lk(mu_);
+    gen = server_gen_;
     targets = targets_;
     penalty = penalty_until_;
   }
@@ -454,7 +455,7 @@ bool Nt4Client::attempt_cycle() {
   }
   const auto& a = attempts[size_t(winner)];
   const size_t cand = size_t(a.tag);
-  session(fd, cand, targets[cand].host, targets[cand].port, a.addr);
+  session(fd, cand, targets[cand].host, targets[cand].port, a.addr, gen);
   return true;
 }
 

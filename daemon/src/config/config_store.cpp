@@ -263,9 +263,9 @@ bool ConfigStore::update_camera(const std::string& id, const std::function<bool(
   return save_locked(err);
 }
 
-bool ConfigStore::replace_all(const json& j, std::string* err) {
-  // Validate fully before touching anything.
-  if (!j.is_object() || j.value("schemaVersion", 0) != kSchemaVersion)
+std::pair<Settings, std::map<std::string, CameraConfig>> ConfigStore::parse_all(const json& j) {
+  if (!j.is_object() || !j.contains("schemaVersion") || !j["schemaVersion"].is_number_integer() ||
+      j["schemaVersion"] != kSchemaVersion)
     throw ConfigError("config: missing or unsupported schemaVersion");
   Settings s = settings_from_json(j.value("settings", json::object()));
   std::map<std::string, CameraConfig> cams;
@@ -276,6 +276,11 @@ bool ConfigStore::replace_all(const json& j, std::string* err) {
       cams[it.key()] = camera_config_from_json(it.value());
     }
   }
+  return {std::move(s), std::move(cams)};
+}
+
+bool ConfigStore::replace_all(const json& j, std::string* err) {
+  auto [s, cams] = parse_all(j);   // fully, before touching anything
   std::lock_guard lk(mu_);
   settings_ = std::move(s);
   cameras_ = std::move(cams);

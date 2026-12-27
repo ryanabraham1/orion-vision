@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, urls } from '../api/client';
 import type { ExportState, Recording, RecordingMeta, Settings } from '../api/types';
+import { rebase } from '../lib/diff';
 import { fmtBytes, fmtDate, fmtDuration, fmtMb, fmtNum, groupDigits } from '../lib/format';
 import { useAction, useAsync, useDocumentTitle, useMedia } from '../lib/hooks';
 import { useUnsavedGuard } from '../lib/guard';
@@ -242,6 +243,9 @@ function RecordingSettings({ settings, onSaved }: { settings: Settings; onSaved:
   const [invalid, setInvalid] = useState(0);
   const [save, state] = useAction(async () => {
     const s = await api.saveSettings({ recording: draft });
+    // What was typed while the save ran is not in the answer: it stays, unsaved.
+    setPrev(s.recording);
+    setDraft((d) => rebase(draft, d, s.recording));
     onSaved(s);
     notify('success', 'Recording settings saved');
   });

@@ -731,14 +731,14 @@ void App::scan_devices() {
   detected_ = std::move(unconfigured);
 }
 
-void App::post_recording_event() { events_.post("recording", api::recording_state(recorder_->state()).dump()); }
+void App::post_recording_event() { events_.post("recording", dump_json(api::recording_state(recorder_->state()))); }
 
 void App::post_calibration_event(const std::string& cam) {
   auto p = pipeline(cam);
   if (!p) return;
   json j = p->calibration().to_json();
   api::sanitize_numbers(j);
-  events_.post("calibration", j.dump());
+  events_.post("calibration", dump_json(j));
 }
 
 bool App::start_recording(const std::string& label, const std::vector<std::string>& want, const std::string& trigger,
@@ -800,11 +800,19 @@ json App::recording_entry(const std::string& id) {
     if (!text) continue;
     json m = json::parse(*text, nullptr, false);
     if (m.is_discarded() || !m.is_object()) continue;
-    std::string video = m.value("video", ""), index = m.value("index", "");
+    // A value of the wrong type (a sidecar edited by hand) counts as missing.
+    auto get = [&](const char* k, auto otherwise) {
+      const json dflt = otherwise;
+      if (!m.contains(k)) return otherwise;
+      const json& v = m[k];
+      const bool same = dflt.is_number() ? v.is_number() : v.type() == dflt.type();
+      return same ? v.get<decltype(otherwise)>() : otherwise;
+    };
+    std::string video = get("video", std::string()), index = get("index", std::string());
     auto num_or_null = [&](const char* k) { return m.contains(k) && m[k].is_number() ? m[k] : json(nullptr); };
-    label = m.value("label", "");
+    label = get("label", std::string());
     if (m.contains("match") && m["match"].is_string()) match = m["match"];
-    synced = synced || m.value("startSynced", false);
+    synced = synced || get("startSynced", false);
     if (m.contains("startWallMs") && m["startWallMs"].is_number_integer()) start_wall = m["startWallMs"].get<int64_t>();
     // From the CSV: duration (last capture_mono - first) and the robot (log) time of video time 0,
     // from the first TIME_SYNCED frame: capture_server_us - (capture_mono_us - startMonoUs).
@@ -840,18 +848,18 @@ json App::recording_entry(const std::string& id) {
         }
       }
     }
-    files.push_back({{"camera", m.value("camera", "")},
+    files.push_back({{"camera", get("camera", std::string())},
                      {"video", video},
                      {"index", index},
                      {"meta", n},
-                     {"frames", m.value("frames", 0)},
-                     {"width", m.value("width", 0)},
-                     {"height", m.value("height", 0)},
-                     {"complete", m.value("complete", false)},
-                     {"interrupted", m.value("interrupted", false)},
+                     {"frames", get("frames", 0)},
+                     {"width", get("width", 0)},
+                     {"height", get("height", 0)},
+                     {"complete", get("complete", false)},
+                     {"interrupted", get("interrupted", false)},
                      {"startMonoUs", num_or_null("startMonoUs")},
                      {"startServerUs", num_or_null("startServerUs")},
-                     {"startSynced", m.value("startSynced", false)},
+                     {"startSynced", get("startSynced", false)},
                      {"videoStartServerUs", video_start_server},
                      // additive: the H.264 MP4 made by POST /recordings/{id}/export, if any
                      {"mp4", !video.empty() && fs::exists(d + "/" + export_output_name(video))
@@ -1004,7 +1012,7 @@ void App::status_loop() {
       last_retention = now;
       recorder_->enforce_retention();
     }
-    events_.post("status", status_json().dump());
+    events_.post("status", dump_json(status_json()));
   }
 }
 

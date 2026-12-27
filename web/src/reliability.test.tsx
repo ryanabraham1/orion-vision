@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeXMLHttpRequest, setup } from './test/harness';
 import { page } from './ui/VersionReload';
@@ -102,6 +102,114 @@ describe('software update', () => {
     await user.click(screen.getByRole('button', { name: 'Reload' }));
     expect(reload).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('edits made while something else is in flight', () => {
+  /** Holds back the answer of the next `method` request whose path matches; the returned function lets it go. */
+  function hold(method: string, path: RegExp) {
+    const real = globalThis.fetch;
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    let held = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = await real(input, init);
+      if (!held && (init?.method ?? 'GET') === method && path.test(String(input))) {
+        held = true;
+        await gate;
+      }
+      return r;
+    });
+    return () => act(async () => open());
+  }
+  const retype = async (user: Awaited<ReturnType<typeof setup>>['user'], label: string, text: string) => {
+    const f = screen.getByLabelText(label);
+    await user.clear(f);
+    await user.type(f, text);
+  };
+  const saved = (d: Awaited<ReturnType<typeof setup>>['daemon']) => d.cams.find((c) => c.id === FRONT)!.config;
+
+  it('camera settings typed while a save is running are kept and stay unsaved', async () => {
+    const { daemon, user } = await setup({ hash: CAM });
+    await screen.findByLabelText('Max tag distance (m)');
+    const release = hold('PUT', /\/config$/);
+    await retype(user, 'Max tag distance (m)', '7.5');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await retype(user, 'Tag size (mm)', '152.4');
+    await retype(user, 'Only these tag IDs', '3, 4');
+    await release();
+    expect(await screen.findByText('Camera settings saved')).toBeInTheDocument();
+    expect(screen.getByLabelText('Tag size (mm)')).toHaveValue('152.4');
+    expect(screen.getByLabelText('Only these tag IDs')).toHaveValue('3, 4');
+    await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saved(daemon).pose).toMatchObject({ maxTagDistanceM: 7.5, tagSizeM: 0.1524 }));
+    expect(saved(daemon).detector.allowedIds).toEqual([3, 4]);
+    await waitFor(() => expect(screen.queryByText('You have unsaved changes.')).not.toBeInTheDocument());
+  });
+
+  it('unsaved camera settings survive the list reload when another camera is unplugged', async () => {
+    const { daemon, user, pump } = await setup({ hash: CAM });
+    await screen.findByLabelText('Max tag distance (m)');
+    // An instant control is saved by the daemon right away, so the reloaded configuration differs.
+    fireEvent.change(screen.getByLabelText(/^Gain/), { target: { value: '3' } });
+    expect(await screen.findByText('Applied')).toBeInTheDocument();
+    await retype(user, 'Max tag distance (m)', '7.5');
+    const lists = () => daemon.calls.filter((c) => c.path.endsWith('/cameras')).length;
+    const before = lists();
+    daemon.cams.splice(1, 1);
+    await pump(1100);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^rear/ })).not.toBeInTheDocument());
+    expect(lists()).toBe(before + 1);
+    expect(screen.getByLabelText('Max tag distance (m)')).toHaveValue('7.5');
+    expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument();
+  });
+
+  it('device settings typed while a save is running are kept', async () => {
+    const { daemon, user } = await setup({ hash: '#/settings' });
+    await screen.findByLabelText('Team number');
+    const release = hold('PUT', /\/settings$/);
+    await retype(user, 'Team number', '254');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await retype(user, 'Device name', 'orion-left');
+    await release();
+    await waitFor(() => expect(daemon.settings.teamNumber).toBe(254));
+    expect(await screen.findByText('Settings saved')).toBeInTheDocument();
+    expect(screen.getByLabelText('Device name')).toHaveValue('orion-left');
+    expect(screen.getByRole('group', { name: 'Unsaved settings' })).toBeInTheDocument();
+  });
+
+  it('recording settings typed while a save is running are kept', async () => {
+    const { user } = await setup({ hash: '#/recordings' });
+    await screen.findByLabelText('Storage limit (GB)');
+    const release = hold('PUT', /\/settings$/);
+    await retype(user, 'Storage limit (GB)', '25');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await retype(user, 'JPEG quality', '70');
+    await release();
+    expect(await screen.findByText('Recording settings saved')).toBeInTheDocument();
+    expect(screen.getByLabelText('JPEG quality')).toHaveValue('70');
+    expect(screen.getByLabelText('Storage limit (GB)')).toHaveValue('25');
+  });
+});
+
+it('a camera that starts after the page was opened gets its modes and controls', async () => {
+  let start = () => {};
+  const { pump } = await setup({
+    hash: CAM,
+    before: (d) => {
+      const c = d.cams.find((x) => x.id === FRONT)!;
+      const { controls } = c;
+      c.controls = []; // the daemon knows them only once the camera is open
+      c.streaming = false;
+      start = () => {
+        c.controls = controls;
+        c.streaming = true;
+      };
+    },
+  });
+  expect(await screen.findByText('This camera reports no adjustable controls.')).toBeInTheDocument();
+  start();
+  await pump(1100);
+  expect(await screen.findByLabelText(/^Gain/)).toBeInTheDocument();
 });
 
 describe('network address', () => {

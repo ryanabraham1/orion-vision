@@ -14,6 +14,12 @@ namespace orion {
 
 using json = nlohmann::json;
 
+/// j.dump() for text that may hold bytes from outside (NetworkTables strings, device names, program
+/// output): invalid UTF-8 becomes U+FFFD, where a plain dump() throws.
+inline std::string dump_json(const json& j, int indent = -1) {
+  return j.dump(indent, ' ', false, json::error_handler_t::replace);
+}
+
 struct Transform3dCfg {
   double x = 0, y = 0, z = 0, roll_deg = 0, pitch_deg = 0, yaw_deg = 0;
 };

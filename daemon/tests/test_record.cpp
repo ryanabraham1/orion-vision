@@ -13,6 +13,7 @@
 #include "core/fault_hooks.h"
 #include "core/fs.h"
 #include "decode/jpeg.h"
+#include "json.hpp"
 #include "record/mkv_writer.h"
 #include "record/recorder.h"
 
@@ -331,6 +332,71 @@ TEST_CASE("recorder: drop_camera finishes that camera's files and returns its fr
   fs::remove_tree(dir);
 }
 
+namespace {
+std::vector<RecCameraInfo> one_camera() {
+  std::vector<RecCameraInfo> cams(1);
+  cams[0].id = cams[0].nickname = "a";
+  cams[0].width = 64;
+  cams[0].height = 48;
+  cams[0].fps = 30;
+  cams[0].format = "MJPG";
+  return cams;
+}
+}  // namespace
+
+TEST_CASE("recorder: a filling disk costs the oldest recordings, not the running one") {
+  const std::string dir = tmpdir("low");
+  fs::mkdirs(dir + "/20260101-120000");
+  REQUIRE(fs::atomic_write(dir + "/20260101-120000/a.mkv", std::string(3 << 20, 'x')));
+  Recorder rec(dir, nullptr);
+  rec.set_limits(1e6, 0, 80, 0);
+  fault_hooks::disk_size_mb = 10;
+  std::string err;
+  const bool started = rec.start("", "", "manual", one_camera(), err);
+  rec.set_limits(1e6, 8, 80, 0);   // about 7 MB free, 8 to be kept free: 3 MB can be won back
+  ::usleep(2'500'000);
+  const bool running = rec.active(), old_left = fs::exists(dir + "/20260101-120000");
+  fault_hooks::disk_size_mb = 6;   // nothing left to delete: now it has to stop
+  for (int i = 0; i < 50 && rec.active(); ++i) ::usleep(100'000);
+  fault_hooks::disk_size_mb = -1;
+  CHECK(started);
+  CHECK(running);
+  CHECK_FALSE(old_left);
+  CHECK_FALSE(rec.active());
+  CHECK(rec.state().error.find("reserve") != std::string::npos);
+  fs::remove_tree(dir);
+}
+
+TEST_CASE("recorder: a stop that robot code or disabling asked for is not an error") {
+  const std::string dir = tmpdir("why");
+  Recorder rec(dir, nullptr);
+  rec.set_limits(1e6, 0, 80, 0);
+  std::string err;
+  for (const char* why : {"manual", "nt", "auto"}) {
+    REQUIRE(rec.start("", "", why, one_camera(), err));
+    rec.stop(why);
+    CHECK(rec.state().error == "");
+  }
+  REQUIRE(rec.start("", "", "manual", one_camera(), err));
+  rec.drop_camera("a");
+  CHECK(rec.state().error == "camera removed");
+  fs::remove_tree(dir);
+}
+
+TEST_CASE("recorder: a label that is not valid UTF-8 does not throw") {
+  const std::string dir = tmpdir("utf8");
+  Recorder rec(dir, nullptr);
+  rec.set_limits(1e6, 0, 80, 0);
+  std::string err;
+  // Robot code's match name, cut at 64 bytes in the middle of a character.
+  REQUIRE(rec.start("", "qm1\xC3", "nt", one_camera(), err));
+  rec.stop("nt");
+  auto meta = fs::read_file(dir + "/" + rec.state().id + "/a.json");
+  REQUIRE(meta);
+  CHECK(nlohmann::json::parse(*meta)["match"] == "qm1\xEF\xBF\xBD");
+  fs::remove_tree(dir);
+}
+
 // ---- MP4 export --------------------------------------------------------------------------------
 
 #include <chrono>
@@ -388,6 +454,7 @@ TEST_CASE("export: ffmpeg arguments keep every frame at its recorded time") {
   CHECK(a.front() == "/usr/bin/ffmpeg");
   CHECK(a.back() == "out.tmp");
   CHECK(has("-fps_mode", "passthrough"));
+  CHECK(has("-enc_time_base", "1:1000000"));
   CHECK(has("-c:v", "libx264"));
   CHECK(has("-f", "mp4"));
   CHECK(has("-progress", "pipe:1"));
@@ -418,7 +485,8 @@ TEST_CASE("export: MKV -> H.264 MP4 with the recorded VFR timestamps, pause whil
   std::string root = tmpdir("exp");
   const std::string d = root + "/rec1";
   fs::mkdirs(d);
-  const std::vector<int64_t> pts = {0, 16667, 33333, 61000, 70000, 100000, 116667};
+  std::vector<int64_t> pts = {0, 16667, 33333, 61000, 70000, 100000, 116667};
+  for (int i = 8; i < 90; ++i) pts.push_back(i * 16667 + (i * 7919) % 4000 - 2000);   // 60 fps, +-2 ms of jitter
   {
     MkvWriter w;
     std::string err;

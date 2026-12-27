@@ -27,6 +27,7 @@ const char* sync_source_name(SyncSource s) {
 void ClockSync::on_udp_sample(const SyncSample& s, uint32_t epoch) {
   std::lock_guard lk(mu_);
   last_udp_rx_ = s.t_recv_local;
+  if (s.t_send_local >= nt_connected_at_) udp_current_ = true;
   if (have_epoch_ && epoch != udp_epoch_) {
     log::warn("time sync: robot time server epoch changed ({:08x} -> {:08x}): robot code restarted, re-acquiring",
               udp_epoch_, epoch);
@@ -55,6 +56,8 @@ void ClockSync::on_nt_sample(const SyncSample& s) {
 void ClockSync::on_nt_connected() {
   std::lock_guard lk(mu_);
   nt_.clear();   // a new connection may be a new server (restart): never reuse old samples
+  nt_connected_at_ = mono_us();
+  udp_current_ = false;
 }
 
 void ClockSync::on_nt_disconnected() {
@@ -63,7 +66,7 @@ void ClockSync::on_nt_disconnected() {
 }
 
 SyncSource ClockSync::active_locked(int64_t now) const {
-  if (udp_.trusted() && now - last_udp_rx_ < kUdpAliveUs && now - udp_.last_good_local_us() < kStaleUs)
+  if (udp_current_ && udp_.trusted() && now - last_udp_rx_ < kUdpAliveUs && now - udp_.last_good_local_us() < kStaleUs)
     return SyncSource::Udp;
   if (nt_.trusted() && now - nt_.last_good_local_us() < kStaleUs) return SyncSource::Nt;
   return SyncSource::None;
@@ -121,7 +124,7 @@ ClockState ClockSync::state() const {
 int64_t ClockSync::udp_interval_us() const {
   std::lock_guard lk(mu_);
   const int64_t now = mono_us();
-  if (!udp_.trusted() || udp_.suspect() || udp_.degraded() || udp_.good_since_reset() < 10) return 20'000;
+  if (!udp_current_ || !udp_.trusted() || udp_.suspect() || udp_.degraded() || udp_.good_since_reset() < 10) return 20'000;
   if (now - udp_acquired_at_ < 5'000'000) return 250'000;
   return 1'000'000;
 }

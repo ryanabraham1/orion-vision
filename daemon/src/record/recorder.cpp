@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <ctime>
 
+#include "config/types.h"
 #include "core/fs.h"
 #include "core/log.h"
 #include "core/threads.h"
@@ -176,12 +177,17 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
       for (int i = 0; i < 10 && !monitor_stop_; ++i) usleep(100000);
       if (monitor_stop_) break;
       std::string why;
+      bool low = false;
+      double reserve_mb;
       {
         std::lock_guard lk2(mu_);
+        reserve_mb = reserve_mb_;
         if (!pending_error_.empty()) why = pending_error_;
         auto ds2 = fs::disk_space(dir_);
-        if (why.empty() && double(ds2.free_bytes) / 1048576.0 < reserve_mb_)
+        if (why.empty() && double(ds2.free_bytes) / 1048576.0 < reserve_mb_) {
+          low = true;
           why = "free disk space fell below the reserve";
+        }
       }
       if (!why.empty()) {
         // Stop from this thread (stop_locked() detaches it instead of joining itself). try_lock:
@@ -192,7 +198,13 @@ bool Recorder::start(const std::string& label, const std::string& match, const s
           if (monitor_stop_) break;
           continue;
         }
-        if (!monitor_stop_) stop_locked(why);
+        if (monitor_stop_) break;
+        if (low) {
+          // Older recordings go first; stop only when that did not free enough.
+          enforce_retention_locked();
+          if (double(fs::disk_space(dir_).free_bytes) / 1048576.0 >= reserve_mb) continue;
+        }
+        stop_locked(why);
         break;
       }
     }
@@ -321,7 +333,7 @@ void Recorder::write_meta(Track* t, bool complete) {
                "frames.csv (robot/FPGA µs) when synced."},
   };
   if (!t->error.empty()) j["error"] = t->error;
-  fs::atomic_write(rec_dir_ + "/" + t->base + ".json", j.dump(2));
+  fs::atomic_write(rec_dir_ + "/" + t->base + ".json", dump_json(j, 2));
 }
 
 void Recorder::stop(const std::string& why) {
@@ -371,6 +383,12 @@ void Recorder::drop_camera(const std::string& cam_id) {
   if (none_left) stop_locked("camera removed");
 }
 
+// Stops somebody asked for: the dashboard, robot code ("nt"), the robot being disabled ("auto").
+// Any other reason is an error to show.
+static bool asked_for(const std::string& why) {
+  return why.empty() || why == "manual" || why == "nt" || why == "auto" || why == "shutdown";
+}
+
 void Recorder::stop_locked(const std::string& why) {
   std::map<std::string, std::unique_ptr<Track>> tracks;
   std::thread mon;
@@ -384,7 +402,7 @@ void Recorder::stop_locked(const std::string& why) {
     done_files_.clear();
     mon = std::move(monitor_);
     monitor_stop_ = true;
-    if (!why.empty() && why != "shutdown" && why != "manual") st_.error = why;
+    if (!asked_for(why)) st_.error = why;
   }
   if (mon.joinable() && mon.get_id() != std::this_thread::get_id()) mon.join();
   else if (mon.joinable()) mon.detach();
@@ -402,7 +420,7 @@ void Recorder::stop_locked(const std::string& why) {
     st_.duration_s = double(mono_us() - started_mono_) / 1e6;
     st_.files = files;
   }
-  if (!why.empty() && why != "manual" && why != "shutdown") log::warn("recording stopped: {}", why);
+  if (!asked_for(why)) log::warn("recording stopped: {}", why);
   else log::info("recording stopped ({})", why.empty() ? "manual" : why);
 }
 
@@ -420,6 +438,10 @@ RecordingState Recorder::state() const {
 
 void Recorder::enforce_retention() {
   std::lock_guard op(op_mu_);   // never while a recording is being started or finalized
+  enforce_retention_locked();
+}
+
+void Recorder::enforce_retention_locked() {
   std::string current;
   double max_mb, reserve_mb;
   {

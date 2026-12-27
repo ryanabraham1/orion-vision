@@ -159,8 +159,8 @@ std::string Updater::warning() {
   auto text = fs::read_file(dir_ + "/state.json", 1u << 16);
   json st = text ? json::parse(*text, nullptr, false) : json();
   if (!st.is_object()) return "";
-  const std::string state = st.value("state", ""), to = st.contains("to") && st["to"].is_string() ? st["to"].get<std::string>() : "";
-  const std::string msg = st.contains("message") && st["message"].is_string() ? st["message"].get<std::string>() : "";
+  auto str = [&](const char* k) { return st.contains(k) && st[k].is_string() ? st[k].get<std::string>() : std::string(); };
+  const std::string state = str("state"), to = str("to"), msg = str("message");
   if (state == "rolled_back") return "The update to " + to + " did not work and was undone: " + msg;
   if (state == "failed") return "The update to " + to + " failed: " + msg;
   return "";

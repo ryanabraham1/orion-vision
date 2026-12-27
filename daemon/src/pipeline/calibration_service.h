@@ -97,8 +97,13 @@ class CalibrationService {
   enum class State { Collecting, Solving, Solved, Failed };
   void worker();
   void notify();
+  void cancel_locked();   // op_mu_ held
   std::string id_;
   CalibrationStore& store_;
+  // Serialises start / solve / accept / cancel, which start and join the threads below and are
+  // called from several HTTP threads and on a camera reconfiguration. Lock order: op_mu_ -> mu_.
+  // The threads never take it.
+  std::mutex op_mu_;
   mutable std::mutex mu_;
   std::unique_ptr<calib::Session> session_;
   calib::Board board_;

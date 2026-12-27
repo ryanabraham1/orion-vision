@@ -163,6 +163,12 @@ void OrionNt::setup(const std::string& version, const std::string& device_id) {
       fms_type_ = fms_number_ = 0;
       requests_.clear();
       robot_layout_.clear();
+      enabled_ = record_ = false;
+      fms_.reset();
+      match_.clear();
+      alliance_.clear();
+      allowed_ids_.clear();
+      r2c_override_.clear();
     }
     devices_.clear();
     send_schemas();
@@ -178,7 +184,7 @@ void OrionNt::send_schemas() {
   add(s_rotation3d_, "Quaternion q");
   add(s_quaternion_, "double w;double x;double y;double z");
   b.add_string(t_version_, ts, version_);
-  nt_.send(b);
+  nt_.send(b, true);
 }
 
 CamTopics OrionNt::camera(const std::string& nick) {

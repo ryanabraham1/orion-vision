@@ -11,7 +11,16 @@ export function parseHash(hash: string): Route {
   const path = hash.replace(/^#\/?/, '').split('?')[0] ?? '';
   const [p, id] = path.split('/');
   const page = (PAGES as string[]).includes(p ?? '') ? (p as Page) : 'overview';
-  return { page, id: id ? decodeURIComponent(id) : undefined };
+  return { page, id: id ? decode(id) : undefined };
+}
+
+/** A typed or cut-off address can hold a bare "%", which decodeURIComponent throws on. */
+function decode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
 }
 
 export function href(page: Page, id?: string, query?: Record<string, string>): string {

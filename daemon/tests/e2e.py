@@ -652,6 +652,17 @@ def api_export_import(d):
     with zipfile.ZipFile(bad, "w") as z:
         z.writestr("config.json", json.dumps({"schemaVersion": 1, "settings": {"teamNumber": "abc"}}))
     check(d.post("/system/import", data=bad.getvalue()).status_code == 400, "invalid config in zip 400")
+    # A refused archive changes nothing, also not the files next to its config.json.
+    with open(os.path.join(os.path.dirname(__file__), "../resources/fields/2026-rebuilt-welded.json"), "rb") as f:
+        layout = f.read()
+    for cfg in ({"schemaVersion": 1, "settings": {"teamNumber": "abc"}}, {"schemaVersion": "1"}):
+        bad = io.BytesIO()
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr("config.json", json.dumps(cfg))
+            z.writestr("fields/from-bad-zip.json", layout)
+        r = d.post("/system/import", data=bad.getvalue())
+        check(r.status_code == 400, f"{cfg}: {r.status_code} {r.text}")
+        check(d.get("/fields/from-bad-zip").status_code == 404, "layout of a refused archive was stored")
     d.wait_streaming("cam0", 30)
     return f"{len(names)} files"
 

@@ -188,16 +188,30 @@ std::string board_svg(const Board& b, double margin) {
   return s.str();
 }
 
+// Corners on a single line do not determine the board's pose; OpenCV then fails the whole solve.
+static bool on_one_line(const std::vector<cv::Point3f>& pts) {
+  cv::Point3f dir(0, 0, 0);
+  for (const auto& p : pts)
+    if (cv::norm(p - pts[0]) > cv::norm(dir)) dir = p - pts[0];
+  for (const auto& p : pts)
+    if (cv::norm(dir.cross(p - pts[0])) > 1e-3 * dir.dot(dir)) return false;
+  return true;
+}
+
 SolveResult solve(const std::vector<View>& views, cv::Size size, const SolveOptions& opt) {
   SolveResult r;
   r.per_view.assign(views.size(), 0.0);
   r.rejected.assign(views.size(), false);
   std::vector<int> idx;
+  std::vector<bool> usable(views.size(), false);
   for (size_t i = 0; i < views.size(); ++i)
-    if (views[i].object_points.size() >= 6 && views[i].object_points.size() == views[i].image_points.size())
+    if (views[i].object_points.size() >= 6 && views[i].object_points.size() == views[i].image_points.size() &&
+        !on_one_line(views[i].object_points)) {
+      usable[i] = true;
       idx.push_back(int(i));
-    else
+    } else {
       r.rejected[i] = true;
+    }
   int flags = opt.rational_model ? cv::CALIB_RATIONAL_MODEL : 0;
   if (opt.fix_aspect) flags |= cv::CALIB_FIX_ASPECT_RATIO;
   try {
@@ -229,7 +243,7 @@ SolveResult solve(const std::vector<View>& views, cv::Size size, const SolveOpti
       // Errors for rejected views (reproject with solved intrinsics via solvePnP).
       for (size_t i = 0; i < views.size(); ++i) {
         if (std::find(idx.begin(), idx.end(), int(i)) != idx.end()) continue;
-        if (views[i].object_points.size() < 6) continue;
+        if (!usable[i]) continue;
         cv::Mat rvec, tvec;
         if (cv::solvePnP(views[i].object_points, views[i].image_points, K, D, rvec, tvec)) {
           std::vector<cv::Point2f> proj;
@@ -249,11 +263,11 @@ SolveResult solve(const std::vector<View>& views, cv::Size size, const SolveOpti
       double med = sorted[sorted.size() / 2];
       double thr = std::max(1.0, opt.outlier_factor * med);
       std::vector<int> keep;
-      for (size_t k = 0; k < idx.size(); ++k) {
-        if (errs[k] > thr) r.rejected[size_t(idx[k])] = true;
-        else keep.push_back(idx[k]);
-      }
+      for (size_t k = 0; k < idx.size(); ++k)
+        if (!(errs[k] > thr)) keep.push_back(idx[k]);
       if (keep.size() == idx.size() || int(keep.size()) < opt.min_views) break;
+      for (size_t k = 0; k < idx.size(); ++k)
+        if (errs[k] > thr) r.rejected[size_t(idx[k])] = true;
       idx = keep;
     }
     r.ok = std::isfinite(r.rms) && r.camera_matrix.at<double>(0, 0) > 0;

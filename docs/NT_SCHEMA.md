@@ -69,6 +69,9 @@ Per tag (112 bytes each, num_tags entries, sorted by id)
   f32  alt_reproj_error_px
 ```
 
+A tag whose pose could not be solved (no calibration for the mode, a degenerate quad) has a zero translation, the
+identity rotation and an error of 0 in both solutions; `orionlib` gives no `cameraToTag` for it.
+
 Coordinate conventions: everything published uses the **WPILib convention** (NWU: +x forward,
 +y left, +z up). The camera frame is x out of the lens, y left, z up; the tag frame matches
 `AprilTagFieldLayout` (x out of the tag's visible face). The field frame is the WPILib blue-origin
