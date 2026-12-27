@@ -770,6 +770,8 @@ export type FieldLayout = {
   builtin: boolean;
   fieldLengthM: number;
   fieldWidthM: number;
+  /** Where poses are measured from: the blue-side corner, or the field centre with +x toward the blue wall (WPILib 2027). */
+  origin?: 'blue-corner' | 'center';
   tags: { id: number; pose: Transform3d }[];
 };
 

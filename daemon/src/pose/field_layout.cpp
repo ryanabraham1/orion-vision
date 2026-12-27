@@ -22,12 +22,15 @@ FieldLayout parse_field_layout(const json& j, const std::string& name) {
   if (!j.is_object()) throw ConfigError("layout must be a JSON object");
   FieldLayout f;
   f.name = name;
-  if (!j.contains("tags") || !j["tags"].is_array()) throw ConfigError("layout.tags must be an array");
-  if (j["tags"].size() > 1024) throw ConfigError("layout has too many tags");
-  if (!j.contains("field") || !j["field"].is_object()) throw ConfigError("layout.field must be an object");
-  f.length_m = jnum(j["field"], "length", "field.");
-  f.width_m = jnum(j["field"], "width", "field.");
-  for (const auto& t : j["tags"]) {
+  // WPILib 2027 renamed both keys when it moved the origin to the field centre.
+  f.centered = j.contains("field-dimensions");
+  const std::string tags = f.centered ? "field-tags" : "tags", field = f.centered ? "field-dimensions" : "field";
+  if (!j.contains(tags) || !j[tags].is_array()) throw ConfigError("layout." + tags + " must be an array");
+  if (j[tags].size() > 1024) throw ConfigError("layout has too many tags");
+  if (!j.contains(field) || !j[field].is_object()) throw ConfigError("layout." + field + " must be an object");
+  f.length_m = jnum(j[field], "length", field + ".");
+  f.width_m = jnum(j[field], "width", field + ".");
+  for (const auto& t : j[tags]) {
     if (!t.is_object() || !t.contains("ID") || !t["ID"].is_number_integer())
       throw ConfigError("each tag needs an integer ID");
     int id = t["ID"].get<int>();
@@ -62,12 +65,29 @@ json field_layout_to_wpilib_json(const FieldLayout& f) {
                     {"pose",
                      {{"translation", {{"x", t.pose.t.x}, {"y", t.pose.t.y}, {"z", t.pose.t.z}}},
                       {"rotation", {{"quaternion", {{"W", t.q.w}, {"X", t.q.x}, {"Y", t.q.y}, {"Z", t.q.z}}}}}}}});
-  return {{"tags", tags}, {"field", {{"length", f.length_m}, {"width", f.width_m}}}};
+  const json size = {{"length", f.length_m}, {"width", f.width_m}};
+  // WPILib 2027's reader requires the descriptive keys as well.
+  if (f.centered)
+    return {{"name", f.name}, {"season", ""}, {"game", ""}, {"program", "frc"}, {"field-dimensions", size}, {"field-tags", tags}};
+  return {{"tags", tags}, {"field", size}};
+}
+
+FieldLayout with_other_origin(const FieldLayout& f) {
+  // Half a turn about the vertical axis through the field centre: the same step in both directions.
+  FieldLayout out = f;
+  out.centered = !f.centered;
+  for (auto& t : out.tags) {
+    t.pose.t.x = f.length_m / 2 - t.pose.t.x;
+    t.pose.t.y = f.width_m / 2 - t.pose.t.y;
+    t.q = {-t.q.z, -t.q.y, t.q.x, t.q.w};   // (0, 0, 0, 1) * q
+    t.pose.R = rot_from_quat(t.q);
+  }
+  return out;
 }
 
 json field_layout_to_api_json(const FieldLayout& f, bool with_tags) {
   json j = {{"name", f.name}, {"builtin", f.builtin}, {"fieldLengthM", f.length_m}, {"fieldWidthM", f.width_m},
-            {"numTags", f.tags.size()}};
+            {"origin", f.centered ? "center" : "blue-corner"}, {"numTags", f.tags.size()}};
   if (with_tags) {
     json tags = json::array();
     for (const auto& t : f.tags) {
@@ -95,6 +115,9 @@ void FieldLayoutStore::load() {
       auto* data = assets::find(path);
       FieldLayout f = parse_field_layout(json::parse(*data), name);
       f.builtin = true;
+      FieldLayout c = with_other_origin(f);
+      c.name = name + "-centered";
+      layouts_[c.name] = std::move(c);
       layouts_[name] = std::move(f);
     } catch (const std::exception& e) {
       log::error("builtin layout {} invalid: {}", name, e.what());
@@ -148,7 +171,10 @@ FieldLayout FieldLayoutStore::put(const std::string& name, const std::string& bo
   {
     std::lock_guard lk(mu_);
     auto it = layouts_.find(name);
-    if (it != layouts_.end() && it->second.builtin) throw ConfigError("cannot overwrite builtin layout " + name);
+    if (it != layouts_.end() && it->second.builtin) throw ConfigError("cannot overwrite builtin layout " + name +
+                                                                                 (f.centered && !it->second.centered && layouts_.count(name + "-centered")
+                                                                                      ? "; select " + name + "-centered, or rename the file"
+                                                                                      : ""));
   }
   std::string err;
   if (!fs::atomic_write(dir_ + "/" + name + ".json", field_layout_to_wpilib_json(f).dump(2), &err))
@@ -174,7 +200,7 @@ bool FieldLayoutStore::remove(const std::string& name, std::string& err) {
   return true;
 }
 
-std::string field_layout_difference(const FieldLayout& active, const std::vector<double>& robot) {
+static std::string tag_difference(const FieldLayout& active, const std::vector<double>& robot) {
   if (robot.size() < 2 || (robot.size() - 2) % 8 != 0) return "the layout sent by robot code is malformed";
   std::map<int, const double*> theirs;
   for (size_t i = 2; i < robot.size(); i += 8) theirs[int(robot[i])] = &robot[i];
@@ -203,6 +229,13 @@ std::string field_layout_difference(const FieldLayout& active, const std::vector
   if (diffs.size() > 1) out += ", " + diffs[1];
   if (diffs.size() > 2) out += " and " + std::to_string(diffs.size() - 2) + " more";
   return out;
+}
+
+std::string field_layout_difference(const FieldLayout& active, const std::vector<double>& robot) {
+  const std::string diff = tag_difference(active, robot);
+  if (diff.empty() || active.tags.empty() || !tag_difference(with_other_origin(active), robot).empty()) return diff;
+  return active.centered ? "robot code measures from the blue-side corner, this layout from the field centre"
+                         : "robot code measures from the field centre (WPILib 2027), this layout from the blue-side corner";
 }
 
 }  // namespace orion

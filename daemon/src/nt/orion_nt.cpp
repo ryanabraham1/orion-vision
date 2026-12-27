@@ -152,7 +152,10 @@ void OrionNt::setup(const std::string& version, const std::string& device_id) {
   nt_.subscribe({"/orion/robot/", "/orion/control/"}, true, true,
                 [this](const std::string& t, const NtValue& v) { on_value(t, v); });
   // Every WPILib robot publishes its match info here; it names recordings when robot code doesn't.
-  nt_.subscribe({"/FMSInfo/EventName", "/FMSInfo/MatchType", "/FMSInfo/MatchNumber"}, false, false,
+  // WPILib 2027 renamed the table from FMSInfo to DriverStation.
+  nt_.subscribe({"/FMSInfo/EventName", "/FMSInfo/MatchType", "/FMSInfo/MatchNumber", "/DriverStation/EventName",
+                 "/DriverStation/MatchType", "/DriverStation/MatchNumber"},
+                false, false,
                 [this](const std::string& t, const NtValue& v) { on_value(t, v); });
   nt_.on_connect([this] {
     // A new session may be a different robot / restarted clock: old robot state is void.
@@ -287,12 +290,13 @@ void OrionNt::on_value(const std::string& topic, const NtValue& v) {
     fms_ = v.b;
   } else if (topic == "/orion/robot/match" && v.type == NtType::String) {
     match_ = v.s.substr(0, 64);
-  } else if (topic == "/FMSInfo/EventName" && v.type == NtType::String) {
+  } else if ((topic == "/FMSInfo/EventName" || topic == "/DriverStation/EventName") && v.type == NtType::String) {
     fms_event_ = v.s.substr(0, 32);
-  } else if ((topic == "/FMSInfo/MatchType" || topic == "/FMSInfo/MatchNumber") &&
+  } else if ((topic == "/FMSInfo/MatchType" || topic == "/FMSInfo/MatchNumber" || topic == "/DriverStation/MatchType" ||
+              topic == "/DriverStation/MatchNumber") &&
              (v.type == NtType::Int || v.type == NtType::Double)) {
     int64_t n = v.type == NtType::Int ? v.i : int64_t(v.d);
-    (topic == "/FMSInfo/MatchType" ? fms_type_ : fms_number_) = n;
+    (topic.ends_with("/MatchType") ? fms_type_ : fms_number_) = n;
   } else if (topic == "/orion/robot/alliance" && v.type == NtType::String) {
     alliance_ = v.s.substr(0, 8);
   } else if (topic == "/orion/control/allowed_tag_ids" && v.type == NtType::IntArray) {

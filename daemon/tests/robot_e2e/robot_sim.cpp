@@ -14,7 +14,7 @@
 //   enabled 0|1                          SetEnabled()
 //   match <name>                         SetMatch()
 //   r2c x y z qw qx qy qz                OrionCamera::SetRobotToCamera()
-//   offset                               prints ntc::Now() - CLOCK_MONOTONIC (µs, bracketed)
+//   offset                               prints the robot clock - CLOCK_MONOTONIC (µs, bracketed)
 //   quit
 // stdout, JSON lines:
 //   {"hello":1,"udpPort":…,"epoch":…}
@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
         int64_t best = INT64_MAX, off = 0;
         for (int i = 0; i < 200; ++i) {
           int64_t a = mono_us();
-          int64_t n = ntc::Now();
+          int64_t n = orion::NowMicros();
           int64_t b = mono_us();
           if (b - a < best) {
             best = b - a;

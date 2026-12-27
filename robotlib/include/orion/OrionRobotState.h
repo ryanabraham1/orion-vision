@@ -54,36 +54,37 @@ class OrionRobotState {
     m_alliancePub.Set("");
     m_recordPub.Set(false);
     if (timeServerPort >= 0) {
-      m_timeServer = std::make_unique<OrionTimeServer>([] { return ntc::Now(); }, timeServerPort);
+      m_timeServer = std::make_unique<OrionTimeServer>([] { return NowMicros(); }, timeServerPort);
     }
   }
 
   /// Publishes the field-relative gyro heading, timestamped now. Call as close as possible to
   /// the moment the gyro was read.
   void SetHeading(const geo::Rotation2d& yaw, un::radians_per_second_t yawRate) {
-    SetHeading(yaw, yawRate, ntc::Now());
+    SetHeading(yaw, yawRate, NowMicros());
   }
 
   /// Publishes a heading sample taken at a known FPGA time (microseconds).
   void SetHeading(const geo::Rotation2d& yaw, un::radians_per_second_t yawRate,
                   int64_t timestampMicros) {
     double v[2] = {yaw.Radians().value(), yawRate.value()};
-    m_headingPub.Set(v, timestampMicros);
+    m_headingPub.Set(v, NtFromMicros(timestampMicros));
     // ntcore only forwards server-side values every 100 ms unless flushed; a late heading
     // makes the coprocessor drop the heading constraint for that frame.
     m_inst.Flush();
   }
 
-  /// Publishes the robot's fused pose estimate (WPILib blue-origin field frame) and its
+  /// Publishes the robot's fused pose estimate (in the frame of the field layout selected on the
+  /// dashboard) and its
   /// FIELD-relative velocity, timestamped now. Orion only uses it to predict where tags will
   /// appear in the next frames (map-guided detection); it never enters the pose solve, so a wrong
   /// pose costs detection time, not accuracy. Publish it every loop next to SetHeading().
   void SetPose(const geo::Pose2d& pose, const ChassisSpeeds& fieldRelativeSpeeds) {
-    SetPose(pose, fieldRelativeSpeeds, ntc::Now());
+    SetPose(pose, fieldRelativeSpeeds, NowMicros());
   }
 
   /// As above, for a robot that is not moving (or whose velocity is unknown): zero velocity.
-  void SetPose(const geo::Pose2d& pose) { SetPose(pose, ChassisSpeeds{}, ntc::Now()); }
+  void SetPose(const geo::Pose2d& pose) { SetPose(pose, ChassisSpeeds{}, NowMicros()); }
 
   /// Publishes a pose estimate valid at a known FPGA time (microseconds), e.g. the timestamp of
   /// the odometry update that produced it. Timestamps must not go backwards: NetworkTables drops
@@ -96,7 +97,7 @@ class OrionRobotState {
                    fieldRelativeSpeeds.vx.value(),
                    fieldRelativeSpeeds.vy.value(),
                    fieldRelativeSpeeds.omega.value()};
-    m_posePub.Set(v, timestampMicros);
+    m_posePub.Set(v, NtFromMicros(timestampMicros));
     // Same reason as SetHeading: a late pose makes the prediction extrapolate further.
     m_inst.Flush();
   }
@@ -176,14 +177,17 @@ class OrionRobotState {
 
   /// Publishes the AprilTag layout robot code uses, so that the coprocessors can warn when another
   /// one is selected on their dashboard. Any type with GetTags() → {ID, pose} and
-  /// GetFieldLength() / GetFieldWidth(), such as AprilTagFieldLayout. Call once at start-up. It is only
+  /// GetFieldLength() / GetFieldWidth(), such as AprilTagFieldLayout, or a WPILib 2027
+  /// wpi::fields::Field (after SetOrigin, if robot code calls it). Call once at start-up. It is only
   /// compared: poses are computed with the layout selected on the dashboard.
   template <typename Layout>
   void SetFieldLayout(const Layout& layout) {
-    std::vector<double> v = {un::meter_t{layout.GetFieldLength()}.value(), un::meter_t{layout.GetFieldWidth()}.value()};
+    const FieldExtent extent = ExtentOf(layout);
+    std::vector<double> v = {extent.lengthM, extent.widthM};
     for (const auto& tag : layout.GetTags()) {
-      const auto& q = tag.pose.Rotation().GetQuaternion();
-      v.insert(v.end(), {static_cast<double>(tag.ID), tag.pose.X().value(), tag.pose.Y().value(), tag.pose.Z().value(),
+      const geo::Pose3d pose = TagPoseIn(layout, tag);
+      const auto& q = pose.Rotation().GetQuaternion();
+      v.insert(v.end(), {static_cast<double>(tag.ID), pose.X().value(), pose.Y().value(), pose.Z().value(),
                          q.W(), q.X(), q.Y(), q.Z()});
     }
     if (!m_layoutPub) m_layoutPub = m_inst.GetDoubleArrayTopic("/orion/robot/field_layout").Publish();

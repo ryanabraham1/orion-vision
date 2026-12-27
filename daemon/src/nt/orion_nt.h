@@ -25,8 +25,8 @@ struct ObjTopics {
   int objects = 0, classes = 0, poses = 0;
 };
 
-/// The match label (e.g. "2027casj_qm42") from what WPILib's DriverStation publishes under /FMSInfo:
-/// event name, match type (0 none, 1 practice, 2 qualification, 3 elimination) and match number.
+/// The match label (e.g. "2027casj_qm42") from what WPILib's DriverStation publishes under /FMSInfo
+/// (WPILib 2027: /DriverStation): event name, match type (0 none, 1 practice, 2 qualification, 3 elimination) and match number.
 /// `year` prefixes the event when > 0. Empty when there is no event or match (no FMS).
 std::string fms_match_label(const std::string& event, int64_t type, int64_t number, int year);
 

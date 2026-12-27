@@ -100,7 +100,7 @@ struct OrionObject {
     return un::meter_t{std::sqrt(dx * dx + dy * dy + dz * dz)};
   }
 
-  /// Position on the field (WPILib blue-origin frame). `robotPoseAtCapture` must be the robot
+  /// Position on the field (frame of the selected field layout). `robotPoseAtCapture` must be the robot
   /// pose at the frame's timestamp (poseEstimator.SampleAt(frame.timestamp)), not the current
   /// one. NaN unless PositionValid().
   geo::Translation3d FieldPosition(const geo::Pose2d& robotPoseAtCapture) const {

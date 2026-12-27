@@ -69,7 +69,7 @@ struct OrionObservation {
   bool multiTag = false;
   bool headingConstrained = false;
   bool calibrated = false;
-  /// Field-relative robot pose (WPILib blue-origin field frame); meaningful only if poseValid.
+  /// Field-relative robot pose (frame of the selected field layout); meaningful only if poseValid.
   geo::Pose3d robotPose;
   /// The other single-tag solution projected to the floor, if there is one.
   std::optional<geo::Pose2d> altRobotPose2d;
@@ -224,7 +224,7 @@ class OrionCamera {
     // Published only once robot code uses it: a camera nobody limits needs no topic.
     if (!m_fpsLimitPub) m_fpsLimitPub = m_table->GetDoubleTopic("fps_limit").Publish();
     m_fpsLimit = fps;
-    m_rateChangeUs = ntc::Now();
+    m_rateChangeUs = NowMicros();
     m_fpsLimitPub.Set(fps);
   }
   double GetFpsLimit() const { return m_fpsLimit; }
@@ -236,7 +236,7 @@ class OrionCamera {
     if (enabled == m_enabled) return;
     if (!m_enabledPub) m_enabledPub = m_table->GetBooleanTopic("enabled").Publish();
     m_enabled = enabled;
-    m_rateChangeUs = ntc::Now();
+    m_rateChangeUs = NowMicros();
     m_enabledPub.Set(enabled);
   }
   bool IsEnabled() const { return m_enabled; }
@@ -267,13 +267,13 @@ class OrionCamera {
         continue;
       }
       // Frames skipped on request are not lost ones.
-      const bool full = m_enabled && m_fpsLimit == 0 && (m_rateChangeUs == 0 || ntc::Now() - m_rateChangeUs > 500'000);
+      const bool full = m_enabled && m_fpsLimit == 0 && (m_rateChangeUs == 0 || NowMicros() - m_rateChangeUs > 500'000);
       if (m_haveSeq && full && packet->frameSeq > m_lastFrameSeq + 1) {
         m_droppedFrames += packet->frameSeq - m_lastFrameSeq - 1;
       }
       m_lastFrameSeq = packet->frameSeq;
       m_haveSeq = true;
-      out.push_back(OrionObservation::From(m_name, *packet, raw.time));
+      out.push_back(OrionObservation::From(m_name, *packet, MicrosFromNt(raw.time)));
     }
     if (!out.empty()) m_latest = out.back();
     return out;
@@ -302,7 +302,7 @@ class OrionCamera {
         ++m_malformedObjectPackets;
         continue;
       }
-      out.push_back(OrionObjectFrame::From(m_name, *packet, raw.time, m_objectClasses));
+      out.push_back(OrionObjectFrame::From(m_name, *packet, MicrosFromNt(raw.time), m_objectClasses));
     }
     if (!out.empty()) m_latestObjects = out.back();
     return out;
@@ -347,14 +347,14 @@ class OrionCamera {
   bool Fresh() const {
     const auto newest = m_observationSub.GetAtomic();
     if (newest.value.size() < 2) return false;
-    const int64_t now = ntc::Now();
+    const int64_t now = NowMicros();
     const int64_t timeout = m_fpsLimit > 0 ? std::max<int64_t>(500'000, int64_t(3e6 / std::max(1.0, m_fpsLimit))) : 500'000;
     if (newest.time != m_newestTime) {
       m_newestTime = newest.time;
       m_newestSeenUs = now;
     }
     // Stamped in robot time: the age is known. Otherwise only that it changed since the last call.
-    if (newest.value[1] & ObservationPacket::kFlagTimeSynced) return now - newest.time <= timeout;
+    if (newest.value[1] & ObservationPacket::kFlagTimeSynced) return now - MicrosFromNt(newest.time) <= timeout;
     return now - m_newestSeenUs <= timeout;
   }
 

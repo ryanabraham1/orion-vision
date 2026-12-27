@@ -568,7 +568,7 @@ export default function SettingsPage() {
                   )}
                 </div>
                 <InlineError error={uploading.error} />
-                <div className="small muted">Upload a WPILib AprilTagFieldLayout JSON file. It appears in the list under the file name.</div>
+                <div className="small muted">Upload a WPILib field layout JSON file (2026 or 2027 format). It appears in the list under the file name. Robots on WPILib 2027 measure from the field centre: use a layout ending in “-centered” or a 2027 file.</div>
                 <input
                   ref={layoutRef}
                   type="file"

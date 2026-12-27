@@ -532,7 +532,7 @@ struct PoseOptions {
 struct FrameInput {
   Rt robotAtCapture, robotAtExposureStart, robotAtExposureEnd, robotToCamera;
   const std::map<int, Rt>* tags = nullptr;
-  double fieldLengthM = NAN, fieldWidthM = NAN;
+  FieldExtent field{NAN, NAN, false};
   double headingYaw = NAN;  ///< robot yaw at capture from the robot's published heading
 };
 
@@ -797,9 +797,11 @@ class Pipeline {
       valid = false;
     } else if (rms > 20) {
       valid = false;
-    } else if (!std::isnan(in.fieldLengthM)) {
+    } else if (!std::isnan(in.field.lengthM)) {
       const auto& t = robot.t;
-      if (t[0] < -2 || t[1] < -2 || t[0] > in.fieldLengthM + 2 || t[1] > in.fieldWidthM + 2 ||
+      const double x = t[0] + (in.field.centered ? in.field.lengthM / 2 : 0);
+      const double y = t[1] + (in.field.centered ? in.field.widthM / 2 : 0);
+      if (x < -2 || y < -2 || x > in.field.lengthM + 2 || y > in.field.widthM + 2 ||
           t[2] < -2 || t[2] > 4)
         valid = false;
     }
@@ -1043,7 +1045,7 @@ class OrionCameraSim {
   // Internal: one simulation step (called by OrionVisionSim::Update).
   void Step(int64_t nowUs, const std::function<simdetail::Rt(int64_t)>& poseAt,
             const std::function<double(int64_t)>& headingAt, const std::map<int, simdetail::Rt>& tags,
-            double fieldLength, double fieldWidth, bool timeSynced, double syncErrorStdUs) {
+            const FieldExtent& field, bool timeSynced, double syncErrorStdUs) {
     if (!m_enabled) return;
     const auto& P = m_props;
     const int64_t periodUs = std::max<int64_t>(1, std::llround(1e6 / P.fps));
@@ -1077,8 +1079,7 @@ class OrionCameraSim {
       in.robotAtExposureEnd = poseAt(tcap + halfExpUs);
       in.robotToCamera = m_rc;
       in.tags = &tags;
-      in.fieldLengthM = fieldLength;
-      in.fieldWidthM = fieldWidth;
+      in.field = field;
       in.headingYaw = timeSynced ? headingAt(tcap) : NAN;
       simdetail::FrameOutput fo = simdetail::Pipeline{P, m_opt}.Process(in, m_rng);
       const int nTags = static_cast<int>(fo.packet.tags.size());
@@ -1169,7 +1170,7 @@ class OrionCameraSim {
     const SimFrame& f = pe.frame;
     ++m_published;
     if (m_nt) {
-      const int64_t ts = pe.stampUs;
+      const int64_t ts = NtFromMicros(pe.stampUs);
       m_observationPub.Set(f.bytes, ts);
       m_cameraPosePub.Set(f.cameraPose, ts);
       if (f.estimatedRobotPose) m_posePub.Set(*f.estimatedRobotPose, ts);
@@ -1255,11 +1256,12 @@ class OrionVisionSim {
   // ---- field ----
 
   /// Adds every tag of a frc::AprilTagFieldLayout (any type with GetTags() → {ID, pose} and
-  /// GetFieldLength() / GetFieldWidth()) and uses its size for the "pose outside field" check.
+  /// GetFieldLength() / GetFieldWidth(), or a WPILib 2027 wpi::fields::Field) and uses its size for the "pose outside field" check.
   template <typename Layout>
   void AddAprilTags(const Layout& layout) {
-    for (const auto& t : layout.GetTags()) AddTag(t.ID, t.pose);
-    SetFieldSize(un::meter_t{layout.GetFieldLength()}, un::meter_t{layout.GetFieldWidth()});
+    for (const auto& t : layout.GetTags()) AddTag(t.ID, TagPoseIn(layout, t));
+    const FieldExtent e = ExtentOf(layout);
+    SetFieldSize(un::meter_t{e.lengthM}, un::meter_t{e.widthM}, e.centered);
   }
   void AddTag(int id, const geo::Pose3d& fieldToTag) {
     m_tags[id] = simdetail::Rt::Of(fieldToTag);
@@ -1279,10 +1281,10 @@ class OrionVisionSim {
     m_tagSizeM = size.value();
     for (auto& [name, cam] : m_cameras) cam->SetTagSize(m_tagSizeM);
   }
-  /// Field size for the coprocessor's "pose outside field" check.
-  void SetFieldSize(un::meter_t length, un::meter_t width) {
-    m_fieldLengthM = length.value();
-    m_fieldWidthM = width.value();
+  /// Field size for the coprocessor's "pose outside field" check. `centered`: the origin is the
+  /// field centre (WPILib 2027), not a corner.
+  void SetFieldSize(un::meter_t length, un::meter_t width, bool centered = false) {
+    m_field = {length.value(), width.value(), centered};
   }
 
   // ---- cameras ----
@@ -1323,7 +1325,7 @@ class OrionVisionSim {
 
   /// Call every loop from SimulationPeriodic with the robot's TRUE pose.
   void Update(const geo::Pose2d& robotPose) { Update(geo::Pose3d{robotPose}); }
-  void Update(const geo::Pose3d& robotPose) { Update(robotPose, ntc::Now()); }
+  void Update(const geo::Pose3d& robotPose) { Update(robotPose, NowMicros()); }
   /// Advances to `nowMicros` (robot time base, µs) with the robot at `robotPose`. Times must
   /// not go backwards.
   void Update(const geo::Pose3d& robotPose, int64_t nowMicros) {
@@ -1333,7 +1335,7 @@ class OrionVisionSim {
     const auto poseAt = [this](int64_t t) { return PoseAt(t); };
     const auto headingAt = [this](int64_t t) { return HeadingAt(t); };
     for (auto& [name, cam] : m_cameras)
-      cam->Step(nowMicros, poseAt, headingAt, m_tags, m_fieldLengthM, m_fieldWidthM, m_timeSynced,
+      cam->Step(nowMicros, poseAt, headingAt, m_tags, m_field, m_timeSynced,
                 m_syncErrorStdUs);
     if (m_inst && (m_heartbeat == 0 || nowMicros - m_heartbeatUs >= 1'000'000)) {
       m_heartbeatUs = nowMicros;
@@ -1390,7 +1392,7 @@ class OrionVisionSim {
   void ReadHeadings(int64_t nowUs) {
     if (!m_inst) return;
     for (const auto& v : m_headingSub.ReadQueue()) {
-      if (!v.value.empty()) m_headings.push_back({v.time, v.value[0], v.value.size() >= 2 ? v.value[1] : 0.0});
+      if (!v.value.empty()) m_headings.push_back({MicrosFromNt(v.time), v.value[0], v.value.size() >= 2 ? v.value[1] : 0.0});
     }
     while (!m_headings.empty() && m_headings.front().tUs < nowUs - 1'000'000) m_headings.pop_front();
   }
@@ -1400,7 +1402,7 @@ class OrionVisionSim {
   std::map<int, simdetail::Rt> m_tags;
   std::map<int, geo::Pose3d> m_tagPoses;
   double m_tagSizeM = 0.1651;
-  double m_fieldLengthM = NAN, m_fieldWidthM = NAN;
+  FieldExtent m_field{NAN, NAN, false};
   bool m_timeSynced = true;
   double m_syncErrorStdUs = 100;
   std::deque<std::pair<int64_t, simdetail::Rt>> m_poses;

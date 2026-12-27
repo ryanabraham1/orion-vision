@@ -662,8 +662,9 @@ void PoseSolver::solve(const TagIn* tags, int n_in, std::optional<double> headin
   } else {
     // Must be on (or near) the field.
     const Vec3& t = robot.field_robot.t;
-    double L = layout_->length_m, W = layout_->width_m;
-    if (t.x < -2 || t.y < -2 || t.x > L + 2 || t.y > W + 2 || t.z < -2 || t.z > 4) {
+    const double x = t.x - layout_->min_x(), y = t.y - layout_->min_y();
+    const double L = layout_->length_m, W = layout_->width_m;
+    if (x < -2 || y < -2 || x > L + 2 || y > W + 2 || t.z < -2 || t.z > 4) {
       robot.valid = false;
       robot.reason = "pose outside field";
     }

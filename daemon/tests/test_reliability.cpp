@@ -115,6 +115,9 @@ TEST_CASE("robot field layout: compared tag by tag") {
   for (const auto& t : lay->tags)
     for (double d : {double(t.id), t.pose.t.x, t.pose.t.y, t.pose.t.z, -t.q.w, -t.q.x, -t.q.y, -t.q.z}) v.push_back(d);
   CHECK(field_layout_difference(*lay, v) == "");   // q and -q are the same rotation
+  const auto centered = st.get(std::string(FieldLayoutStore::kDefault) + "-centered");
+  REQUIRE(centered);
+  CHECK(field_layout_difference(*centered, v) == "robot code measures from the blue-side corner, this layout from the field centre");
   auto w = v;
   w[2 + 1] += 0.02;
   CHECK(field_layout_difference(*lay, w) == "tag " + std::to_string(lay->tags[0].id) + " is 20 mm apart");
