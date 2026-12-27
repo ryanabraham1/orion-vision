@@ -24,6 +24,8 @@
 #include "orion/Orion.h"
 
 #if ORION_WPILIB_2027
+#include <wpi/fields/fields.hpp>
+#include <wpi/hal/DriverStationTypes.hpp>
 #include <wpi/hal/HAL.h>
 #include <wpi/simulation/DriverStationSim.hpp>
 #else
@@ -274,8 +276,9 @@ static void TestNetworkTables() {
   // Wait for the client's time sync, then stamp values in the server time base.
   std::this_thread::sleep_for(300ms);
   auto offset = copro.GetServerTimeOffset();
+  if (offset) offset = orion::MicrosFromNt(*offset);
   CHECK(offset.has_value());
-  int64_t base = ntc::Now() + offset.value_or(0) - 20000;  // "captured" 20 ms ago, server time
+  int64_t base = orion::NowMicros() + offset.value_or(0) - 20000;  // "captured" 20 ms ago, server time
   // seq 1,2 good; 3 unsynced; 4 no pose; 7 good (two frames dropped); identical payload twice.
   struct { uint32_t seq; uint8_t flags; int tags; } frames[] = {
       {1, good, 1}, {2, good, 2}, {3, uint8_t(good & ~P::kFlagTimeSynced), 1},
@@ -283,7 +286,7 @@ static void TestNetworkTables() {
   int i = 0;
   for (auto& f : frames) {
     int64_t t = base + 1000 * i++;
-    pub.Set(Build(f.tags, f.flags, f.seq, t), t - offset.value_or(0));  // Set() takes local time
+    pub.Set(Build(f.tags, f.flags, f.seq, t), orion::NtFromMicros(t - offset.value_or(0)));  // Set() takes local time
     copro.Flush();
   }
   std::vector<uint8_t> junk(33, 1);
@@ -328,7 +331,7 @@ static void TestNetworkTables() {
                 ChassisSpeeds{un::meters_per_second_t{1.5}, un::meters_per_second_t{-0.5},
                               un::radians_per_second_t{2.0}});
   state.SetPose(geo::Pose2d{un::meter_t{3.1}, un::meter_t{4.1}, geo::Rotation2d{un::radian_t{0.8}}});
-  const int64_t poseTime = ntc::Now() + 2000;  // must not be older than the previous sample
+  const int64_t poseTime = orion::NowMicros() + 2000;  // must not be older than the previous sample
   state.SetPose(geo::Pose2d{un::meter_t{3.2}, un::meter_t{4.2}, geo::Rotation2d{un::radian_t{0.9}}},
                 ChassisSpeeds{un::meters_per_second_t{0.25}, un::meters_per_second_t{0},
                               un::radians_per_second_t{-1.0}},
@@ -355,7 +358,7 @@ static void TestNetworkTables() {
       NEAR(poses[2].value[5], -1.0, 1e-12);
     }
     // The explicit timestamp is carried through.
-    CHECK(poses[2].time >= poses[1].time + 1500);
+    CHECK(poses[2].time >= poses[1].time + orion::NtFromMicros(1500));
   }
   auto r2c = r2cSub.Get();
   CHECK(r2c.size() == 7);
@@ -384,8 +387,8 @@ static void TestMatchLabel() {
 static void TestDriverStation() {
 #if ORION_WPILIB_2027
   namespace sim = ::wpi::sim;
-  const auto kRed2 = HAL_ALLIANCE_STATION_RED_2, kBlue1 = HAL_ALLIANCE_STATION_BLUE_1,
-             kUnknown = HAL_ALLIANCE_STATION_UNKNOWN;
+  using Station = ::wpi::hal::AllianceStationID;
+  const auto kRed2 = Station::RED_2, kBlue1 = Station::BLUE_1, kUnknown = Station::UNKNOWN;
   const auto kQual = ::wpi::MatchType::QUALIFICATION, kElim = ::wpi::MatchType::ELIMINATION,
              kNoMatch = ::wpi::MatchType::NONE;
 #else
@@ -395,7 +398,11 @@ static void TestDriverStation() {
   const auto kQual = ::frc::DriverStation::kQualification,
              kElim = ::frc::DriverStation::kElimination, kNoMatch = ::frc::DriverStation::kNone;
 #endif
+#if ORION_WPILIB_2027
+  CHECK(HAL_Initialize());
+#else
   CHECK(HAL_Initialize(500, 0));
+#endif
   auto inst = ntc::NetworkTableInstance::Create();
   OrionRobotState state{inst, -1};
   auto robot = inst.GetTable("orion")->GetSubTable("robot");
@@ -1313,7 +1320,7 @@ static void TestSimNetworkTables() {
     auto tagIdsSub = inst.GetIntegerArrayTopic("/orion/front/tag_ids").Subscribe({});
     auto activeSub = inst.GetBooleanTopic("/orion/sim/active").Subscribe(false);
 
-    const int64_t t0 = ntc::Now();
+    const int64_t t0 = orion::NowMicros();
     std::vector<OrionObservation> obs;
     for (int i = 0; i <= 25; ++i) {  // 0.5 s of robot loops
       sim.Update(Robot(12, 0.4, 0), t0 + i * 20'000);
@@ -1364,12 +1371,12 @@ static void TestSimNetworkTables() {
     // Same options as OrionRobotState: without keepDuplicates ntcore drops the repeated value.
     auto headingPub = inst.GetDoubleArrayTopic("/orion/robot/heading")
                           .Publish({.periodic = 0.005, .sendAll = true, .keepDuplicates = true});
-    const int64_t t0 = ntc::Now() + 5'000'000;
+    const int64_t t0 = orion::NowMicros() + 5'000'000;
     int constrained = 0, total = 0;
     for (int i = 0; i <= 25; ++i) {
       const int64_t t = t0 + i * 20'000;
       const double hv[2] = {simtest::Deg(-5), 0.0};
-      headingPub.Set(hv, t);
+      headingPub.Set(hv, orion::NtFromMicros(t));
       sim.Update(Robot(13, 0.2, -5), t);
       for (const auto& o : cam.ReadAll()) {
         ++total;
@@ -1409,7 +1416,7 @@ static void TestReliability() {
     OrionAlerts alerts{inst, {&front}};
     auto errors = inst.GetStringArrayTopic("/SmartDashboard/Orion/errors").Subscribe({});
     auto type = inst.GetStringTopic("/SmartDashboard/Orion/.type").Subscribe("");
-    int64_t now = ntc::Now();
+    int64_t now = orion::NowMicros();
     // Runs the check for `seconds` of robot time.
     auto run = [&](double seconds) {
       for (int i = 0; i <= int(seconds * 4); ++i) alerts.Update(now += 250'000);
@@ -1444,8 +1451,8 @@ static void TestReliability() {
     };
     uint32_t seq = 0;
     auto frame = [&](uint8_t flags, int64_t ageUs = 0) {
-      const int64_t t = ntc::Now() - ageUs;
-      obs.Set(Build(1, flags, ++seq, t), t);
+      const int64_t t = orion::NowMicros() - ageUs;
+      obs.Set(Build(1, flags, ++seq, t), orion::NtFromMicros(t));
     };
     const uint8_t good = P::kFlagTimeSynced | P::kFlagPoseValid | P::kFlagCalibrated;
 
@@ -1556,7 +1563,7 @@ static void TestReliability() {
     OrionAlerts alerts{inst, {&front, &typo}};
     OrionVisionSim sim{inst};
     sim.AddCamera("front", simtest::Front());
-    const int64_t t0 = ntc::Now();
+    const int64_t t0 = orion::NowMicros();
     for (int i = 0; i <= 150; ++i) {
       sim.Update(simtest::Robot(12, 0.4, 0), t0 + i * 20'000);
       alerts.Update(t0 + i * 20'000);
@@ -1592,6 +1599,24 @@ static void TestFieldLayout() {
       NEAR(v[6], 0, 1e-9);
       NEAR(std::abs(v[9]), 1, 1e-9);
     }
+#if ORION_WPILIB_2027
+    // WPILib's own field: the centre is the origin until robot code moves it to a corner.
+    using Field = ::wpi::fields::Field;
+    auto field = ::wpi::fields::GetField(::wpi::fields::FieldId::FRC_2026_REBUILT_WELDED);
+    CHECK(ExtentOf(field).centered);
+    state.SetFieldLayout(field);
+    const auto center = sub.Get();
+    field.SetOrigin(Field::OriginPosition::BLUE_ALLIANCE_WALL_RIGHT_SIDE);
+    CHECK(!ExtentOf(field).centered);
+    state.SetFieldLayout(field);
+    const auto corner = sub.Get();
+    CHECK(center.size() == 2 + 32 * 8 && corner.size() == center.size());
+    for (size_t i = 2; i + 8 <= std::min(center.size(), corner.size()); i += 8) {
+      NEAR(corner[i + 1], center[0] / 2 - center[i + 1], 1e-9);
+      NEAR(corner[i + 2], center[1] / 2 - center[i + 2], 1e-9);
+      CHECK(corner[i + 1] > 0 && corner[i + 2] > 0);
+    }
+#endif
   }
   ntc::NetworkTableInstance::Destroy(inst);
 }

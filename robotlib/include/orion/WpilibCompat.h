@@ -7,6 +7,7 @@
 // (roboRIO) and 2027+.
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -153,3 +154,44 @@ inline std::string GetEventName() { return ::frc::DriverStation::GetEventName();
 }  // namespace orion
 
 #endif
+
+namespace orion {
+/// Units of ntcore's clock and of every value's timestamp per microsecond: WPILib 2027 counts
+/// nanoseconds, 2026 microseconds. The library, the packets and the coprocessors count microseconds,
+/// so every timestamp that goes into or comes out of ntcore passes through these functions.
+inline constexpr int64_t kNtTimePerMicro = ORION_WPILIB_2027 ? 1000 : 1;
+inline constexpr int64_t MicrosFromNt(int64_t ntTime) { return ntTime / kNtTimePerMicro; }
+inline constexpr int64_t NtFromMicros(int64_t micros) { return micros * kNtTimePerMicro; }
+/// The robot's clock (the one observation timestamps use), in microseconds.
+inline int64_t NowMicros() { return MicrosFromNt(ntc::Now()); }
+
+/// Size of a field layout and whether its origin is the field centre (the default in WPILib 2027)
+/// rather than a field corner. Takes frc::AprilTagFieldLayout, wpi::fields::Field and similar types.
+struct FieldExtent {
+  double lengthM = 0, widthM = 0;
+  bool centered = false;
+};
+template <typename Layout>
+FieldExtent ExtentOf(const Layout& layout) {
+  FieldExtent e;
+  if constexpr (requires { layout.GetFieldLength(); }) {
+    e.lengthM = un::meter_t{layout.GetFieldLength()}.value();
+    e.widthM = un::meter_t{layout.GetFieldWidth()}.value();
+  } else {
+    e.lengthM = un::meter_t{layout.GetLength()}.value();
+    e.widthM = un::meter_t{layout.GetWidth()}.value();
+    // Field's poses are relative to the centre until SetOrigin() moves the origin to a corner.
+    e.centered = layout.GetOrigin().Translation().Norm().value() < 0.01;
+  }
+  return e;
+}
+/// A tag's pose in the layout's frame. WPILib's GetTags() ignores SetOrigin(); GetTagPose() applies it.
+template <typename Layout, typename Tag>
+geo::Pose3d TagPoseIn(const Layout& layout, const Tag& tag) {
+  if constexpr (requires { layout.GetTagPose(tag.ID); }) {
+    return layout.GetTagPose(tag.ID).value_or(tag.pose);
+  } else {
+    return tag.pose;
+  }
+}
+}  // namespace orion

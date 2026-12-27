@@ -3,7 +3,7 @@
 
 robot_sim (C++, robotlib's OrionRobotState + OrionCamera, real ntcore) is the NT server and
 the UDP time server, as robot code on a roboRIO / SystemCore is. oriond runs a synthetic camera
-with known ground truth. Built and run once per WPILib generation (2026.2.2 and 2027 alpha).
+with known ground truth. Built and run once per WPILib generation (2026.2.2 and 2027 beta).
 
 Checks, all on what robot code receives through OrionCamera::ReadAll():
   * observations arrive, valid, accepted by the default filter, time-synced via UDP
@@ -259,7 +259,7 @@ def run_generation(gen, binary, keep, R):
             bias[0] = 0.0
             # Robot code keeps publishing (and flushing) every loop from here on. (Stopping the
             # flushes would expose an ntcore 2026.2.2 server quirk: the next periodic update to
-            # clients is then delayed by seconds; 2027-alpha-6 does not do this.)
+            # clients is then delayed by seconds; 2027.0.0-alpha-6 did not do this.)
             metrics["heading"] = {"true": good, "trueFlushed": flushed, "off90": bad}
             return (f"true gyro: {good['hc']}/{good['n']} heading-constrained (NT default 100 ms batching), "
                     f"{flushed['hc']}/{flushed['n']} with Flush() after SetHeading; pose err med {flushed['pos_med_m']} m, "

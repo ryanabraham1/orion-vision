@@ -74,8 +74,9 @@ identity rotation and an error of 0 in both solutions; `orionlib` gives no `came
 
 Coordinate conventions: everything published uses the **WPILib convention** (NWU: +x forward,
 +y left, +z up). The camera frame is x out of the lens, y left, z up; the tag frame matches
-`AprilTagFieldLayout` (x out of the tag's visible face). The field frame is the WPILib blue-origin
-field frame. The OpenCV optical frame is internal only.
+`AprilTagFieldLayout` (x out of the tag's visible face). The field frame is that of the field layout
+selected on the dashboard: the blue-side corner for the 2025/2026 layouts, the field centre with +x toward
+the blue wall for the `-centered` ones and for WPILib 2027 field files. The OpenCV optical frame is internal only.
 
 Sizes are fixed: total = 40 + 100 + 112·num_tags bytes. A reader must reject a payload whose
 length does not match or whose version is unknown.
@@ -266,9 +267,9 @@ these.
 |---|---|---|
 | `/orion/robot/fms_attached` | `boolean` | optional; `DriverStation.isFMSAttached()`. While true (and `network.fieldMode` is `auto`), oriond enforces the competition bandwidth budget on its HTTP traffic (see `docs/API.md` Settings.network) |
 | `/orion/robot/heading` | `double[]` `{yaw_rad, yaw_rate_rad_s}` | gyro heading in the field frame, `sendAll`, ≥ 50 Hz, NT timestamp = sample time. The daemon keeps a 1 s buffer and interpolates at capture time for the heading-constrained solve; it extrapolates at most 50 ms past the newest sample, so the robot must **flush** (`NetworkTableInstance.flush()`) after publishing: ntcore's server otherwise forwards its own publishers' values to clients only every 100 ms, and about a third of frames then get no heading constraint (measured, WPILib 2026.2.2 and 2027-alpha-6). |
-| `/orion/robot/pose` | `double[]` `{x_m, y_m, yaw_rad, vx_mps, vy_mps, omega_rad_s}` | optional; the robot's fused pose estimate (WPILib blue-origin field frame) and field-relative velocity, `sendAll`, ≥ 50 Hz, NT timestamp = sample time, flushed like `heading`. A 3-element value means zero velocity. Used only to predict where tags will appear in the image (map-guided detection, `docs/API.md` Tracking); it never enters the pose solve. Kept in a 1 s buffer, interpolated at capture time, extrapolated at most 50 ms with the velocity. Without it oriond falls back to its own last vision pose advanced by the gyro heading. |
+| `/orion/robot/pose` | `double[]` `{x_m, y_m, yaw_rad, vx_mps, vy_mps, omega_rad_s}` | optional; the robot's fused pose estimate (in the frame of the field layout selected on the dashboard) and field-relative velocity, `sendAll`, ≥ 50 Hz, NT timestamp = sample time, flushed like `heading`. A 3-element value means zero velocity. Used only to predict where tags will appear in the image (map-guided detection, `docs/API.md` Tracking); it never enters the pose solve. Kept in a 1 s buffer, interpolated at capture time, extrapolated at most 50 ms with the velocity. Without it oriond falls back to its own last vision pose advanced by the gyro heading. |
 | `/orion/robot/enabled` | `boolean` | drives auto-record |
-| `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown. When robot code leaves it empty, oriond builds it from what every WPILib robot publishes under `/FMSInfo` (`EventName`, `MatchType`, `MatchNumber`: `<year><event>_<p\|qm\|e><number>`, the year from oriond's clock, left out before 2020), so recordings on a field are named by match with no robot code |
+| `/orion/robot/match` | `string` | e.g. `2027casj_qm42` — used in recording names; empty if unknown. When robot code leaves it empty, oriond builds it from what every WPILib robot publishes under `/FMSInfo` (WPILib 2027: `/DriverStation`) (`EventName`, `MatchType`, `MatchNumber`: `<year><event>_<p\|qm\|e><number>`, the year from oriond's clock, left out before 2020), so recordings on a field are named by match with no robot code |
 | `/orion/robot/alliance` | `string` | `red` / `blue` / `` |
 | `/orion/control/record` | `boolean` | manual record request |
 | `/orion/<cam>/robot_to_camera` | `double[7]` `{x,y,z,qw,qx,qy,qz}` | optional override of the dashboard-configured transform (lets code be the source of truth) |

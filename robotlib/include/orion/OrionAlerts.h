@@ -71,7 +71,7 @@ class OrionAlerts {
   void AddCamera(const OrionCamera& camera) { m_cameras.push_back(&camera); }
 
   /// Call every robot loop, also while disabled. Does its work four times a second.
-  void Update() { Update(ntc::Now()); }
+  void Update() { Update(NowMicros()); }
   void Update(int64_t nowMicros) {
     if (m_updated && nowMicros - m_lastUpdateUs < 250'000 && nowMicros >= m_lastUpdateUs) return;
     m_updated = true;

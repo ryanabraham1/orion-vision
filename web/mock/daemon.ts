@@ -1242,9 +1242,13 @@ export class MockDaemon {
       if (m === 'GET') return f ? ok(f) : err(404, 'not_found', 'unknown field layout');
       if (m === 'PUT') {
         if (f?.builtin) return err(403, 'forbidden', 'cannot overwrite a builtin layout');
-        const b = body as { tags?: { ID: number; pose: { translation: { x: number; y: number; z: number } } }[]; field?: { length: number; width: number } };
+        type Tags = { ID: number; pose: { translation: { x: number; y: number; z: number } } }[];
+        type Size = { length: number; width: number };
+        const j = body as { tags?: Tags; field?: Size; 'field-tags'?: Tags; 'field-dimensions'?: Size };
+        const centered = !!j['field-dimensions'];
+        const b = centered ? { tags: j['field-tags'], field: j['field-dimensions'] } : j;
         if (!Array.isArray(b.tags) || !b.field) return err(400, 'invalid', 'not an AprilTagFieldLayout: missing tags or field');
-        const layout: FieldStore = { name, builtin: false, fieldLengthM: b.field.length, fieldWidthM: b.field.width, tags: b.tags.map((t) => ({ id: t.ID, pose: { x: t.pose.translation.x, y: t.pose.translation.y, z: t.pose.translation.z, rollDeg: 0, pitchDeg: 0, yawDeg: 0 } })) };
+        const layout: FieldStore = { name, builtin: false, fieldLengthM: b.field.length, fieldWidthM: b.field.width, origin: centered ? 'center' : 'blue-corner', tags: b.tags.map((t) => ({ id: t.ID, pose: { x: t.pose.translation.x, y: t.pose.translation.y, z: t.pose.translation.z, rollDeg: 0, pitchDeg: 0, yawDeg: 0 } })) };
         this.fields = [...this.fields.filter((x) => x.name !== name), layout];
         return ok(layout);
       }

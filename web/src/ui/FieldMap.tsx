@@ -36,8 +36,11 @@ export function FieldMap({ layout, pose }: { layout: string | undefined; pose: R
   const fh = W * s;
   const ox = PAD.l + (aw - fw) / 2;
   const oy = PAD.t + (ah - fh) / 2;
-  const px = (x: number) => ox + x * s;
-  const py = (y: number) => oy + (W - y) * s;
+  // Lowest coordinates on the field: zero, or minus half the field when the centre is the origin.
+  const x0 = data?.origin === 'center' ? -L / 2 : 0;
+  const y0 = data?.origin === 'center' ? -W / 2 : 0;
+  const px = (x: number) => ox + (x - x0) * s;
+  const py = (y: number) => oy + (W - (y - y0)) * s;
   const label = pose ? `Robot at x ${pose.x.toFixed(2)} metres, y ${pose.y.toFixed(2)} metres, heading ${pose.yawDeg.toFixed(0)} degrees` : 'Field map, no robot pose';
   return (
     <div className="fm-root">
@@ -51,16 +54,16 @@ export function FieldMap({ layout, pose }: { layout: string | undefined; pose: R
           {/* edge labels: the field is L m long (bottom edge) and W m wide (left edge) */}
           <g className="fm-ticks" fill="var(--text-2)" fontSize="12" fontFamily="var(--font-mono)">
             <text x={ox} y={oy + fh + 16} textAnchor="start">
-              0
+              {x0 ? x0.toFixed(1) : 0}
             </text>
             <text x={ox + fw} y={oy + fh + 16} textAnchor="end">
-              {L.toFixed(1)} m
+              {(x0 + L).toFixed(1)} m
             </text>
             <text x={ox - 8} y={oy + 14} textAnchor="end">
-              {W.toFixed(1)}
+              {(y0 + W).toFixed(1)}
             </text>
             <text x={ox - 8} y={oy + fh - 2} textAnchor="end">
-              0
+              {y0 ? y0.toFixed(1) : 0}
             </text>
           </g>
           {pose && (

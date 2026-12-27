@@ -73,6 +73,39 @@ TEST_CASE("field layouts: builtin 2025 + 2026 are embedded, 2026 welded is the d
   CHECK_THROWS_AS(parse_field_layout(json{{"tags", 5}}, "bad"), ConfigError);
 }
 
+TEST_CASE("field layouts: WPILib 2027's origin is the field centre") {
+  FieldLayoutStore st("/nonexistent-orion-layouts");
+  st.load();
+  const auto corner = st.get("2026-rebuilt-welded"), center = st.get("2026-rebuilt-welded-centered");
+  REQUIRE(corner);
+  REQUIRE(center);
+  CHECK_FALSE(corner->centered);
+  CHECK(center->centered);
+  CHECK(center->builtin);
+  // Tags 1 and 2 as WPILib 2027 ships them (fields/frc/2026-rebuilt-welded.json).
+  const json wpilib = json::parse(R"({"name":"2026 FRC Rebuilt Welded","season":"2026","game":"Rebuilt","program":"frc",
+    "field-dimensions":{"length":16.541,"width":8.069},"field-tags":[
+    {"ID":1,"pose":{"translation":{"x":-3.6074798000000112,"y":-3.3902756000000087,"z":0.889},
+     "rotation":{"quaternion":{"W":1.0,"X":-0.0,"Y":0.0,"Z":0.0}}}},
+    {"ID":2,"pose":{"translation":{"x":-3.644919400000011,"y":-0.603540000000009,"z":1.12395},
+     "rotation":{"quaternion":{"W":-0.7071067811865475,"X":-0.0,"Y":-0.0,"Z":0.7071067811865476}}}}]})");
+  const FieldLayout w = parse_field_layout(wpilib, "w");
+  CHECK(w.centered);
+  CHECK(w.min_x() == doctest::Approx(-16.541 / 2));
+  for (int id : {1, 2}) {
+    const FieldTag *a = w.find(id), *b = center->find(id);
+    REQUIRE(a);
+    REQUIRE(b);
+    CHECK(std::fabs(a->pose.t.x - b->pose.t.x) < 1e-3);
+    CHECK(std::fabs(a->pose.t.y - b->pose.t.y) < 1e-3);
+    const double dot = a->q.w * b->q.w + a->q.x * b->q.x + a->q.y * b->q.y + a->q.z * b->q.z;
+    CHECK(std::fabs(dot) == doctest::Approx(1));
+  }
+  // The origin survives being stored and read again, and changing it twice changes nothing.
+  CHECK(parse_field_layout(field_layout_to_wpilib_json(*center), "x").centered);
+  CHECK(with_other_origin(*center).find(7)->pose.t.x == doctest::Approx(corner->find(7)->pose.t.x));
+}
+
 TEST_CASE("zip: write and read back; size limit enforced") {
   std::string out, err;
   REQUIRE(zip::write({{"a.json", "{\"x\":1}", ""}, {"dir/b.txt", std::string(10000, 'z'), ""}}, out, 6, &err));
@@ -83,7 +116,7 @@ TEST_CASE("zip: write and read back; size limit enforced") {
   CHECK_FALSE(zip::read("not a zip", files, 1 << 20, &err));
 }
 
-TEST_CASE("match label from the robot's /FMSInfo") {
+TEST_CASE("match label from the robot's match info") {
   CHECK(fms_match_label("CASJ", 2, 42, 2027) == "2027casj_qm42");
   CHECK(fms_match_label("casj", 3, 7, 0) == "casj_e7");
   CHECK(fms_match_label("CA SJ!", 1, 3, 2026) == "2026casj_p3");

@@ -81,7 +81,7 @@ class OrionObjectTracker {
     int id = 0;  ///< unique for the life of the tracker, starting at 1
     int classId = 0;  ///< class id of the latest detection
     std::string label;
-    geo::Translation3d position;  ///< field frame (WPILib blue origin)
+    geo::Translation3d position;  ///< field frame (of the selected layout)
     un::meter_t positionStd{0};  ///< 1-sigma estimate, as of lastSeen
     un::second_t firstSeen{0};  ///< capture time of the first detection
     un::second_t lastSeen{0};  ///< capture time of the latest detection

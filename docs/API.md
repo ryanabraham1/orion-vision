@@ -644,6 +644,7 @@ type NetworkAddress = {
 };
 
 type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; fieldWidthM: number;
+                     origin: "blue-corner" | "center";   // additive; center: +x toward the blue wall (WPILib 2027)
                      tags: { id: number; pose: Transform3d }[] };
 ```
 
@@ -698,7 +699,7 @@ type FieldLayout = { name: string; builtin: boolean; fieldLengthM: number; field
 ### Field layouts
 * `GET /fields` → `FieldLayout[]` (without `tags` unless `?full=1`)
 * `GET /fields/{name}` → `FieldLayout`
-* `PUT /fields/{name}` (WPILib `AprilTagFieldLayout` JSON) → `FieldLayout`
+* `PUT /fields/{name}` (WPILib `AprilTagFieldLayout` JSON, or a WPILib 2027 field file) → `FieldLayout`
 * `DELETE /fields/{name}` → 204 (403 for builtin)
 
 ### Object detection models (additive)

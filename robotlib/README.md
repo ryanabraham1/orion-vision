@@ -59,7 +59,8 @@ class Vision {
   tags entering the view found on their first frame); it never enters the pose solve, so a wrong
   pose costs detection time, not accuracy. Without it Orion falls back to its own last vision
   pose advanced by the gyro heading. Overloads without speeds (zero velocity) and with an explicit
-  FPGA timestamp exist; explicit timestamps must not go backwards (NetworkTables drops an older
+  timestamp in microseconds exist. WPILib 2027's own clocks count nanoseconds: pass
+  `orion::NowMicros()` or `orion::MicrosFromNt(wpi::nt::Now())`. Explicit timestamps must not go backwards (NetworkTables drops an older
   value).
 
 * `cam.IsConnected()` is true only while frames arrive: it also turns false when the coprocessor loses
@@ -67,8 +68,8 @@ class Vision {
 * `cam.SetFpsLimit(20)` and `cam.SetEnabled(false)` let robot code slow down or pause a camera, for example to
   give the camera that matters right now more of the coprocessor. Frames skipped this way do not count
   as dropped. Every camera is enabled and unlimited until robot code says otherwise.
-* `m_state.SetFieldLayout(layout)`, once at start-up, publishes the `AprilTagFieldLayout` robot code uses. A
-  coprocessor with another layout selected warns about it. The layout is only compared, never used.
+* `m_state.SetFieldLayout(layout)`, once at start-up, publishes the `AprilTagFieldLayout` (WPILib 2027:
+  `wpi::fields::Field`) robot code uses. A coprocessor with another layout selected warns about it. The layout is only compared, never used.
 
 ## Alerts for the drivers
 
@@ -102,6 +103,17 @@ void Robot::SimulationPeriodic() { m_visionSim.Update(m_driveSim.GetPose()); }  
 
 See `docs/SIMULATION.md`.
 
+## WPILib 2027
+
+- The field's origin moved from the blue-side corner to the field centre, with +x toward the blue wall.
+  Orion's poses are in the frame of the layout selected on the coprocessor's dashboard, so select one that
+  ends in `-centered` or upload WPILib's 2027 field file. To keep the old frame instead, call
+  `field.SetOrigin(wpi::fields::Field::OriginPosition::BLUE_ALLIANCE_WALL_RIGHT_SIDE)` in robot code and
+  select the layout without `-centered`. `SetFieldLayout(field)` makes the coprocessor warn when the two
+  sides disagree.
+- NetworkTables timestamps count nanoseconds. Orion's API still counts microseconds, and `obs.timestamp`
+  is in seconds on the robot's clock (`wpi::Timer::GetMonotonicTimestamp()`), as pose estimators expect.
+
 ## Measurement covariance
 
 When the coprocessor propagates the per-corner uncertainty of the detections through the pose
@@ -109,7 +121,7 @@ solve, observations carry `covarianceValid = true`. Then `stdX/stdY/stdTheta` (a
 are the square roots of the diagonal of that covariance, and `corrXY / corrXTheta / corrYTheta`
 are the correlations of the errors. `Covariance()` returns the full 3x3 matrix
 (x m, y m, heading rad), `cov(a, b) = corr_ab * std_a * std_b`. It is in the **field frame**
-(WPILib blue-origin), the same frame as `RobotPose2d()`. With an older daemon, or when no
+(that of the layout selected on the dashboard), the same frame as `RobotPose2d()`. With an older daemon, or when no
 covariance was computed, `covarianceValid` is false, the correlations are 0 and `Covariance()`
 is diagonal. `AddVisionMeasurement` takes only the std devs, so `StdDevs()` remains the thing to
 pass there; the full matrix is for estimators that accept correlated measurements.
@@ -212,7 +224,7 @@ cameras. Feed it every frame of every camera, from the robot loop (it is not thr
 The tracker's `positionStd` covers the detection's range uncertainty only, not the error of the
 robot pose used to place it on the field.
 
-Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.0.0-alpha-6 desktop libraries
+Tests: `robotlib/tests/run.sh` downloads the WPILib 2026.2.2 and 2027.1-1.0-beta desktop libraries
 and runs the suite against a real in-process NetworkTables server and client on each.
 
 ## NetworkTables notes

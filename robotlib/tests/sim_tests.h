@@ -47,8 +47,7 @@ struct Scene {
     in.robotAtCapture = in.robotAtExposureStart = in.robotAtExposureEnd = Rt::Of(robot);
     in.robotToCamera = Rt::Of(Front());
     in.tags = &tags;
-    in.fieldLengthM = 16.54;
-    in.fieldWidthM = 8.07;
+    in.field = {16.54, 8.07, false};
   }
   orion::simdetail::FrameOutput Run(const SimCameraProperties& p, uint64_t seed = 1) {
     std::mt19937_64 rng{seed};
@@ -123,6 +122,15 @@ inline void TestSimPerfectPose() {
   NEAR(p.tags[0].best[2], truth.Z().value(), 1e-4);
   CHECK(p.stdX > 0.004 && p.stdX < 0.2);
   CHECK(p.stdTheta > 0 && p.stdTheta < 0.2);
+  // Behind the origin is off a field measured from its corner, and on one measured from its centre.
+  const auto tagAt = [](double y) {
+    return geo::Pose3d{geo::Translation3d{un::meter_t{-2}, un::meter_t{y}, un::meter_t{0.6}},
+                       geo::Rotation3d{un::radian_t{0}, un::radian_t{0}, un::radian_t{kPi}}};
+  };
+  Scene behind{Robot(-6, 0, 0), {tagAt(0), tagAt(1)}};
+  CHECK(!behind.Run(SimCameraProperties::Perfect()).packet.PoseValid());
+  behind.in.field.centered = true;
+  CHECK(behind.Run(SimCameraProperties::Perfect()).packet.PoseValid());
   // Corner order: bottom-left, bottom-right, top-right, top-left in the image (v down).
   const float* c = p.tags[0].corners;
   CHECK(c[0] < c[2] && c[1] > c[5]);
